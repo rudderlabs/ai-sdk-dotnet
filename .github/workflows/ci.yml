@@ -16,6 +16,8 @@ permissions: {}
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
   DOTNET_NOLOGO: 'true'
+  # ARC runners cannot write /usr/share/dotnet; the home directory is setup-dotnet's own fallback.
+  DOTNET_INSTALL_DIR: '~/.dotnet'
   MIN_COVERAGE: 90
   ACTIONLINT_VERSION: '1.7.12'
   ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
