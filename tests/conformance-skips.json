@@ -1,1 +1,6 @@
-[]
+[
+  {
+    "fixture": "client-queue-full-v0.1.json",
+    "reason": "RudderAnalytics flushes instead of refusing when the queue is full, so the SDK cannot see a full queue (same platform limit as Go)"
+  }
+]
