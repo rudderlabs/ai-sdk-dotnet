@@ -108,7 +108,10 @@ public sealed class AIOptions
     /// </summary>
     public IReadOnlyDictionary<string, double>? SampleRates { get; set; }
 
-    /// <summary>Model prices by model name, merged into the registered prices on configure.</summary>
+    /// <summary>
+    /// Model prices by model name, each for its <see cref="ModelPrice.Provider"/> or any provider, merged into the
+    /// registered prices on configure.
+    /// </summary>
     public IReadOnlyDictionary<string, ModelPrice>? Prices { get; set; }
 
     /// <summary>Memory caps; <see langword="null"/> restores the defaults. Hitting one reports <see cref="ErrorKind.LimitReached"/>.</summary>

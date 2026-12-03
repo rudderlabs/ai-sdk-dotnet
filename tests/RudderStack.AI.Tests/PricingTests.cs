@@ -73,7 +73,7 @@ public sealed class PricingTests : IDisposable
     public void Pricing_ProviderSpecificBeatsGeneric_EitherRegistrationOrder(bool genericFirst)
     {
         void Generic() => RudderStackAI.RegisterPrice("claude-haiku-4-5", new ModelPrice(1, 5));
-        void Specific() => RudderStackAI.RegisterPrice("claude-haiku-4-5", new ModelPrice(2, 10), "anthropic");
+        void Specific() => RudderStackAI.RegisterPrice("claude-haiku-4-5", new ModelPrice(2, 10) { Provider = "anthropic" });
         if (genericFirst)
         {
             Generic();
@@ -91,20 +91,37 @@ public sealed class PricingTests : IDisposable
     }
 
     [Fact]
+    public void Pricing_ProviderSpecificPrice_MatchesOnlyItsProvider()
+    {
+        // Node keys `${provider ?? ''}|${model}`, both lower-cased.
+        RudderStackAI.RegisterPrice("claude-haiku-4-5", new ModelPrice(2, 10) { Provider = "Anthropic" });
+
+        Assert.Equal(2, Cost("anthropic", "claude-haiku-4-5", 1_000_000));
+        Assert.Null(Cost("aws.bedrock", "claude-haiku-4-5", 1_000_000));
+        Assert.Null(Cost("openai", "claude-haiku-4-5", 1_000_000));
+        Assert.Null(Cost(null, "claude-haiku-4-5", 1_000_000));
+
+        // An empty provider is a generic price, as in Node.
+        RudderStackAI.RegisterPrice("gpt-4o", new ModelPrice(1, 0) { Provider = "" });
+        Assert.Equal(1, Cost("openai", "gpt-4o", 1_000_000));
+        Assert.Equal(1, Cost(null, "gpt-4o", 1_000_000));
+    }
+
+    [Fact]
     public void Pricing_SameServiceLabelsShareProviderPrices()
     {
-        RudderStackAI.RegisterPrice("gemini-2.5-flash", new ModelPrice(1, 0), "google");
+        RudderStackAI.RegisterPrice("gemini-2.5-flash", new ModelPrice(1, 0) { Provider = "google" });
         Assert.Equal(1, Cost("google", "gemini-2.5-flash-001", 1_000_000));
         Assert.Equal(1, Cost("gcp.gemini", "gemini-2.5-flash-001", 1_000_000));
         Assert.Null(Cost("google.vertex", "gemini-2.5-flash-001", 1_000_000));
         Assert.Null(Cost("gcp.vertex_ai", "gemini-2.5-flash-001", 1_000_000));
         Assert.Null(Cost("openai", "gemini-2.5-flash", 1_000_000));
 
-        RudderStackAI.RegisterPrice("gemini-2.5-flash", new ModelPrice(3, 0), "gcp.vertex_ai");
+        RudderStackAI.RegisterPrice("gemini-2.5-flash", new ModelPrice(3, 0) { Provider = "gcp.vertex_ai" });
         Assert.Equal(3, Cost("google.vertex", "gemini-2.5-flash", 1_000_000));
 
         // The call's own provider beats its alias.
-        RudderStackAI.RegisterPrice("gemini-2.5-flash", new ModelPrice(5, 0), "gcp.gemini");
+        RudderStackAI.RegisterPrice("gemini-2.5-flash", new ModelPrice(5, 0) { Provider = "gcp.gemini" });
         Assert.Equal(5, Cost("gcp.gemini", "gemini-2.5-flash", 1_000_000));
         Assert.Equal(1, Cost("google", "gemini-2.5-flash", 1_000_000));
     }
@@ -112,8 +129,8 @@ public sealed class PricingTests : IDisposable
     [Fact]
     public void Pricing_RouterSuffixAndVendorPrefixedNames()
     {
-        RudderStackAI.RegisterPrice("gpt-4o", new ModelPrice(99, 99), "openai");
-        RudderStackAI.RegisterPrice("openai/gpt-4o", new ModelPrice(3, 7), "openai");
+        RudderStackAI.RegisterPrice("gpt-4o", new ModelPrice(99, 99) { Provider = "openai" });
+        RudderStackAI.RegisterPrice("openai/gpt-4o", new ModelPrice(3, 7) { Provider = "openai" });
 
         Assert.Equal(10, Cost("openai", "openai/gpt-4o", 1_000_000, 1_000_000));
         Assert.Equal(3, Cost("openai", "openai/gpt-4o-2024-08-06", 1_000_000));
@@ -292,6 +309,25 @@ public sealed class PricingTests : IDisposable
 
         RudderStackAI.ClearPrices();
         Assert.Null(Cost("openai", "gpt-4.1", 1_000_000));
+    }
+
+    [Fact]
+    public void Configure_PricesWithProvider_KeyedByProvider()
+    {
+        RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
+        {
+            ["claude-sonnet-4-5"] = new(3, 15) { Provider = "anthropic" },
+            ["gpt-4.1"] = new(2, 8),
+        });
+
+        Assert.Equal(3, Cost("anthropic", "claude-sonnet-4-5-20250929", 1_000_000));
+        Assert.Null(Cost("aws.bedrock", "claude-sonnet-4-5", 1_000_000));
+        Assert.Equal(2, Cost("azure.ai.openai", "gpt-4.1", 1_000_000));
+
+        // A generic price for the same model prices other providers; the provider price still wins for its own.
+        RudderStackAI.RegisterPrice("claude-sonnet-4-5", new ModelPrice(9, 45));
+        Assert.Equal(3, Cost("anthropic", "claude-sonnet-4-5", 1_000_000));
+        Assert.Equal(9, Cost("aws.bedrock", "claude-sonnet-4-5", 1_000_000));
     }
 
     [Fact]

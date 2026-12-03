@@ -9,25 +9,22 @@ public static partial class RudderStackAI
     /// </summary>
     /// <example>
     /// <code>
-    /// RudderStackAI.RegisterPrice("claude-sonnet-4-5", new ModelPrice(3, 15, CacheReadPerMillion: 0.3m, CacheWritePerMillion: 3.75m), "anthropic");
+    /// RudderStackAI.RegisterPrice("claude-sonnet-4-5",
+    ///     new ModelPrice(3, 15, CacheReadPerMillion: 0.3m, CacheWritePerMillion: 3.75m) { Provider = "anthropic" });
     /// </code>
     /// </example>
     /// <param name="model">The model name; compared case-insensitively.</param>
-    /// <param name="price">The price in USD per million tokens.</param>
-    /// <param name="provider">
-    /// Only price calls from this provider (and its alias: <c>gcp.gemini</c> and <c>google</c>, <c>gcp.vertex_ai</c> and
-    /// <c>google.vertex</c>); <see langword="null"/> prices any provider. A provider price beats a generic one.
-    /// </param>
+    /// <param name="price">The price in USD per million tokens; <see cref="ModelPrice.Provider"/> limits it to one provider.</param>
     /// <exception cref="ArgumentException">The model name is empty or a rate is negative; nothing was registered.</exception>
-    public static void RegisterPrice(string model, ModelPrice price, string? provider = null)
+    public static void RegisterPrice(string model, ModelPrice price)
     {
         ArgumentException.ThrowIfNullOrEmpty(model);
         ArgumentNullException.ThrowIfNull(price);
-        PriceRegistry.Publish([PriceRegistry.Entry(model, price, provider, nameof(price), nameof(price))]);
+        PriceRegistry.Publish([PriceRegistry.Entry(model, price, nameof(price), nameof(price))]);
     }
 
     /// <summary>Registers several prices, by model name, at once, keeping the ones already registered.</summary>
-    /// <param name="prices">Prices by model name, for any provider.</param>
+    /// <param name="prices">Prices by model name, each for its <see cref="ModelPrice.Provider"/> or any provider.</param>
     /// <exception cref="ArgumentException">A price is invalid; none of them was registered.</exception>
     public static void RegisterPrices(IReadOnlyDictionary<string, ModelPrice> prices)
     {

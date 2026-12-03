@@ -38,7 +38,7 @@ internal static class PriceRegistry
     /// Validates one price. <paramref name="param"/> is the argument or option named by the
     /// <see cref="ArgumentException"/>; <paramref name="label"/> prefixes its message. Messages never echo a value.
     /// </summary>
-    internal static KeyValuePair<string, PriceEntry> Entry(string? model, ModelPrice? price, string? provider, string param, string label)
+    internal static KeyValuePair<string, PriceEntry> Entry(string? model, ModelPrice? price, string param, string label)
     {
         if (string.IsNullOrEmpty(model)) throw new ArgumentException($"{label}: a model name is required.", param);
         if (price is null) throw new ArgumentException($"{label}: a price is required.", param);
@@ -76,15 +76,16 @@ internal static class PriceRegistry
             }
             serverTools = fees.ToFrozenDictionary(StringComparer.Ordinal);
         }
-        var key = (provider ?? "").ToLowerInvariant() + "|" + model.ToLowerInvariant();
+        // Node: `${provider ?? ''}|${model}`, lower-cased; no provider is a generic price.
+        var key = (price.Provider ?? "").ToLowerInvariant() + "|" + model.ToLowerInvariant();
         return new(key, new PriceEntry(rates, tiers, longContext, threshold, serverTools));
     }
 
-    /// <summary>Validates every price of a table, keyed by model name, as generic prices; nothing is registered.</summary>
+    /// <summary>Validates every price of a table, keyed by model name, each for its own provider; nothing is registered.</summary>
     internal static List<KeyValuePair<string, PriceEntry>> Entries(IReadOnlyDictionary<string, ModelPrice> table, string param)
     {
         var entries = new List<KeyValuePair<string, PriceEntry>>(table.Count);
-        foreach (var (model, price) in table) entries.Add(Entry(model, price, null, param, $"{param}[\"{model}\"]"));
+        foreach (var (model, price) in table) entries.Add(Entry(model, price, param, $"{param}[\"{model}\"]"));
         return entries;
     }
 

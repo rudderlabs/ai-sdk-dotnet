@@ -31,7 +31,15 @@ public sealed record ModelPrice(
     decimal? CacheWrite1hPerMillion = null,
     LongContextPrice? LongContext = null,
     IReadOnlyDictionary<string, decimal>? TierMultipliers = null,
-    IReadOnlyDictionary<string, decimal>? ServerToolFees = null);
+    IReadOnlyDictionary<string, decimal>? ServerToolFees = null)
+{
+    /// <summary>
+    /// Only price calls from this provider (for example <c>anthropic</c>) and its alias (<c>gcp.gemini</c> and
+    /// <c>google</c>, <c>gcp.vertex_ai</c> and <c>google.vertex</c>), compared case-insensitively. Omitted or empty, the
+    /// price matches any provider. For the same model, a provider price beats a generic one.
+    /// </summary>
+    public string? Provider { get; init; }
+}
 
 /// <summary>
 /// Long-context rates of a <see cref="ModelPrice"/>, in USD per one million tokens, for every token of a call whose
