@@ -5,8 +5,8 @@ namespace RudderStack.AI.TestKit;
 /// <summary>Why a fixture case does not run on .NET.</summary>
 public sealed record Skip(string Reason);
 
-/// <summary>One entry of <c>tests/conformance-skips.json</c>.</summary>
-public sealed record SkipEntry(string Fixture, string Case, string Reason);
+/// <summary>One entry of <c>tests/conformance-skips.json</c>; a null <paramref name="Case"/> (no <c>"case"</c>) skips the whole fixture.</summary>
+public sealed record SkipEntry(string Fixture, string? Case, string Reason);
 
 /// <summary>Decides whether a fixture case runs on .NET.</summary>
 public static class Applicability
@@ -27,7 +27,7 @@ public static class Applicability
         ArgumentNullException.ThrowIfNull(c);
         ArgumentNullException.ThrowIfNull(ops);
         if (FixtureSkip(c) is { } own) return own;
-        var entry = (skips ?? Listed).FirstOrDefault(e => e.Fixture == fixture && e.Case == c.Name);
+        var entry = (skips ?? Listed).FirstOrDefault(e => e.Fixture == fixture && (e.Case is null || e.Case == c.Name));
         if (entry is not null) return new Skip(entry.Reason);
         return c.Json.ValueKind == JsonValueKind.Object && c.Json.TryGetProperty("steps", out var steps)
             ? StepSkip(steps, ops)
@@ -45,9 +45,10 @@ public static class Applicability
         {
             if (!File.Exists(Path.Combine(SpecPaths.Spec, "fixtures", e.Fixture)))
             {
-                stale.Add($"{e.Fixture} / {e.Case}: no such fixture");
+                stale.Add($"{e.Fixture} / {e.Case ?? "(all cases)"}: no such fixture");
                 continue;
             }
+            if (e.Case is null) continue;
             var c = FixtureLoader.Load(e.Fixture).Cases.FirstOrDefault(x => x.Name == e.Case);
             if (c is null) stale.Add($"{e.Fixture} / {e.Case}: no such case");
             else if (FixtureSkip(c) is { } own) stale.Add($"{e.Fixture} / {e.Case}: the fixture skips it already ({own.Reason})");
@@ -92,11 +93,16 @@ public static class Applicability
         var entries = new List<SkipEntry>();
         foreach (var e in document.RootElement.EnumerateArray())
         {
+            // "case" may be left out (the whole fixture); a field that is there must be a non-empty string.
+            string? Optional(string key) =>
+                !e.TryGetProperty(key, out var v)
+                    ? null
+                    : v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())
+                        ? v.GetString()!
+                        : throw new InvalidOperationException($"{path}: entry {e.GetRawText()} needs a non-empty \"{key}\"");
             string Field(string key) =>
-                e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())
-                    ? v.GetString()!
-                    : throw new InvalidOperationException($"{path}: entry {e.GetRawText()} needs a non-empty \"{key}\"");
-            entries.Add(new SkipEntry(Field("fixture"), Field("case"), Field("reason")));
+                Optional(key) ?? throw new InvalidOperationException($"{path}: entry {e.GetRawText()} needs a non-empty \"{key}\"");
+            entries.Add(new SkipEntry(Field("fixture"), Optional("case"), Field("reason")));
         }
         return entries;
     }

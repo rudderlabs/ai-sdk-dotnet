@@ -13,5 +13,9 @@
     "fixture": "classify-errors-v0.1.json",
     "case": "ContentFilterFinishReasonError",
     "reason": "no .NET counterpart: the OpenAI SDK parse helpers' content-filter exception has no .NET equivalent (Go skips it too)"
+  },
+  {
+    "fixture": "client-queue-full-v0.1.json",
+    "reason": "RudderAnalytics flushes instead of refusing when the queue is full, so the SDK cannot see a full queue (same platform limit as Go)"
   }
 ]
