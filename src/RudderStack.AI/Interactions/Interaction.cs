@@ -42,6 +42,8 @@ public sealed partial class Interaction
     private int pauseCount;
     private OutcomeHint? hint;
     private (string? Model, string? Provider, int Calls)? primary;
+    // A marked selection survives later calls (Node primary.persistent); only a pause segment cut clears it.
+    private bool primaryPersistent;
     private string? intent;
     private string? outcome;
     private string? confidence;
@@ -65,26 +67,28 @@ public sealed partial class Interaction
             ctx);
         // A snapshot's identity and run fields are authoritative, also where it leaves one out: the restoring request's
         // cookies and options belong to someone else.
+        // The option, or the snapshot's value: a snapshot is authoritative also where it leaves a field out.
+        string? Opt(string key, string? option) => snap is null ? option : SnapshotText.Of(snap, key);
         UserId = snap is null ? identity.UserId : SnapshotText.Of(snap, "user_id");
         AnonymousId = snap is null ? identity.AnonymousId : SnapshotText.Of(snap, "anonymous_id");
         sessionId = snap is null ? identity.SessionId : SnapshotText.PositiveInt(snap, "session_id");
-        Trigger = (snap is null ? options.Trigger : SnapshotText.Of(snap, "trigger")) switch
+        Trigger = Opt("trigger", options.Trigger) switch
         {
             null or "user" => "user",
             "system" => "system",
             _ => Invalid("invalid-trigger", "invalid trigger; using user", "user"),
         };
-        Id = InteractionState.NonEmpty(snap is null ? options.InteractionId : SnapshotText.Of(snap, "interaction_id")) ?? Guid.NewGuid().ToString();
-        ConversationId = InteractionState.NonEmpty(snap is null ? options.ConversationId : SnapshotText.Of(snap, "conversation_id")) ??
+        Id = InteractionState.NonEmpty(Opt("interaction_id", options.InteractionId)) ?? Guid.NewGuid().ToString();
+        ConversationId = InteractionState.NonEmpty(Opt("conversation_id", options.ConversationId)) ??
             InteractionState.NonEmpty(ctx?.ConversationId) ?? (options.OneShot ? Id : Guid.NewGuid().ToString());
         string? Field(string key, string? option, string? fromContext = null) =>
-            InteractionState.NonEmpty(snap is null ? option : SnapshotText.Of(snap, key)) ?? (snap is null ? InteractionState.NonEmpty(fromContext) : null);
+            InteractionState.NonEmpty(Opt(key, option)) ?? (snap is null ? InteractionState.NonEmpty(fromContext) : null);
         info = new InteractionInfo(
             Id,
             ConversationId,
             Trigger,
             Field("feature", options.Feature, ctx?.Feature),
-            SurfaceOf(snap is null ? options.Surface : SnapshotText.Of(snap, "surface")) ?? (snap is null ? SurfaceOf(ctx?.Surface) : null),
+            SurfaceOf(Opt("surface", options.Surface)) ?? (snap is null ? SurfaceOf(ctx?.Surface) : null),
             Field("account_id", options.AccountId, ctx?.AccountId),
             Field("on_behalf_of", options.OnBehalfOf, ctx?.OnBehalfOf),
             Field("trigger_source", options.TriggerSource),
@@ -93,8 +97,8 @@ public sealed partial class Interaction
             Field("parent_interaction_id", options.ParentInteractionId),
             Field("agent_version", options.AgentVersion, ctx?.AgentVersion),
             Field("variant", options.Variant, ctx?.Variant));
-        intent = snap is null ? options.Intent : SnapshotText.Of(snap, "intent");
-        traceId = snap is null ? options.TraceId : SnapshotText.Of(snap, "trace_id");
+        intent = Opt("intent", options.Intent);
+        traceId = Opt("trace_id", options.TraceId);
         Capture = CapturePolicyResolver.Resolve(RudderStackAI.Options.CaptureContent, options.CaptureContent);
         ToolBreakdownOn = options.ToolBreakdown ?? RudderStackAI.Options.ToolBreakdown;
         Classify = options.Classify ?? (Trigger == "user");
@@ -106,7 +110,7 @@ public sealed partial class Interaction
         segmentStart = started;
         if (snap is not null)
         {
-            pauseCount = (int)SnapshotText.Count(snap, "pause_count");
+            pauseCount = Clamp(SnapshotText.Count(snap, "pause_count"));
             var waited = started.ToUnixTimeMilliseconds() - SnapshotText.Count(snap, "paused_at");
             pausedTotal = TimeSpan.FromMilliseconds(SnapshotText.Count(snap, "total_paused_ms") + Math.Max(0, waited));
             foreach (var (provider, id) in SnapshotSeen.Pairs(snap)) calls.RestoreSeen(provider, id, RudderStackAI.Options.Limits.MaxCallsPerInteraction);
@@ -448,9 +452,14 @@ public sealed partial class Interaction
     }
 
     // Overrides primary_model / primary_provider (defaults to the last successful call) until a later call.
-    internal void SetPrimaryModel(string model, string? provider = null)
+    internal void SetPrimaryModel(string model, string? provider = null, bool persistent = false)
     {
-        lock (gate) primary = (ProviderNormalization.CanonicalModel(model), provider, calls.Reports);
+        lock (gate)
+        {
+            if (primaryPersistent && !persistent) return;
+            primary = (ProviderNormalization.CanonicalModel(model), provider, calls.Reports);
+            primaryPersistent = persistent;
+        }
     }
 
     // The first streamed token of the answer; the earliest mark wins.
@@ -1124,7 +1133,7 @@ public sealed partial class Interaction
         if (clientDisconnected) p["client_disconnected"] = true;
         var lastOk = calls.LastOk?.Call;
         var named = lastOk ?? last;
-        var over = primary is { } pr && (calls.LastOk?.Seq ?? -1) < pr.Calls ? pr : ((string? Model, string? Provider, int Calls)?)null;
+        var over = primary is { } pr && (primaryPersistent || (calls.LastOk?.Seq ?? -1) < pr.Calls) ? pr : ((string? Model, string? Provider, int Calls)?)null;
         var primaryModel = over is { } o ? o.Model : named?.Model;
         var primaryProvider = over is { } o2 ? o2.Provider : named?.Provider;
         if (!string.IsNullOrEmpty(primaryModel)) p["primary_model"] = primaryModel;

@@ -5,6 +5,10 @@ namespace RudderStack.AI;
 /// <summary>Strict checks of a snapshot (Node <c>resumeOptions</c> and <c>validPending</c>): what is not a paused run is refused whole.</summary>
 internal static class SnapshotValidator
 {
+    private static readonly string[] Times = ["started_at", "ended_at"];
+
+    private const double MaxEpochMs = 253402300799999;
+
     private static readonly string[] Counters = ["report_count", "successful_call_sequence", "pending_compactions", "call_sequence"];
 
     /// <summary>The reason <paramref name="node"/> is not a snapshot, or null; <paramref name="canonical"/> is then an owned copy with legacy pending calls rewritten.</summary>
@@ -25,7 +29,7 @@ internal static class SnapshotValidator
         if (r.ContainsKey("session_id") && !PendingFields.SafeInt(r["session_id"], 1, out _)) return "session_id must be a positive integer";
         if (r.ContainsKey("counted_tool_ids") && !(r["counted_tool_ids"] is JsonArray ids && ids.All(PendingFields.NonEmpty))) return "counted_tool_ids must be nonempty strings";
 
-        var copy = (JsonObject)Json.Copy(r)!;
+        var copy = (JsonObject)r.DeepClone();
         if (copy.ContainsKey("pending_calls"))
         {
             if (copy["pending_calls"] is not JsonArray calls) return "pending_calls must be an array";
@@ -49,6 +53,8 @@ internal static class SnapshotValidator
     {
         if (record is not JsonObject p) return false;
         if (!PendingFields.Fields(fields, p)) return false;
+        // A time past the last representable date would throw mid-restore, leaving half a run.
+        if (content && Times.Any(k => p.ContainsKey(k) && PendingFields.Number(p[k], out var ms) && ms > MaxEpochMs)) return false;
         if (p.ContainsKey("span_source") && !ValidSpanSource(p["span_source"])) return false;
         if (!content && p.ContainsKey("error_types") && !ValidCounts(p["error_types"])) return false;
         if (flags.Any(f => p.ContainsKey(f) && !PendingFields.Boolean(p[f]))) return false;
@@ -73,7 +79,7 @@ internal static class SnapshotValidator
         }
         foreach (var key in new[] { "parentSpanId", "responseId", "requestModel", "responseModel", "ancestorsComplete" })
         {
-            if (s.ContainsKey(key) && s[key] is not null && !(key == "ancestorsComplete" ? PendingFields.Boolean(s[key]) : PendingFields.Text(s[key], out _))) return false;
+            if (s.ContainsKey(key) && !(key == "ancestorsComplete" ? PendingFields.Boolean(s[key]) : PendingFields.Text(s[key], out _))) return false;
         }
         foreach (var key in new[] { "start", "end" })
         {

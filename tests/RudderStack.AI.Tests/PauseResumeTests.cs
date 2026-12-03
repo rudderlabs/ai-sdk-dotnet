@@ -709,6 +709,145 @@ public sealed class PauseResumeTests : IDisposable
         fresh.End();
     }
 
+    private sealed class Unserializable
+    {
+        public string Boom { get => throw new InvalidOperationException(field); } = "getter failed";
+    }
+
+    private static readonly Dictionary<string, string> SessionCookies = new() { ["rl_session"] = "{\"id\":1700000000000}" };
+
+    [Fact]
+    public void Snapshot_SessionId_WrittenUnlessContextHidesIt()
+    {
+        Configure();
+        var visible = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" });
+        Assert.Equal(1700000000000, (long)Portable(visible.Pause())["session_id"]!);
+
+        // A value that cannot be read is left out of events alone: the cookie session still goes out, so it stays in.
+        var other = RudderStackAI.StartInteraction(new()
+        {
+            Cookies = SessionCookies,
+            IdentityFromCookies = true,
+            UserId = "u",
+            Context = new Dictionary<string, object?> { ["tricky"] = new Unserializable() },
+        });
+        Assert.Equal(1700000000000, (long)Portable(other.Pause())["session_id"]!);
+
+        // The app's own sessionId that no JSON form keeps hides the cookie session (Node sessionHidden): a restore must
+        // not re-inject it.
+        Action unrepresentable = () => { };
+        var hidden = RudderStackAI.StartInteraction(new()
+        {
+            Cookies = SessionCookies,
+            IdentityFromCookies = true,
+            UserId = "u",
+            Context = new Dictionary<string, object?> { ["sessionId"] = unrepresentable },
+        });
+        var snapshot = Portable(hidden.Pause());
+        Assert.False(snapshot.ContainsKey("session_id"), snapshot.ToJsonString());
+        Assert.False(snapshot.ContainsKey("context"), snapshot.ToJsonString());
+    }
+
+    [Fact]
+    public void Restore_LongSpanSourceChain_DoesNotOverflowTheStack()
+    {
+        var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
+        var template = (JsonObject)snapshot["pending_calls"]![0]!;
+        var chain = new JsonArray();
+        for (var n = 0; n < 1_500; n++)
+        {
+            var call = (JsonObject)template.DeepClone();
+            call["from_span"] = true;
+            call["matched"] = false;
+            call["call_event_emitted"] = false;
+            call.Remove("response_id");
+            call["span_source"] = new JsonObject
+            {
+                ["traceId"] = "t",
+                ["requestModel"] = "m",
+                ["spanId"] = "s" + n,
+                ["parentSpanId"] = "s" + (n - 1),
+                ["start"] = 0,
+                ["end"] = 1000,
+                ["usage"] = true,
+                ["output"] = true,
+                ["error"] = false,
+                ["llm"] = true,
+                ["ancestors"] = new JsonArray("s" + (n - 1)),
+            };
+            chain.Add(call);
+        }
+        snapshot["pending_calls"] = chain;
+        var json = snapshot.ToJsonString();
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+
+        // A small-stack thread: an unbounded recursion over a chain this long would kill the process here.
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                Assert.True(PausedInteraction.TryParse(json, out var parsed, out var error), error);
+                var i = RudderStackAI.StartInteraction(new() { Resume = parsed });
+                Assert.NotNull(i.Pause());
+                i.Resume();
+                i.End();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }, 256 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(failure);
+        Assert.NotEmpty(recorder.Named("ai_response_received"));
+    }
+
+    [Fact]
+    public void Restore_OversizedCounts_ClampInsteadOfWrapping()
+    {
+        var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
+        snapshot["report_count"] = 4294967297d;
+        var call = (JsonObject)snapshot["pending_calls"]![0]!;
+        call["call_count"] = 2147483648d;
+        call["report_sequence"] = 4294967297d;
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+
+        var i = Restore(snapshot);
+        i.End();
+
+        var response = Last(recorder);
+        Assert.True((long)response["llm_call_count"]! > 0, response.ToJsonString());
+        foreach (var e in recorder.Named("ai_llm_response_received")) Assert.True((long)e["call_count"]! > 0, e.ToJsonString());
+    }
+
+    [Fact]
+    public void Snapshot_PersistentPrimaryModel_RoundTrips()
+    {
+        var recorder = Configure();
+        var i = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var snapshot = Portable(i.Pause());
+        // A snapshot a Node run wrote keeps its marked selection across calls.
+        snapshot["primary"] = new JsonObject { ["model"] = "kept-model", ["provider"] = "kept", ["calls"] = 0, ["persistent"] = true };
+
+        var restored = Restore(snapshot);
+        restored.RecordCall(Wrapper);
+        restored.SetPrimaryModel("ignored", "ignored");
+        restored.End();
+
+        Assert.Equal("kept-model", (string)Last(recorder)["primary_model"]!);
+    }
+
+    [Fact]
+    public void Restore_OutOfRangeTimestamp_StartsFresh()
+    {
+        var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
+        ((JsonObject)snapshot["pending_calls"]![0]!)["started_at"] = 1e18;
+        Assert.False(PausedInteraction.TryParse(snapshot.ToJsonString(), out _, out _));
+    }
+
     [Fact]
     public void Snapshot_NullOptionalPendingField_Malformed()
     {

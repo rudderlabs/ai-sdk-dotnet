@@ -131,7 +131,7 @@ internal static class PendingFields
 
     internal static bool NonEmpty(JsonNode? node) => Text(node, out var s) && s.Length > 0;
 
-    internal static bool Boolean(JsonNode? node) => node is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
+    internal static bool Boolean(JsonNode? node) => node is JsonValue v && (v.GetValueKind() is JsonValueKind.True or JsonValueKind.False);
 
     /// <summary>Whether <paramref name="p"/>'s fields hold what their kind says (a key that is absent passes).</summary>
     internal static bool Fields((string Key, PendingKind Kind)[] fields, JsonObject p)

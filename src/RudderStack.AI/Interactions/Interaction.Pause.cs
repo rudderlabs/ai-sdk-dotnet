@@ -15,6 +15,7 @@ public sealed partial class Interaction
     private int pricingInFlight;
     private string? formToken;
     private JsonObject? contextForm;
+    private bool sessionHidden;
     private string? spanResponseText;
     private RecordedCall? spanResponseSource;
 
@@ -113,9 +114,12 @@ public sealed partial class Interaction
     {
         var repeat = false;
         bool refused;
+        bool saved;
         lock (gate)
         {
             if (ended || Untracked || pausing) return null;
+            // Node #pause runs under #savedScope(): a continuation's app callbacks see the run's own saved context.
+            saved = Resumed || pauseCount > 0;
             refused = !WaitForPricing();
             if (!refused && (ended || pausing)) return null;
             if (!refused)
@@ -136,6 +140,8 @@ public sealed partial class Interaction
             ErrorReporter.Report(ErrorKind.PauseRefused, "pause", null, "pricing_in_flight");
             return null;
         }
+        var outer = Ambient.Context.Value;
+        if (saved) Ambient.Context.Value = scope;
         try
         {
             if (repeat)
@@ -149,6 +155,7 @@ public sealed partial class Interaction
         }
         finally
         {
+            if (saved) Ambient.Context.Value = outer;
             lock (gate)
             {
                 pausing = false;
@@ -224,6 +231,7 @@ public sealed partial class Interaction
             DropText();
             hint = null;
             primary = null;
+            primaryPersistent = false;
             clientDisconnected = false;
             firstToken = null;
             spanResponseText = null;
@@ -452,6 +460,7 @@ public sealed partial class Interaction
                 var o = new JsonObject { ["model"] = pr.Model };
                 if (pr.Provider is not null) o["provider"] = pr.Provider;
                 o["calls"] = pr.Calls;
+                if (primaryPersistent) o["persistent"] = true;
                 s["primary"] = o;
             }
             if (hint is { } h)
@@ -466,7 +475,6 @@ public sealed partial class Interaction
             WriteTools(s);
             var counted = tools.CountedIds.ToList();
             if (counted.Count > 0) s["counted_tool_ids"] = new JsonArray([.. counted.Select(id => (JsonNode)id)]);
-            if (sessionId is { } session) s["session_id"] = session;
             void Put(string key, string? value)
             {
                 if (!string.IsNullOrEmpty(value)) s[key] = value;
@@ -490,8 +498,13 @@ public sealed partial class Interaction
             Put("variant", info.Variant);
         }
         if (ContextForm() is { } context) s["context"] = context;
+        // Hidden when the context's JSON form leaves the session out (Node sessionHidden): a restore must not re-inject it.
+        if (sessionId is { } session && !sessionHidden) s["session_id"] = session;
         return new PausedInteraction((JsonObject)Json.Copy(s)!);
     }
+
+    // Snapshot counts are spec-valid safe integers (Node keeps doubles): clamp rather than wrap.
+    private static int Clamp(double value) => value >= int.MaxValue ? int.MaxValue : (int)value;
 
     // The message context as events send it, taken once per pause: a repeated pause reuses it and runs no app code.
     private JsonObject? ContextForm()
@@ -503,16 +516,18 @@ public sealed partial class Interaction
             if (formToken == token) return contextForm;
         }
         JsonObject? form = null;
+        // The session was injected when the app context has no sessionId of its own.
+        var view = appContext;
+        var injected = sessionId is not null && view?.ContainsKey(MessageContext.SessionIdKey) != true;
         try
         {
             // App values run here (a getter, a converter): they cannot pause this run.
             using (CallbackGuard.Enter(this))
             {
-                if (MessageContext.Build(appContext, null) is { } built && JsonTree.TrySnapshot(built, out var plain) && SnapshotContext.FromPlain(plain) is JsonObject node)
+                if (MessageContext.Build(view, sessionId) is { } built && JsonTree.TrySnapshot(built, out var plain) && SnapshotContext.FromPlain(plain) is JsonObject node)
                 {
                     node.Remove("library");
-                    // No event carries a context this large, so no snapshot does.
-                    if (node.Count > 0 && Encoding.UTF8.GetByteCount(node.ToJsonString(Json.Options)) < MaxContextBytes) form = node;
+                    form = node;
                 }
             }
         }
@@ -520,10 +535,24 @@ public sealed partial class Interaction
         {
             ErrorReporter.Report(ErrorKind.Internal, "pause.context", ex);
         }
+        bool hidden;
+        if (injected)
+        {
+            hidden = form is null || !form.ContainsKey(MessageContext.SessionIdKey);
+            // Only the injected value goes; a sessionId the context sets itself is the app's key.
+            if (form is not null && form.ContainsKey(MessageContext.SessionIdKey)) form.Remove(MessageContext.SessionIdKey);
+        }
+        else
+        {
+            hidden = view is not null && (form is null || (view.ContainsKey(MessageContext.SessionIdKey) && !form.ContainsKey(MessageContext.SessionIdKey)));
+        }
+        // No event carries a context this large, so no snapshot does.
+        if (form is not null && (form.Count == 0 || Encoding.UTF8.GetByteCount(form.ToJsonString(Json.Options)) >= MaxContextBytes)) form = null;
         lock (gate)
         {
             formToken = token;
             contextForm = form;
+            sessionHidden = hidden;
         }
         return form;
     }
@@ -737,9 +766,9 @@ public sealed partial class Interaction
                     if (node is JsonObject p) RestoreCall(p, contentOn, options.EmitLlmCalls);
                 }
             }
-            if (PendingFields.SafeInt(snap["report_count"], 0, out var reports)) calls.Reports = (int)reports;
-            if (calls.LastOk is { } ok && PendingFields.SafeInt(snap["successful_call_sequence"], 0, out var sequence)) calls.LastOk = (ok.Call, (int)sequence - 1);
-            calls.Compactions = PendingFields.SafeInt(snap["pending_compactions"], 0, out var compactions) ? (int)compactions : 0;
+            if (PendingFields.SafeInt(snap["report_count"], 0, out var reports)) calls.Reports = Clamp(reports);
+            if (calls.LastOk is { } ok && PendingFields.SafeInt(snap["successful_call_sequence"], 0, out var sequence)) calls.LastOk = (ok.Call, Clamp(sequence) - 1);
+            calls.Compactions = PendingFields.SafeInt(snap["pending_compactions"], 0, out var compactions) ? Clamp(compactions) : 0;
             calls.CallSequence = PendingFields.SafeInt(snap["call_sequence"], 0, out var sequenceCount) ? (long)sequenceCount : 0;
             if (snap["pending_tools"] is JsonArray pendingTools)
             {
@@ -766,20 +795,27 @@ public sealed partial class Interaction
         string? model = null;
         string? provider = null;
         JsonNode? count = null;
+        var persistent = false;
         switch (snap["primary"])
         {
             case JsonArray a when a.Count >= 3:
                 provider = PendingFields.Text(a[0], out var p0) ? p0 : null;
                 model = PendingFields.Text(a[1], out var m0) ? m0 : null;
                 count = a[2];
+                persistent = a.Count > 3 && a[3] is JsonValue v3 && v3.GetValueKind() == System.Text.Json.JsonValueKind.True;
                 break;
             case JsonObject o:
                 provider = PendingFields.Text(o["provider"], out var p1) ? p1 : null;
                 model = PendingFields.Text(o["model"], out var m1) ? m1 : null;
                 count = o["calls"];
+                persistent = o["persistent"] is JsonValue v4 && v4.GetValueKind() == System.Text.Json.JsonValueKind.True;
                 break;
         }
-        if (model is not null && PendingFields.SafeInt(count, 0, out var calls0)) primary = (model, provider, (int)calls0);
+        if (model is not null && PendingFields.SafeInt(count, 0, out var calls0))
+        {
+            primary = (model, provider, Clamp(calls0));
+            primaryPersistent = persistent;
+        }
 
         string? status = null;
         string? errorType = null;
@@ -800,7 +836,7 @@ public sealed partial class Interaction
                 hintCalls = o["calls"];
                 break;
         }
-        if (status is not null && InteractionState.ResponseStatuses.Contains(status) && PendingFields.SafeInt(hintCalls, 0, out var hintCount)) hint = new OutcomeHint(status, errorType, pauseReason, (int)hintCount);
+        if (status is not null && InteractionState.ResponseStatuses.Contains(status) && PendingFields.SafeInt(hintCalls, 0, out var hintCount)) hint = new OutcomeHint(status, errorType, pauseReason, Clamp(hintCount));
     }
 
     // Under the lock.
@@ -815,7 +851,7 @@ public sealed partial class Interaction
         var errorType = Str("error_type");
         var cost = Money("cost_usd");
         var credits = Money("credits");
-        var count = (int)Math.Max(1, Whole("call_count", 1));
+        var count = Clamp(Math.Max(1, Whole("call_count", 1)));
         var now = RudderStackAI.Clock.GetUtcNow();
         var c = new RecordedCall
         {
@@ -827,9 +863,9 @@ public sealed partial class Interaction
             CallCount = count,
             CallIndex = Whole("call_index"),
             // Older snapshots lack the order: their records keep snapshot order.
-            ReportSequence = PendingFields.SafeInt(p["report_sequence"], 1, out var sequence) ? (int)sequence : calls.Reports + 1,
+            ReportSequence = PendingFields.SafeInt(p["report_sequence"], 1, out var sequence) ? Clamp(sequence) : calls.Reports + 1,
             SpanId = Str("span_id"),
-            ErrorCount = (int)Whole("error_count"),
+            ErrorCount = Clamp(Whole("error_count")),
             InputTokens = Whole("input_tokens"),
             OutputTokens = Whole("output_tokens"),
             ReasoningTokens = PendingFields.SafeInt(p["reasoning_tokens"], 0, out var reasoning) ? (long)reasoning : null,
@@ -951,7 +987,7 @@ public sealed partial class Interaction
             AgentKey = PendingFields.Text(p["agent_key"], out var key) ? key : null,
             McpServer = Str("mcp_server"),
             ParentTool = Str("parent_tool"),
-            Calls = PendingFields.SafeInt(p["call_count"], 0, out var n) ? (int)n : 1,
+            Calls = PendingFields.SafeInt(p["call_count"], 0, out var n) ? Clamp(n) : 1,
             Error = PendingFields.Boolean(p["error"]) ? p["error"]!.GetValue<bool>() : null,
             ErrorType = Str("error_type"),
             DurationMs = Float("duration_ms"),
@@ -960,8 +996,8 @@ public sealed partial class Interaction
             StructuredCandidate = Flag("structured_candidate"),
             ResultSeen = Flag("result_seen"),
             EventEmitted = Flag("tool_event_emitted"),
-            FoldedErrors = PendingFields.SafeInt(p["error_count"], 0, out var errors) ? (int)errors : null,
-            FoldedMeasured = PendingFields.SafeInt(p["measured_count"], 0, out var measured) ? (int)measured : 0,
+            FoldedErrors = PendingFields.SafeInt(p["error_count"], 0, out var errors) ? Clamp(errors) : null,
+            FoldedMeasured = PendingFields.SafeInt(p["measured_count"], 0, out var measured) ? Clamp(measured) : 0,
             FoldedMs = Float("total_duration_ms") ?? 0,
             FoldedMaxMs = Float("max_duration_ms") ?? 0,
         };
@@ -982,7 +1018,7 @@ public sealed partial class Interaction
                 if (!PendingFields.SafeInt(count, 0, out var c) || c == 0) continue;
                 var normalized = ErrorClassifier.ToolErrorType(name);
                 t.FoldedErrorTypes ??= new Dictionary<string, int>(StringComparer.Ordinal);
-                t.FoldedErrorTypes[normalized] = t.FoldedErrorTypes.GetValueOrDefault(normalized) + (int)c;
+                t.FoldedErrorTypes[normalized] = Clamp((long)t.FoldedErrorTypes.GetValueOrDefault(normalized) + Clamp(c));
             }
         }
         var overflow = Flag("overflow");
