@@ -1,3 +1,4 @@
+using System.Reflection;
 using RudderStack.AI;
 using Xunit;
 
@@ -11,7 +12,10 @@ public class SmokeTests
         Assert.Equal("ai-sdk-dotnet", RudderStackAI.LibraryName);
         Assert.Equal("0.4.0", RudderStackAI.SpecVersion);
         Assert.Equal("ai_system", RudderStackAI.SystemAnonymousId);
-        Assert.Equal("0.0.0", RudderStackAI.Version);
+        // Survives release-please bumps; fails if Version.cs and the package <Version> drift apart.
+        var informational = typeof(RudderStackAI).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+        Assert.Equal(RudderStackAI.Version, informational);
 
         var schema = Path.Combine(FindSpecDir(), "ai-events-v0.4.schema.json");
         Assert.True(File.Exists(schema), schema);
