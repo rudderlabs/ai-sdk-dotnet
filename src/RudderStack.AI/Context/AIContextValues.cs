@@ -63,4 +63,7 @@ public sealed record AIContextValues
     /// adds <c>client_disconnected: true</c>. For ASP.NET Core: <c>() =&gt; httpContext.RequestAborted.IsCancellationRequested</c>.
     /// </summary>
     public Func<bool>? Disconnected { get; init; }
+
+    // An interaction's own IdentityFromCookies, between an explicit input and the configured one (Node's middle tier).
+    internal bool? IdentityFromCookies { get; init; }
 }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace RudderStack.AI.TestKit;
@@ -26,7 +27,7 @@ public sealed class StepContext
     public MockLlmHandler Llm { get; }
 
     /// <summary>Per-case state shared by the handlers (current interaction, saved snapshots, ...).</summary>
-    public IDictionary<string, object?> State { get; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+    public IDictionary<string, object?> State { get; } = new ConcurrentDictionary<string, object?>(StringComparer.Ordinal);
 
     /// <summary>The track calls the case produced so far, in order.</summary>
     public IReadOnlyList<RecordedTrack> Events

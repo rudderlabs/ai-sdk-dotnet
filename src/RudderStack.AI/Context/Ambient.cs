@@ -10,10 +10,13 @@ internal static class Ambient
     internal static readonly AsyncLocal<AIContextValues?> Context = new();
 
     /// <summary>The current interaction.</summary>
-    internal static readonly AsyncLocal<object?> Interaction = new();
+    internal static readonly AsyncLocal<Interaction?> Interaction = new();
 
     /// <summary>The scope an interaction's <c>Activate()</c> opened.</summary>
-    internal static readonly AsyncLocal<object?> Activation = new();
+    internal static readonly AsyncLocal<ActivationScope?> Activation = new();
+
+    /// <summary>The interaction whose stream report runs on this flow (its <c>End</c> must not wait for itself).</summary>
+    internal static readonly AsyncLocal<Interaction?> Report = new();
 
     /// <summary>The scope a <c>JoinInteraction</c> opened.</summary>
     internal static readonly AsyncLocal<object?> Join = new();
@@ -30,6 +33,7 @@ internal static class Ambient
         Context.Value = null;
         Interaction.Value = null;
         Activation.Value = null;
+        Report.Value = null;
         Join.Value = null;
         Span.Value = null;
         Untracked.Value = false;

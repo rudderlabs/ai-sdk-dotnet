@@ -25,8 +25,7 @@ internal static class JsonTree
             var buffer = new ArrayBufferWriter<byte>();
             using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
             {
-                if (node is null) writer.WriteNullValue();
-                else node.WriteTo(writer); // each value with its own serializer options, as the app's ToJsonString()
+                Write(writer, node);
             }
             using var document = JsonDocument.Parse(buffer.WrittenMemory, DocumentOptions);
             value = FromElement(document.RootElement);
@@ -37,6 +36,37 @@ internal static class JsonTree
             DebugLog.Write("value could not be serialized", ex);
             value = null;
             return false;
+        }
+    }
+
+    // Each value with its own serializer options, as the app's ToJsonString(); NaN and infinities as null, as Node sends them.
+    private static void Write(Utf8JsonWriter writer, JsonNode? node)
+    {
+        switch (node)
+        {
+            case null:
+                writer.WriteNullValue();
+                break;
+            case JsonObject o:
+                writer.WriteStartObject();
+                foreach (var (key, value) in o)
+                {
+                    writer.WritePropertyName(key);
+                    Write(writer, value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonArray a:
+                writer.WriteStartArray();
+                foreach (var item in a) Write(writer, item);
+                writer.WriteEndArray();
+                break;
+            case JsonValue v when (v.TryGetValue<double>(out var d) && !double.IsFinite(d)) || (v.TryGetValue<float>(out var f) && !float.IsFinite(f)):
+                writer.WriteNullValue();
+                break;
+            default:
+                node.WriteTo(writer);
+                break;
         }
     }
 

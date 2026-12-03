@@ -61,6 +61,7 @@ public static partial class RudderStackAI
             Context = values.Context ?? outer.Context,
             Cookies = Cookies.RudderStackOnly(values.CookieHeader, values.Cookies) ?? outer.Cookies,
             Disconnected = values.Disconnected ?? outer.Disconnected,
+            IdentityFromCookies = values.IdentityFromCookies ?? outer.IdentityFromCookies,
         };
     }
 

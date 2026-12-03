@@ -36,7 +36,7 @@ internal static class IdentityResolver
         var header = own ? inputs.CookieHeader : context?.CookieHeader;
         var values = own ? inputs.Cookies : context?.Cookies;
         var given = values is not null || !string.IsNullOrEmpty(header);
-        var enabled = inputs.IdentityFromCookies ?? RudderStackAI.Options.IdentityFromCookies;
+        var enabled = inputs.IdentityFromCookies ?? context?.IdentityFromCookies ?? RudderStackAI.Options.IdentityFromCookies;
 
         CookieIdentity cookie = default;
         if (given && enabled)

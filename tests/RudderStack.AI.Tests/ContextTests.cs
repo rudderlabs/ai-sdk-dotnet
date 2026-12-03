@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Xunit;
 
@@ -223,9 +224,10 @@ public sealed class ContextTests : IDisposable
 
             var sent = MessageContext.Build(context.Context, identity.SessionId);
 
+            // The app's key hides the cookie session even when its value was cut (a cycle) or partly unreadable (a throw).
             Assert.NotNull(sent);
-            Assert.False(sent.ContainsKey("sessionId"));
-            Assert.Equal(onlySession ? Array.Empty<string>() : ["keep"], sent.Keys);
+            Assert.Null((sent["sessionId"] as JsonValue)?.GetValue<long>());
+            Assert.Equal(!onlySession, sent.ContainsKey("keep"));
         }
     }
 
@@ -233,21 +235,19 @@ public sealed class ContextTests : IDisposable
     public void AppContext_CookieSessionAddedUnlessTheAppSetsOne()
     {
         var plain = new Dictionary<string, object?> { ["page"] = "/x" };
-        var added = MessageContext.Build(plain, CookieSession);
-        Assert.Equal(["page", "sessionId"], added!.Keys);
-        Assert.Equal(CookieSession, added["sessionId"]);
-        Assert.Equal(CookieSession, MessageContext.Build(null, CookieSession)!["sessionId"]);
+        var added = MessageContext.Build(plain, CookieSession)!;
+        Assert.Equal(["page", "sessionId"], added.Select(p => p.Key));
+        Assert.Equal(CookieSession, added["sessionId"]!.GetValue<long>());
+        Assert.Equal(CookieSession, MessageContext.Build(null, CookieSession)!["sessionId"]!.GetValue<long>());
         Assert.Null(MessageContext.Build(null, null));
 
         var own = new Dictionary<string, object?> { ["sessionId"] = 42 };
-        Assert.Same(own, MessageContext.Build(own, CookieSession));
+        Assert.Equal("""{"sessionId":42}""", MessageContext.Build(own, CookieSession)!.ToJsonString());
     }
 
     [Fact]
-    public void AppContext_ThrowingMember_DropsKeyKeepsRest()
+    public void AppContext_ThrowingMember_NullForThatValueKeepsRest()
     {
-        var errors = new List<(Exception Error, ErrorInfo Info)>();
-        RudderStackAI.Configure(o => o.OnError = (e, i) => errors.Add((e, i)));
         var nested = new Dictionary<string, object?> { ["ok"] = 1, ["bad"] = new ThrowingGetter() };
         var app = new Dictionary<string, object?>
         {
@@ -261,34 +261,23 @@ public sealed class ContextTests : IDisposable
 
         var sent = MessageContext.Build(app, null);
 
-        Assert.NotNull(sent);
-        Assert.Equal(["keep", "poco", "nested", "list"], sent.Keys);
-        Assert.Equal("x", sent["keep"]);
-        Assert.Equal("""{"Name":"n"}""", Json(sent["poco"]));
-        Assert.Equal("""{"ok":1}""", Json(sent["nested"]));
-        Assert.Equal("""[1,"two"]""", Json(sent["list"]));
+        Assert.Equal(
+            """{"keep":"x","getter":{"Secret":null},"converter":null,"poco":{"Name":"n"},"nested":{"ok":1,"bad":{"Secret":null}},"list":[1,{"Secret":null},"two"]}""",
+            sent!.ToJsonString());
         Assert.Equal(2, nested.Count); // the app's own maps are never changed
         Assert.Equal(6, app.Count);
-        var (Error, Info) = Assert.Single(errors);
-        Assert.Equal(ErrorKind.Internal, Info.Kind);
     }
 
     [Fact]
-    public void AppContext_UnchangedContainers_PassAsTheOriginalObject()
+    public void AppContext_SharedValueAndCycle_SharedCopiedCycleCut()
     {
         var shared = new Dictionary<string, object?> { ["v"] = 1 };
-        var list = new object?[] { 1, "two", shared };
-        var app = new Dictionary<string, object?> { ["a"] = shared, ["b"] = shared, ["list"] = list, ["n"] = 2.5 };
-
-        Assert.Same(app, MessageContext.Build(app, null));
-
+        var app = new Dictionary<string, object?> { ["a"] = shared, ["b"] = shared, ["list"] = new object?[] { 1, "two", shared }, ["n"] = 2.5 };
         app["self"] = app;
-        var cut = MessageContext.Build(app, null)!;
-        Assert.NotSame(app, cut);
-        Assert.Equal(["a", "b", "list", "n"], cut.Keys);
-        Assert.Same(shared, cut["a"]);
-        Assert.Same(shared, cut["b"]);
-        Assert.Same(list, cut["list"]);
+
+        var sent = MessageContext.Build(app, null)!;
+
+        Assert.Equal("""{"a":{"v":1},"b":{"v":1},"list":[1,"two",{"v":1}],"n":2.5}""", sent.ToJsonString());
     }
 
     [Fact]
@@ -306,11 +295,9 @@ public sealed class ContextTests : IDisposable
         var sent = MessageContext.Build(root, null)!;
 
         var levels = 1;
-        for (var node = sent; node.TryGetValue("child", out var child); node = (IReadOnlyDictionary<string, object?>)child!) levels++;
+        for (var node = sent; node["child"] is JsonObject child; node = child) levels++;
         Assert.Equal(64, levels);
     }
-
-    private static string Json(object? value) => System.Text.Json.JsonSerializer.Serialize(value);
 
     private sealed class Poco
     {

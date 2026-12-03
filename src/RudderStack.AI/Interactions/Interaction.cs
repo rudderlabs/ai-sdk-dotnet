@@ -1,0 +1,1131 @@
+extern alias Rudder;
+
+using System.Text.Json.Nodes;
+using Rudder::RudderStack;
+
+namespace RudderStack.AI;
+
+/// <summary>
+/// One prompt and its answer: the model and tool calls recorded into it become one <c>ai_response_received</c> (per
+/// paused or final segment), after the held <c>ai_user_prompt_created</c>. Start one with
+/// <see cref="RudderStackAI.RunInteractionAsync{T}"/> or <see cref="RudderStackAI.StartInteraction"/>. Thread-safe;
+/// no member throws into your code.
+/// </summary>
+public sealed partial class Interaction
+{
+    private const string PromptEvent = "ai_user_prompt_created";
+    private const string ResponseEvent = "ai_response_received";
+    private const string CallEvent = "ai_llm_response_received";
+
+    // Guards the state below. Events are built under it; Emitter and every user callback run after it is released.
+    private readonly object gate = new();
+    private readonly CallAccounting calls = new();
+    private readonly ToolEventRules tools = new();
+    private readonly Queue<Draft> outbox = new();
+    private readonly InteractionInfo info;
+    private readonly IRudderAnalyticsClient? analytics;
+    private readonly IRudderAnalyticsClient? adapterAnalytics;
+    private readonly IReadOnlyDictionary<string, object?>? appContext;
+    private readonly long? sessionId;
+    private readonly Func<bool>? disconnected;
+    private string? integration;
+    private bool draining;
+    private bool settled;
+    private bool ended;
+    private bool clientDisconnected;
+    private DateTimeOffset segmentStart;
+    private DateTimeOffset? pausedAt;
+    private DateTimeOffset? firstToken;
+    private TimeSpan pausedTotal;
+    private int pauseCount;
+    private OutcomeHint? hint;
+    private (string? Model, string? Provider, int Calls)? primary;
+    private string? intent;
+    private string? outcome;
+    private string? confidence;
+    private string? traceId;
+
+    internal Interaction(InteractionOptions options, IRudderAnalyticsClient? adapterAnalytics = null)
+    {
+        options ??= new InteractionOptions();
+        var ctx = RudderStackAI.CurrentContext;
+        var identity = IdentityResolver.Resolve(
+            new IdentityInputs
+            {
+                UserId = options.UserId,
+                AnonymousId = options.AnonymousId,
+                Cookies = options.Cookies,
+                CookieHeader = options.CookieHeader,
+                IdentityFromCookies = options.IdentityFromCookies,
+            },
+            ctx);
+        UserId = identity.UserId;
+        AnonymousId = identity.AnonymousId;
+        sessionId = identity.SessionId;
+        Trigger = options.Trigger switch
+        {
+            null or "user" => "user",
+            "system" => "system",
+            _ => Invalid("invalid-trigger", "invalid trigger; using user", "user"),
+        };
+        Id = InteractionState.NonEmpty(options.InteractionId) ?? Guid.NewGuid().ToString();
+        ConversationId = InteractionState.NonEmpty(options.ConversationId) ?? InteractionState.NonEmpty(ctx?.ConversationId) ??
+            (options.OneShot ? Id : Guid.NewGuid().ToString());
+        info = new InteractionInfo(
+            Id,
+            ConversationId,
+            Trigger,
+            InteractionState.NonEmpty(options.Feature) ?? InteractionState.NonEmpty(ctx?.Feature),
+            SurfaceOf(options.Surface) ?? SurfaceOf(ctx?.Surface),
+            InteractionState.NonEmpty(options.AccountId) ?? InteractionState.NonEmpty(ctx?.AccountId),
+            InteractionState.NonEmpty(options.OnBehalfOf) ?? InteractionState.NonEmpty(ctx?.OnBehalfOf),
+            InteractionState.NonEmpty(options.TriggerSource),
+            InteractionState.NonEmpty(options.TaskName),
+            InteractionState.NonEmpty(options.TriggerEventId),
+            InteractionState.NonEmpty(options.ParentInteractionId),
+            InteractionState.NonEmpty(options.AgentVersion) ?? InteractionState.NonEmpty(ctx?.AgentVersion),
+            InteractionState.NonEmpty(options.Variant) ?? InteractionState.NonEmpty(ctx?.Variant));
+        intent = options.Intent;
+        traceId = options.TraceId;
+        Capture = CapturePolicyResolver.Resolve(RudderStackAI.Options.CaptureContent, options.CaptureContent);
+        ToolBreakdownOn = options.ToolBreakdown ?? RudderStackAI.Options.ToolBreakdown;
+        Classify = options.Classify ?? (Trigger == "user");
+        analytics = options.Analytics ?? ctx?.Analytics;
+        this.adapterAnalytics = adapterAnalytics;
+        appContext = options.Context ?? ctx?.Context;
+        disconnected = ctx?.Disconnected;
+        segmentStart = RudderStackAI.Clock.GetUtcNow();
+        Untracked = !InteractionRegistry.Admit(this);
+    }
+
+    /// <summary>The interaction ID (<c>interaction_id</c>).</summary>
+    public string Id { get; }
+
+    /// <summary>The conversation ID (<c>conversation_id</c>).</summary>
+    public string ConversationId { get; }
+
+    internal string? UserId { get; }
+
+    internal string? AnonymousId { get; }
+
+    internal string Trigger { get; }
+
+    internal ResolvedCapture Capture { get; }
+
+    internal bool ToolBreakdownOn { get; }
+
+    internal bool Classify { get; }
+
+    internal bool Untracked { get; }
+
+    internal bool Ended
+    {
+        get
+        {
+            lock (gate) return ended;
+        }
+    }
+
+    internal bool Paused
+    {
+        get
+        {
+            lock (gate) return pausedAt is not null && !ended;
+        }
+    }
+
+    // The current segment's start: the TTL is measured from it.
+    internal DateTimeOffset StartedAt
+    {
+        get
+        {
+            lock (gate) return segmentStart;
+        }
+    }
+
+    /// <summary>Makes this interaction current for the calling flow until disposed, so model calls report into it.</summary>
+    /// <remarks>
+    /// Like any <see cref="AsyncLocal{T}"/> value, it does not flow out of an <c>async</c> method that calls it: prefer
+    /// <see cref="RunAsync{T}(Func{Task{T}})"/>, which owns the scope.
+    /// </remarks>
+    public IDisposable Activate()
+    {
+        var previous = (Ambient.Interaction.Value, Ambient.Activation.Value);
+        Ambient.Interaction.Value = this;
+        Ambient.Activation.Value = new ActivationScope(this);
+        return new Restore(previous);
+    }
+
+    /// <summary>Runs <paramref name="fn"/> with this interaction current, so model calls inside report into it.</summary>
+    /// <typeparam name="T">The result type.</typeparam>
+    /// <param name="fn">The work.</param>
+    /// <returns>What <paramref name="fn"/> returns; its exception is rethrown unchanged.</returns>
+    public async Task<T> RunAsync<T>(Func<Task<T>> fn)
+    {
+        ArgumentNullException.ThrowIfNull(fn);
+        using (Activate()) return await fn().ConfigureAwait(false);
+    }
+
+    /// <summary>Runs <paramref name="fn"/> with this interaction current, so model calls inside report into it.</summary>
+    /// <param name="fn">The work; its exception is rethrown unchanged.</param>
+    public async Task RunAsync(Func<Task> fn)
+    {
+        ArgumentNullException.ThrowIfNull(fn);
+        using (Activate()) await fn().ConfigureAwait(false);
+    }
+
+    /// <summary>Sets the intent. After the prompt event was sent it lands on <c>ai_response_received</c> only.</summary>
+    /// <param name="intent">What the user wants.</param>
+    public void SetIntent(string intent)
+    {
+        lock (gate) this.intent = intent;
+    }
+
+    /// <summary>Sets the outcome (for example <c>resolved</c>, <c>escalated</c>) before the interaction ends.</summary>
+    /// <param name="outcome">The outcome.</param>
+    public void SetOutcome(string outcome)
+    {
+        lock (gate) this.outcome = outcome;
+    }
+
+    /// <summary>Sets how confident the agent was in its answer: <c>low</c>, <c>medium</c> or <c>high</c>; another value is not sent.</summary>
+    /// <param name="confidence">The confidence.</param>
+    public void SetConfidence(string confidence)
+    {
+        if (confidence is not null && !InteractionState.Confidences.Contains(confidence))
+        {
+            Warnings.Once("invalid-confidence", "invalid confidence; not sent");
+            return;
+        }
+        lock (gate) this.confidence = confidence;
+    }
+
+    /// <summary>Links the interaction to a trace in Langfuse, LangSmith or OpenTelemetry (<c>trace_id</c>).</summary>
+    /// <param name="traceId">The trace ID.</param>
+    public void SetTraceId(string traceId)
+    {
+        lock (gate) this.traceId = traceId;
+    }
+
+    /// <summary>Counts context compactions in this answer segment (<c>compaction_count</c>).</summary>
+    /// <param name="count">How many; negative counts as 0.</param>
+    public void RecordCompaction(int count = 1)
+    {
+        lock (gate)
+        {
+            if (!ended && count > 0) calls.Compactions = (int)Math.Min(int.MaxValue, (long)calls.Compactions + count);
+        }
+    }
+
+    /// <summary>
+    /// Accepts the latest call's output although it stopped at the output-token cap: that cap no longer makes the answer
+    /// incomplete. The call keeps its <c>finish_reason</c>; a later call that hits the cap counts again.
+    /// </summary>
+    public void AcceptOutput()
+    {
+        lock (gate)
+        {
+            calls.Accepted = calls.Last;
+            if (hint is { ErrorType: "length" } h && h.Calls == calls.Reports) hint = null;
+        }
+    }
+
+    /// <summary>Sends <c>ai_user_prompt_created</c>; <see cref="RudderStackAI.StartInteraction"/> does it for <c>user</c> interactions.</summary>
+    /// <param name="promptText">The prompt, sent as <c>prompt_text</c> only with content capture on (masked).</param>
+    /// <param name="inputMethod"><c>input_method</c> (<c>text</c>, <c>voice</c>, <c>button</c>).</param>
+    /// <param name="attachmentCount"><c>attachment_count</c>; a negative count is left out.</param>
+    /// <param name="attachmentTypes"><c>attachment_types</c>: <c>image</c>, <c>audio</c>, <c>video</c>, <c>pdf</c>, else <c>file</c>.</param>
+    public void EmitPrompt(string? promptText = null, string? inputMethod = null, int? attachmentCount = null, IReadOnlyList<string>? attachmentTypes = null)
+    {
+        var kinds = AttachmentKinds(attachmentTypes);
+        lock (gate)
+        {
+            if (Untracked || ended) return;
+            outbox.Enqueue(new Draft(PromptEvent, RudderStackAI.Clock.GetUtcNow(), _ =>
+            {
+                var p = EventBuilder.Base(info);
+                if (!string.IsNullOrEmpty(inputMethod)) p["input_method"] = inputMethod;
+                if (attachmentCount is >= 0) p["attachment_count"] = attachmentCount.Value;
+                if (kinds is not null) p["attachment_types"] = new JsonArray([.. kinds.Select(k => (JsonNode)k)]);
+                string? currentIntent;
+                lock (gate) currentIntent = intent;
+                if (!string.IsNullOrEmpty(currentIntent)) p["intent"] = currentIntent;
+                if (promptText is not null && Capture.AnswerText && EventBuilder.Mask(promptText) is { } masked) p["prompt_text"] = masked;
+                return p;
+            }));
+        }
+        Drain();
+    }
+
+    /// <summary>
+    /// Reports one model call (or <see cref="LlmCall.CallCount"/> aggregated calls). Returns false when it was ignored: a
+    /// repeated provider response ID, or the interaction already ended.
+    /// </summary>
+    /// <param name="call">The call.</param>
+    public bool RecordCall(LlmCall call)
+    {
+        if (call is null) return false;
+        try
+        {
+            return RecordCallCore(call);
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "RecordCall", ex);
+            return false;
+        }
+        finally
+        {
+            Drain();
+        }
+    }
+
+    /// <summary>
+    /// Counts a tool call the model made. A call already counted under the same <see cref="ToolCall.Id"/> is not counted
+    /// again; its name and outcome fill in.
+    /// </summary>
+    /// <param name="call">The call.</param>
+    public void RecordToolCall(ToolCall call)
+    {
+        if (call is null) return;
+        RecordToolCalls([call]);
+    }
+
+    /// <summary>Counts <paramref name="count"/> tool calls with no ID or name.</summary>
+    /// <param name="count">How many; 0 or less records nothing.</param>
+    public void RecordToolCall(int count)
+    {
+        if (count <= 0) return;
+        var capped = false;
+        lock (gate)
+        {
+            if (Untracked || ended) return;
+            Resume();
+            var before = tools.CapHit;
+            tools.RecordCount(count, RudderStackAI.Options.Limits.MaxCallsPerInteraction);
+            capped = !before && tools.CapHit && !calls.CapReported;
+            if (capped) calls.CapReported = true;
+        }
+        if (capped) ReportCap();
+    }
+
+    /// <summary>
+    /// Reports how a tool call recorded under <see cref="ToolResult.Id"/> went. Results for IDs this interaction never
+    /// recorded (earlier turns) are ignored.
+    /// </summary>
+    /// <param name="result">The outcome.</param>
+    public void RecordToolResult(ToolResult result)
+    {
+        if (result is null) return;
+        try
+        {
+            lock (gate)
+            {
+                if (Untracked || ended) return;
+                if (tools.RecordResult(result) is { } tool) ToolEvent(tool, final: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "RecordToolResult", ex);
+        }
+        Drain();
+    }
+
+    /// <summary>
+    /// Ends the answer and sends its <c>ai_response_received</c>. A <c>paused</c> end sends this segment and keeps the
+    /// interaction open; a final end is idempotent. Waits at most 5 s for a stream report in flight on another thread.
+    /// </summary>
+    /// <param name="options">How it ended; unset fields are derived from the calls.</param>
+    public void End(EndOptions? options = null) => EndCore(options ?? new EndOptions(), wait: options?.EndReason is null);
+
+    // A status hint: what End reports unless a call is recorded after it.
+    internal void HintOutcome(string status, string? errorType = null, string? pauseReason = null)
+    {
+        lock (gate)
+        {
+            if (status == "error" && errorType == "app_error" && calls.ProviderFailure(hint) is not null) return;
+            hint = new OutcomeHint(status, errorType, pauseReason, calls.Reports);
+        }
+    }
+
+    // Overrides primary_model / primary_provider (defaults to the last successful call) until a later call.
+    internal void SetPrimaryModel(string model, string? provider = null)
+    {
+        lock (gate) primary = (ProviderNormalization.CanonicalModel(model), provider, calls.Reports);
+    }
+
+    // The first streamed token of the answer; the earliest mark wins.
+    internal void MarkFirstToken(DateTimeOffset? at = null)
+    {
+        lock (gate)
+        {
+            if (ended || pausedAt is not null) return;
+            var mark = at ?? RudderStackAI.Clock.GetUtcNow();
+            if (mark >= segmentStart && (firstToken is null || mark < firstToken)) firstToken = mark;
+        }
+    }
+
+    // A model call starts in this interaction: the held prompt goes out now.
+    internal void CallStarted(string? from)
+    {
+        lock (gate)
+        {
+            if (ended) return;
+            Resume();
+            integration ??= from;
+            settled = true;
+        }
+        Drain();
+    }
+
+    internal bool HasResponse(string? provider, string responseId)
+    {
+        lock (gate) return calls.HasResponse(provider, responseId);
+    }
+
+    // The client went away before the answer finished.
+    internal void ClientGone()
+    {
+        lock (gate)
+        {
+            if (!ended) clientDisconnected = true;
+        }
+    }
+
+    // How an exception that ended the answer ends it (Node answerEnd); never waits for stream reports.
+    internal void EndWithError(Exception error)
+    {
+        try
+        {
+            var (status, errorType) = ErrorClassifier.Classify(error);
+            EndCore(new EndOptions { Status = status, ErrorType = errorType }, wait: false);
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "end", ex);
+        }
+    }
+
+    private bool RecordCallCore(LlmCall input)
+    {
+        var options = RudderStackAI.Options;
+        var model = input.Model;
+        var provider = ProviderNormalization.RoutedProvider(input.Provider, model);
+        var requested = ProviderNormalization.RoutedModel(input.RequestedModel, model);
+        var fromSpan = input.Integration?.StartsWith("tracing", StringComparison.Ordinal) == true;
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var endedAt = input.EndedAt ?? now;
+        var startedAt = input.StartedAt is { } s && s < endedAt ? s : endedAt;
+        var responseKey = InteractionState.NonEmpty(input.ResponseId) is { } id ? CallAccounting.ResponseKey(provider, id) : null;
+        var inputTokens = InteractionState.Count(input.InputTokens);
+        var outputTokens = InteractionState.Count(input.OutputTokens);
+        long? reasoningTokens = input.ReasoningTokens is { } r ? Math.Min(InteractionState.Count(r), outputTokens) : null;
+        var cachedTokens = InteractionState.Count(input.CachedInputTokens);
+        var writeTokens = InteractionState.Count(input.CacheWriteTokens);
+        var write1hTokens = Math.Min(InteractionState.Count(input.CacheWrite1hTokens), writeTokens);
+        var serviceTier = ProviderNormalization.NormalizeServiceTier(input.ServiceTier, provider);
+        var serverTools = input.ServerToolCalls?.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) ?? [];
+        var serverToolCount = serverTools.Values.Aggregate(0L, (a, n) => Totals.Add(a, n));
+        var usageKnown = !input.UsageUnknown;
+        var reported = CostCalculator.ReportedCost(input.CostUsd);
+        decimal? cost = reported is { } rc ? (decimal)rc : null;
+        decimal? serverFee = null;
+        // Failed calls keep reported amounts, but never estimates from usage.
+        if (input.ErrorType is null && cost is null && usageKnown)
+        {
+            var priced = CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens, serviceTier, serverTools);
+            cost = priced?.CostUsd;
+            serverFee = priced?.ServerToolCostUsd;
+        }
+        var callCount = Math.Max(input.CallCount, 1);
+        var agentName = InteractionState.NonEmpty(input.AgentName);
+        var callPurpose = InteractionState.NonEmpty(input.CallPurpose);
+
+        RecordedCall? retained;
+        bool repeat, replacesTwin;
+        RecordedCall own = new()
+        {
+            Provider = provider,
+            Model = model,
+            RawModel = model,
+            InputTokens = inputTokens,
+            OutputTokens = outputTokens,
+            ReasoningTokens = reasoningTokens,
+            CachedInputTokens = cachedTokens,
+            CacheWriteTokens = writeTokens,
+            ServiceTier = serviceTier,
+            CostUsd = cost,
+            CallCount = callCount,
+            ErrorType = input.ErrorType,
+            UsageKnown = usageKnown,
+        };
+        var credits = CreditsOf(input.Credits);
+        var creditsExplicit = false;
+        CreditsFunc? hook;
+        (string? AgentName, string? CallPurpose, bool? FallbackUsed, bool? Byok) meta;
+        lock (gate)
+        {
+            if (Untracked) return false;
+            if (ended)
+            {
+                DebugLog.Write("call reported after the interaction ended");
+                return false;
+            }
+            settled = true;
+            retained = null;
+            if (responseKey is not null && calls.TrySeen(responseKey, out var earlier))
+            {
+                // Counted by an earlier segment.
+                if (earlier is null) return false;
+                var enriches = (agentName is not null && earlier.AgentName is null) ||
+                    (callPurpose is not null && earlier.CallPurpose is null) ||
+                    (input.FallbackUsed is { } f && f != earlier.FallbackUsed) ||
+                    (input.Byok is { } b && b != earlier.Byok);
+                if (!(earlier.FromSpan != fromSpan && !earlier.Matched) && !enriches)
+                {
+                    if (agentName is not null && earlier.AgentName is null) earlier.AgentName = agentName;
+                    return false;
+                }
+                retained = earlier;
+            }
+            retained ??= calls.Twin(provider, model, agentName, input.ResponseId, fromSpan, startedAt, endedAt);
+            var twinFlags = retained is not null && retained.FromSpan != fromSpan && !retained.Matched;
+            meta = (
+                retained?.AgentName ?? agentName,
+                retained?.CallPurpose ?? callPurpose,
+                twinFlags ? retained!.FallbackUsed ?? input.FallbackUsed : input.FallbackUsed ?? retained?.FallbackUsed,
+                twinFlags ? retained!.Byok ?? input.Byok : input.Byok ?? retained?.Byok);
+            replacesTwin = twinFlags && usageKnown && input.ErrorType is null && (!fromSpan || (!retained!.UsageKnown && retained.ErrorType is null));
+            repeat = retained is not null && (retained.FromSpan == fromSpan || retained.Matched);
+            var basis = replacesTwin ? own : retained ?? own;
+            if (repeat && basis.ErrorType == "cancelled") credits = null;
+            creditsExplicit = credits is not null;
+            if (credits is null && basis.ErrorType is not null && retained?.CreditsExplicit == true)
+            {
+                credits = retained.Credits;
+                if (repeat) creditsExplicit = true;
+            }
+            hook = credits is null && (replacesTwin || retained?.CreditsExplicit != true) && basis.ErrorType is null && basis.UsageKnown &&
+                (repeat || input.ErrorType is null)
+                ? options.Credits
+                : null;
+            if (repeat)
+            {
+                // Published before user code runs, so a nested repeat prices all the metadata.
+                retained!.AgentName ??= meta.AgentName;
+                retained.CallPurpose ??= meta.CallPurpose;
+                retained.FallbackUsed = meta.FallbackUsed;
+                retained.Byok = meta.Byok;
+                retained.Revision++;
+            }
+        }
+
+        if (hook is not null)
+        {
+            var pricedCalls = repeat ? (retained ?? own).CallCount : Math.Max(Math.Max(own.CallCount, callCount), retained?.CallCount ?? 1);
+            var snapshot = retained;
+            var useOwn = replacesTwin || snapshot is null;
+            credits = CreditsRunner.Price(
+                hook,
+                () =>
+                {
+                    lock (gate)
+                    {
+                        var b = useOwn ? own : snapshot!;
+                        return (CreditsInputOf(b, pricedCalls, meta), snapshot?.Revision ?? 0);
+                    }
+                },
+                () =>
+                {
+                    lock (gate) return snapshot?.Revision ?? 0;
+                });
+        }
+
+        // Captured and masked outside the lock: app serializers and the redact hook are user code.
+        CallContentFields? content = null;
+        CaptureReport? report = null;
+        if (options.EmitLlmCalls && Capture.LlmCalls && (input.InputMessages is not null || input.OutputText is not null || input.OutputToolCalls is not null))
+        {
+            report = new CaptureReport();
+            try
+            {
+                content = EventBuilder.MaskContent(CallContent.Capture(input.InputMessages, input.OutputText, input.OutputToolCalls, report));
+            }
+            catch (Exception ex)
+            {
+                ErrorReporter.Report(ErrorKind.Internal, "call content", ex);
+            }
+        }
+
+        var timed = input.StartedAt is not null;
+        var recorded = new RecordedCall
+        {
+            Provider = provider,
+            Model = model is null ? null : ProviderNormalization.CanonicalModel(model),
+            RawModel = model,
+            RequestedModel = requested,
+            CallCount = callCount,
+            ErrorCount = (int)Math.Min(InteractionState.Count(input.ErrorCount ?? (input.ErrorType is not null ? callCount : 0)), callCount),
+            InputTokens = inputTokens,
+            OutputTokens = outputTokens,
+            ReasoningTokens = reasoningTokens,
+            CachedInputTokens = cachedTokens,
+            CacheWriteTokens = writeTokens,
+            CacheWrite1hTokens = write1hTokens,
+            ServiceTier = serviceTier,
+            ServerToolCallCount = serverToolCount,
+            ServerToolCostUsd = serverFee,
+            CostUsd = cost,
+            CostExplicit = reported is not null,
+            Credits = credits,
+            CreditsExplicit = creditsExplicit,
+            AgentName = meta.AgentName,
+            CallPurpose = meta.CallPurpose,
+            FallbackUsed = meta.FallbackUsed,
+            Byok = meta.Byok,
+            LatencyMs = timed ? (long)Math.Round((endedAt - startedAt).TotalMilliseconds, MidpointRounding.AwayFromZero) : null,
+            TimeToFirstTokenMs = timed && input.FirstTokenAt is { } first && first >= startedAt && first <= endedAt
+                ? (long)Math.Round((first - startedAt).TotalMilliseconds, MidpointRounding.AwayFromZero)
+                : null,
+            FinishReason = InteractionState.NonEmpty(input.FinishReason),
+            ErrorType = input.ErrorType,
+            ResponseId = InteractionState.NonEmpty(input.ResponseId),
+            UsageKnown = usageKnown,
+            FromSpan = fromSpan,
+            StartedAt = startedAt,
+            EndedAt = endedAt,
+            Content = content,
+            SpanId = input.SpanId,
+        };
+
+        var capped = false;
+        bool admitted;
+        lock (gate)
+        {
+            if (ended) return false;
+            integration ??= input.Integration;
+            Resume();
+            if (responseKey is not null && calls.TrySeen(responseKey, out var earlier))
+            {
+                if (earlier is null) return false;
+                if (earlier.FromSpan != fromSpan && !earlier.Matched)
+                {
+                    calls.MergeTwin(earlier, recorded);
+                    EmitReadyCalls();
+                    return !fromSpan;
+                }
+                if (earlier.AgentName is null && recorded.AgentName is not null) earlier.AgentName = recorded.AgentName;
+                earlier.CallPurpose ??= recorded.CallPurpose;
+                if (!repeat)
+                {
+                    earlier.FallbackUsed = recorded.FallbackUsed ?? earlier.FallbackUsed;
+                    earlier.Byok = recorded.Byok ?? earlier.Byok;
+                }
+                if (!earlier.CreditsExplicit)
+                {
+                    earlier.Credits = repeat || hook is not null ? recorded.Credits : earlier.Credits ?? recorded.Credits;
+                    earlier.CreditsExplicit = recorded.CreditsExplicit;
+                }
+                if (pausedAt is null) EmitReadyCalls();
+                return false;
+            }
+            // A hook may have recorded (or matched) a twin, so it is selected after the hook.
+            if (calls.Twin(provider, model, agentName, input.ResponseId, fromSpan, startedAt, endedAt) is { } twin)
+            {
+                calls.MergeTwin(twin, recorded);
+                EmitReadyCalls();
+                return !fromSpan;
+            }
+            var max = options.Limits.MaxCallsPerInteraction;
+            admitted = calls.Admit(recorded, responseKey, max);
+            if (!admitted && !calls.CapReported)
+            {
+                calls.CapReported = true;
+                capped = true;
+            }
+            if (options.EmitLlmCalls)
+            {
+                recorded.CallEventPending = true;
+                if (!admitted) calls.PendOverflowEvent(recorded);
+                recorded.CaptureReport = report;
+                EmitReadyCalls();
+            }
+        }
+        if (capped) ReportCap();
+        return true;
+    }
+
+    private static CreditsInput CreditsInputOf(RecordedCall b, int callCount, (string? AgentName, string? CallPurpose, bool? FallbackUsed, bool? Byok) meta) => new()
+    {
+        Provider = b.Provider,
+        Model = b.RawModel ?? b.Model,
+        InputTokens = b.InputTokens,
+        OutputTokens = b.OutputTokens,
+        ReasoningTokens = b.ReasoningTokens,
+        CachedInputTokens = b.CachedInputTokens,
+        CacheWriteTokens = b.CacheWriteTokens,
+        ServiceTier = b.ServiceTier,
+        CostUsd = b.CostUsd is { } c ? (double)c : null,
+        CallCount = callCount,
+        AgentName = meta.AgentName,
+        CallPurpose = meta.CallPurpose,
+        FallbackUsed = meta.FallbackUsed,
+        Byok = meta.Byok,
+    };
+
+    private static decimal? CreditsOf(double? value) =>
+        value is { } v && double.IsFinite(v) && v >= 0 ? (decimal)v : null;
+
+    private void RecordToolCalls(IReadOnlyList<ToolCall> list)
+    {
+        var capped = false;
+        try
+        {
+            lock (gate)
+            {
+                if (Untracked || ended) return;
+                var max = RudderStackAI.Options.Limits.MaxCallsPerInteraction;
+                var before = tools.CapHit;
+                foreach (var call in list)
+                {
+                    if (call is null) continue;
+                    // An earlier item's event may have paused the run.
+                    Resume();
+                    if (tools.Record(call, max) is { } tool) ToolEvent(tool, final: false);
+                }
+                capped = !before && tools.CapHit && !calls.CapReported;
+                if (capped) calls.CapReported = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "RecordToolCall", ex);
+        }
+        if (capped) ReportCap();
+        Drain();
+    }
+
+    private static void ReportCap() =>
+        ErrorReporter.Report(
+            ErrorKind.LimitReached,
+            "maxCallsPerInteraction",
+            new RudderStackAIException(
+                ErrorKind.LimitReached,
+                $"an interaction recorded more than Limits.MaxCallsPerInteraction ({RudderStackAI.Options.Limits.MaxCallsPerInteraction}) calls; only its totals grow"));
+
+    // Under the lock: the declared event of a settled call (any call when final), once.
+    private void ToolEvent(RecordedTool tool, bool final)
+    {
+        if (ended || pausedAt is not null || tool.Fired || tool.Capped || tool.Name is null || (!tool.Settled && !final)) return;
+        if (ToolEventRules.RuleOf(tool) is not { } rule) return;
+        tool.Fired = true;
+        var args = tool.Args;
+        var result = tool.Result;
+        tool.Args = tool.Result = null;
+        var sdk = EventBuilder.Base(info);
+        sdk["trigger"] = Trigger;
+        if (tool.AgentName is { } agent) sdk["agent_name"] = agent;
+        sdk["tool_name"] = tool.Name;
+        if (tool.Id is { } id) sdk["tool_call_id"] = id;
+        sdk["tool_status"] = ToolEventRules.Status(tool);
+        // An unknown outcome never reports a 0 duration.
+        if (tool.DurationMs is { } ms && !(tool.Error is null && ms == 0)) sdk["tool_duration_ms"] = (long)Math.Round(ms, MidpointRounding.AwayFromZero);
+        if (tool.McpServer is { } server) sdk["mcp_server"] = server;
+        if (tool.ResultSize is { } size) sdk["result_size_bytes"] = size;
+        var capture = Capture;
+        Enqueue(new Draft(rule.Event, RudderStackAI.Clock.GetUtcNow(), report =>
+        {
+            try
+            {
+                if (rule.When is { } when && !when(args, result)) return null;
+            }
+            catch (Exception ex)
+            {
+                ErrorReporter.Report(ErrorKind.UserCallback, "eventRules.when", ex);
+                return null;
+            }
+            JsonObject custom = [];
+            if (rule.Properties is { } properties)
+            {
+                try
+                {
+                    custom = EventBuilder.Custom(properties(args, result), capture, InteractionState.ToolEventReserved, sdk, report);
+                }
+                catch (Exception ex)
+                {
+                    ErrorReporter.Report(ErrorKind.UserCallback, "eventRules.properties", ex);
+                }
+            }
+            lock (gate) tool.EventEmitted = true;
+            var (p, kept) = EventBuilder.Merge(custom, sdk);
+            if (EventBuilder.FitCustom(rule.Event, p, kept))
+            {
+                Warnings.Once("tool-event-too-large", $"{rule.Event} was over {EventFitter.MaxPropertiesBytes} bytes; sent without its Properties output");
+            }
+            return p;
+        }));
+    }
+
+    // Under the lock: call events whose numbers are final, in order; a span's report waits for its wrapper twin.
+    private void EmitReadyCalls(bool all = false)
+    {
+        foreach (var call in calls.Calls)
+        {
+            if (!all && call.CallEventPending && !call.Matched && (call.FromSpan || !call.UsageKnown) && call.LatencyMs is not null) return;
+            EmitCallEvent(call);
+        }
+        foreach (var call in calls.PendingOverflow.Values) EmitCallEvent(call);
+        calls.PendingOverflow.Clear();
+    }
+
+    private void EmitCallEvent(RecordedCall call)
+    {
+        if (!call.CallEventPending) return;
+        call.CallEventPending = false;
+        var props = EventBuilder.CallEvent(info, call, Capture.LlmCalls);
+        call.Content = null;
+        Enqueue(new Draft(CallEvent, RudderStackAI.Clock.GetUtcNow(), _ => props, call.CaptureReport));
+        call.CaptureReport = null;
+    }
+
+    private void EndCore(EndOptions o, bool wait)
+    {
+        if (wait) WaitForReports();
+        var gone = false;
+        if (disconnected is { } check && o.ClientDisconnected != true)
+        {
+            try
+            {
+                gone = check();
+            }
+            catch (Exception ex)
+            {
+                ErrorReporter.Report(ErrorKind.UserCallback, "disconnected", ex);
+            }
+        }
+        var closed = false;
+        string? warning = null;
+        try
+        {
+            lock (gate)
+            {
+                if (ended || (o.EndReason is not null && pausedAt is not null)) return;
+                if (Untracked)
+                {
+                    ended = true;
+                    closed = true;
+                    return;
+                }
+                var status = o.Status;
+                if (status is not null && !InteractionState.ResponseStatuses.Contains(status))
+                {
+                    // A typo must not lose the answer: the status is derived from the calls instead.
+                    warning = "End: invalid status; using the status derived from the calls";
+                    status = null;
+                }
+                if (o.ClientDisconnected == true || gone) clientDisconnected = true;
+                var pauseHint = hint is { } h && h.Calls == calls.Reports ? h : (OutcomeHint?)null;
+                if (o.EndReason is null && (status == "paused" || (status is null && pauseHint?.Status == "paused")))
+                {
+                    PauseSegment(o.PauseReason ?? pauseHint?.PauseReason, o.ResponseText, o.ExtraProperties);
+                    return;
+                }
+                // Ended while paused: the wait counts as paused time and the final segment starts now.
+                if (pausedAt is { } since)
+                {
+                    var now = RudderStackAI.Clock.GetUtcNow();
+                    if (now > since) pausedTotal += now - since;
+                    pausedAt = null;
+                    segmentStart = now;
+                }
+                // Calls whose outcome never arrived are sent now, as unknown.
+                foreach (var tool in tools.Tools.ToList())
+                {
+                    if (!ToolEventRules.StructuredPending(tool)) ToolEvent(tool, final: true);
+                }
+                // Only a final end drops forced structured-output calls that never ran.
+                tools.DropStructuredPending();
+                ended = true;
+                closed = true;
+                EmitReadyCalls(all: true);
+                var sdk = BuildResponse(status, o.ErrorType, o.PauseReason, o.EndReason, o.BlockReason, final: true);
+                EnqueueResponse(sdk, o.ResponseText, o.ExtraProperties);
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "end", ex);
+            lock (gate)
+            {
+                ended = true;
+                closed = true;
+            }
+        }
+        finally
+        {
+            if (warning is not null) Warnings.Once("invalid-status", warning);
+            if (closed) InteractionRegistry.Remove(this);
+            Drain();
+        }
+    }
+
+    // Under the lock: sends this segment as paused and starts the next one (Node #pause; snapshots arrive in Task 10).
+    private void PauseSegment(string? reason, string? responseText, IReadOnlyDictionary<string, object?>? extra)
+    {
+        if (pausedAt is not null) return;
+        pauseCount++;
+        endAfterStreams = false;
+        foreach (var tool in tools.Tools.ToList())
+        {
+            if (!ToolEventRules.StructuredPending(tool)) ToolEvent(tool, final: true);
+        }
+        EmitReadyCalls(all: true);
+        var sdk = BuildResponse("paused", null, reason, null, null, final: false);
+        EnqueueResponse(sdk, responseText, extra);
+        pausedAt = RudderStackAI.Clock.GetUtcNow();
+        var max = RudderStackAI.Options.Limits.MaxCallsPerInteraction;
+        calls.ResetSegment();
+        tools.ResetSegment(max);
+        hint = null;
+        primary = null;
+        clientDisconnected = false;
+        firstToken = null;
+    }
+
+    // Under the lock: a recorded call or tool call while paused resumes the run; the next segment starts now.
+    private void Resume()
+    {
+        if (pausedAt is not { } since || ended) return;
+        var now = RudderStackAI.Clock.GetUtcNow();
+        if (now > since) pausedTotal += now - since;
+        pausedAt = null;
+        segmentStart = now;
+    }
+
+    private void EnqueueResponse(JsonObject sdk, string? responseText, IReadOnlyDictionary<string, object?>? extra)
+    {
+        var capture = Capture;
+        Enqueue(new Draft(ResponseEvent, RudderStackAI.Clock.GetUtcNow(), report =>
+        {
+            if (responseText is not null && capture.AnswerText && EventBuilder.Mask(responseText) is { } text) sdk["response_text"] = text;
+            var custom = EventBuilder.Custom(extra, capture, InteractionState.Reserved, sdk, report);
+            var (p, kept) = EventBuilder.Merge(custom, sdk);
+            EventBuilder.FitCustom(ResponseEvent, p, kept);
+            return p;
+        }));
+    }
+
+    // Under the lock: the SDK's ai_response_received properties of this segment (Node #build).
+    private JsonObject BuildResponse(string? status, string? errorType, string? pauseReason, string? endReason, string? blockReason, bool final)
+    {
+        if (status == "error" && errorType == "app_error" && calls.ProviderFailure(hint) is { } failure) (status, errorType) = failure;
+        // The SDK closing an open interaction (shutdown, TTL): the answer never finished.
+        if (endReason is not null) status = "incomplete";
+        if (status is null && hint is { } h && h.Calls == calls.Reports)
+        {
+            status = h.Status;
+            errorType ??= h.ErrorType;
+            pauseReason ??= h.PauseReason;
+        }
+        var last = calls.Last;
+        if (status is null)
+        {
+            // The last call decides; a last answer cut off at the output-token limit, or filtered, did not finish.
+            var finished = last is null ? null : calls.FinishError(last);
+            if (last?.ErrorType is { } failed)
+            {
+                status = InteractionState.StatusFor(failed);
+                errorType ??= failed;
+            }
+            else if (finished is not null)
+            {
+                errorType ??= finished;
+                status = InteractionState.StatusFor(finished);
+            }
+            else
+            {
+                status = "success";
+            }
+        }
+        if (status == "cancelled") errorType ??= "cancelled";
+
+        var p = EventBuilder.Base(info);
+        p["response_status"] = status;
+        if (endReason is not null) p["end_reason"] = endReason;
+        if (status == "paused")
+        {
+            if (pauseReason is not null && !InteractionState.PauseReasons.Contains(pauseReason))
+            {
+                Warnings.Once("invalid-pause-reason", "invalid pause reason; using other");
+                pauseReason = null;
+            }
+            p["pause_reason"] = pauseReason ?? "other";
+        }
+        if (status == "blocked")
+        {
+            if (blockReason is not null && !InteractionState.BlockReasons.Contains(blockReason))
+            {
+                Warnings.Once("invalid-block-reason", "invalid block reason; using other");
+                blockReason = null;
+            }
+            p["block_reason"] = blockReason ?? "other";
+        }
+        p["trigger"] = Trigger;
+        if (clientDisconnected) p["client_disconnected"] = true;
+        var lastOk = calls.LastOk?.Call;
+        var named = lastOk ?? last;
+        var over = primary is { } pr && (calls.LastOk?.Seq ?? -1) < pr.Calls ? pr : ((string? Model, string? Provider, int Calls)?)null;
+        var primaryModel = over is { } o ? o.Model : named?.Model;
+        var primaryProvider = over is { } o2 ? o2.Provider : named?.Provider;
+        if (!string.IsNullOrEmpty(primaryModel)) p["primary_model"] = primaryModel;
+        if (!string.IsNullOrEmpty(primaryProvider)) p["primary_provider"] = primaryProvider;
+        var now = RudderStackAI.Clock.GetUtcNow();
+        p["latency_ms"] = Math.Max(0, (long)Math.Round((now - segmentStart).TotalMilliseconds, MidpointRounding.AwayFromZero));
+        if (firstToken is { } ft) p["time_to_first_token_ms"] = (long)Math.Round((ft - segmentStart).TotalMilliseconds, MidpointRounding.AwayFromZero);
+        var all = calls.AllCalls.ToList();
+        p["llm_call_count"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CallCount));
+        var toolList = tools.AllTools.Where(t => status != "paused" || !ToolEventRules.StructuredPending(t)).ToList();
+        p["tool_call_count"] = toolList.Aggregate(0L, (a, t) => Totals.Add(a, t.Calls));
+        // A cancelled turn with no recorded call has unknown usage: omitted rather than reported as free.
+        if (status != "cancelled" || calls.Reports > 0)
+        {
+            var input = all.Aggregate(0L, (a, c) => Totals.Add(a, c.InputTokens));
+            var output = all.Aggregate(0L, (a, c) => Totals.Add(a, c.OutputTokens));
+            p["total_input_tokens"] = input;
+            p["total_output_tokens"] = output;
+            if (all.Exists(c => c.ReasoningTokens is not null)) p["total_reasoning_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.ReasoningTokens ?? 0));
+            p["total_tokens"] = Totals.Add(input, output);
+            p["total_cached_input_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CachedInputTokens));
+            p["total_cache_write_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CacheWriteTokens));
+        }
+        if (Totals.Priced(all) is { } cost) p["total_cost_usd"] = (double)cost;
+        if (Totals.Credited(all) is { } credits) p["total_credits"] = (double)credits;
+        if (calls.Compactions > 0) p["compaction_count"] = calls.Compactions;
+        if (lastOk?.FinishReason is { } finish) p["finish_reason"] = finish;
+        if (status != "success" && status != "blocked" && errorType is not null) p["error_type"] = errorType;
+        if (!string.IsNullOrEmpty(intent)) p["intent"] = intent;
+        if (!string.IsNullOrEmpty(outcome)) p["outcome"] = outcome;
+        if (!string.IsNullOrEmpty(confidence)) p["confidence"] = confidence;
+        var breakdown = calls.UsageBreakdown();
+        if (breakdown.Count > 0) p["usage_breakdown"] = breakdown;
+        if (ToolBreakdownOn && toolList.Count > 0) p["tool_breakdown"] = ToolEventRules.Breakdown(toolList);
+        if (!string.IsNullOrEmpty(traceId)) p["trace_id"] = traceId;
+        if (final && pauseCount > 0)
+        {
+            p["pause_count"] = pauseCount;
+            p["total_paused_ms"] = (long)Math.Round(pausedTotal.TotalMilliseconds, MidpointRounding.AwayFromZero);
+        }
+        return p;
+    }
+
+    // Under the lock. The prompt waits for the first call or any other event, keeping its timestamp.
+    private void Enqueue(Draft draft)
+    {
+        outbox.Enqueue(draft);
+        settled = true;
+    }
+
+    // Sends queued events in order, one drainer at a time and never under the lock; a held prompt waits until settled.
+    private void Drain()
+    {
+        lock (gate)
+        {
+            if (draining || !settled || outbox.Count == 0) return;
+            draining = true;
+        }
+        try
+        {
+            while (true)
+            {
+                Draft? next;
+                lock (gate)
+                {
+                    if (!settled || !outbox.TryDequeue(out next))
+                    {
+                        draining = false;
+                        return;
+                    }
+                }
+                Send(next);
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (gate) draining = false;
+            ErrorReporter.Report(ErrorKind.Internal, "emit", ex);
+        }
+    }
+
+    private void Send(Draft draft)
+    {
+        // One report per event: a value in both the context and the properties is read once.
+        var report = draft.Report ?? new CaptureReport();
+        JsonObject? properties;
+        try
+        {
+            properties = draft.Build(report);
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, draft.Event, ex);
+            return;
+        }
+        if (properties is null) return;
+        var context = MessageContext.Build(appContext, sessionId, report);
+        string? from;
+        lock (gate) from = integration;
+        Emitter.Emit(
+            new TrackEnvelope(draft.Event, properties, context, UserId, AnonymousId, draft.Timestamp, from ?? "", null),
+            new EmitSource(Interaction: analytics, Integration: adapterAnalytics));
+    }
+
+    private static string? SurfaceOf(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        if (InteractionState.Surfaces.Contains(value)) return value;
+        Warnings.Once("invalid-surface", "invalid surface; not sent");
+        return null;
+    }
+
+    private static List<string>? AttachmentKinds(IReadOnlyList<string>? types)
+    {
+        if (types is null) return null;
+        var kinds = new List<string>();
+        foreach (var t in types)
+        {
+            if (string.IsNullOrEmpty(t)) continue;
+            var kind = t.ToLowerInvariant();
+            kind = InteractionState.AttachmentTypes.Contains(kind) ? kind : "file";
+            if (!kinds.Contains(kind)) kinds.Add(kind);
+        }
+        return kinds.Count > 0 ? kinds : null;
+    }
+
+    private static string Invalid(string key, string message, string fallback)
+    {
+        Warnings.Once(key, message);
+        return fallback;
+    }
+
+    /// <summary>An event waiting to be sent; <see cref="Build"/> runs outside the lock (masking, app values, rule callbacks).</summary>
+    private sealed record Draft(string Event, DateTimeOffset Timestamp, Func<CaptureReport, JsonObject?> Build, CaptureReport? Report = null);
+
+    private sealed class Restore((Interaction? Interaction, ActivationScope? Activation) previous) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            Ambient.Interaction.Value = previous.Interaction;
+            Ambient.Activation.Value = previous.Activation;
+        }
+    }
+}
+
+/// <summary>The scope an interaction's <see cref="Interaction.Activate"/> opened: explicit activation, unlike a join.</summary>
+internal sealed class ActivationScope(Interaction interaction)
+{
+    internal Interaction Interaction { get; } = interaction;
+}

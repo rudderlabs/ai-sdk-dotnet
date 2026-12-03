@@ -128,55 +128,5 @@ public sealed class CapturePolicyTests : IDisposable
 
     // A fixture case's levels, snake_case keys mapped to the typed policy; a key the mapping does not know fails.
     private static ResolvedCapture Resolve(JsonElement c) =>
-        CapturePolicyResolver.Resolve([.. c.GetProperty("levels").EnumerateArray().Select(l => Policy(l.GetProperty("capture_content")))]);
-
-    private static CaptureContentPolicy? Policy(JsonElement value)
-    {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Null:
-                return null;
-            case JsonValueKind.True or JsonValueKind.False:
-                return CaptureContentPolicy.FromBoolean(value.GetBoolean());
-            case JsonValueKind.Object:
-                var policy = new CaptureContentPolicy();
-                foreach (var p in value.EnumerateObject())
-                {
-                    policy = p.Name switch
-                    {
-                        "default" => policy with { Default = p.Value.GetBoolean() },
-                        "answer_text" => policy with { AnswerText = p.Value.GetBoolean() },
-                        "llm_calls" => policy with { LlmCalls = p.Value.GetBoolean() },
-                        "feedback_text" => policy with { FeedbackText = p.Value.GetBoolean() },
-                        "score_explanation" => policy with { ScoreExplanation = p.Value.GetBoolean() },
-                        "call_reason" => policy with { CallReason = p.Value.GetBoolean() },
-                        "error_message" => policy with { ErrorMessage = p.Value.GetBoolean() },
-                        "intent_summary" => policy with { IntentSummary = p.Value.GetBoolean() },
-                        "spans" => policy with { Spans = SpanPolicy(p.Value) },
-                        _ => throw new InvalidOperationException($"capture_content key {p.Name} has no .NET option"),
-                    };
-                }
-                return policy;
-            default:
-                throw new InvalidOperationException($"capture_content {value.ValueKind} has no .NET option");
-        }
-    }
-
-    private static SpanCapturePolicy SpanPolicy(JsonElement value)
-    {
-        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False) return SpanCapturePolicy.FromBoolean(value.GetBoolean());
-        var policy = new SpanCapturePolicy();
-        foreach (var p in value.EnumerateObject())
-        {
-            policy = p.Name switch
-            {
-                "default" => policy with { Default = p.Value.GetBoolean() },
-                "messages" => policy with { Messages = p.Value.GetBoolean() },
-                "tool_calls" => policy with { ToolCalls = p.Value.GetBoolean() },
-                "http" => policy with { Http = p.Value.GetBoolean() },
-                _ => throw new InvalidOperationException($"capture_content.spans key {p.Name} has no .NET option"),
-            };
-        }
-        return policy;
-    }
+        CapturePolicyResolver.Resolve([.. c.GetProperty("levels").EnumerateArray().Select(l => CoreOps.CapturePolicy(l.GetProperty("capture_content")))]);
 }

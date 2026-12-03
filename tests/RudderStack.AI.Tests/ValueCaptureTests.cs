@@ -43,7 +43,11 @@ public sealed class ValueCaptureTests : IDisposable
         var main = section == "cases";
         var c = (main ? fixture.Cases : fixture.Section(section)).Single(x => x.Name == name);
         if (Applicability.Check(BudgetFixture, c, new OpRegistry(), section: main ? null : section) is { } skip) Assert.Skip(skip.Reason);
-        Assert.True(main, $"{section} has no .NET driver: list its cases in tests/conformance-skips.json with a reason");
+        if (!main)
+        {
+            Assert.Equal(c.Json.GetProperty("result_size_bytes").GetInt64(), ToolResultSize(BuildShared(c.Json.GetProperty("input"))));
+            return;
+        }
         Assert.Equal(CaptureBudget.MaxNodes, fixture.Document.RootElement.GetProperty("max_nodes").GetInt32());
 
         var captured = ValueCapture.Capture(BuildShared(c.Json.GetProperty("input")), new CaptureBudget());
@@ -76,6 +80,37 @@ public sealed class ValueCaptureTests : IDisposable
         var sent = ValueCapture.AppMap(input);
 
         Assert.Equal(JsonSerializer.Serialize(expected, Deep), sent.ToJsonString(Deep));
+        Assert.Equal(["context", "extra_properties"], fixture.Document.RootElement.GetProperty("targets").EnumerateArray().Select(t => t.GetString()));
+
+        // Both targets through real events; the snapshot's JSON round trip of the context target is Task 10's.
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u", Context = input });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m" });
+        interaction.End(new EndOptions { Status = "paused", ExtraProperties = input });
+        interaction.End(new EndOptions { ExtraProperties = input });
+        var json = JsonSerializer.Serialize(expected, Deep);
+        Assert.Equal(4, recorder.Tracks.Count);
+        foreach (var track in recorder.Tracks)
+        {
+            var context = track["context"]!.AsObject();
+            context.Remove("library");
+            context.Remove("wrapperLibrary");
+            Assert.Equal(json, context.ToJsonString(Deep));
+        }
+        foreach (var p in recorder.Named("ai_response_received"))
+        {
+            foreach (var (key, value) in JsonNode.Parse(json)!.AsObject()) Assert.True(JsonNode.DeepEquals(value, p[key]), key);
+        }
+    }
+
+    // A ruled tool's result_size_bytes for a plain result.
+    private static long ToolResultSize(object? result)
+    {
+        var recorder = Captured.Configure(o => o.EventRules = new Dictionary<string, ToolEventRule> { ["t"] = "t_ran" });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordToolCall(new ToolCall { Id = "1", Name = "t", Error = false, Result = result });
+        interaction.End();
+        return (long)Assert.Single(recorder.Named("t_ran"))["result_size_bytes"]!;
     }
 
     [Fact]
