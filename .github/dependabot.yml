@@ -1,0 +1,62 @@
+# Security first (DAMP policy): Dependabot opens a separate PR for each security fix.
+# open-pull-requests-limit: 0 stops routine version-update PRs; the team reviews necessary
+# maintenance monthly. The routine groups stay for that review. No security group: a broad
+# group would put unrelated fixes in one PR.
+version: 2
+updates:
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    cooldown:
+      default-days: 7
+      exclude:
+        - 'rudderlabs/*'
+    labels:
+      - 'dependencies'
+      - 'github_actions'
+    open-pull-requests-limit: 0
+    groups:
+      github-actions-version:
+        applies-to: 'version-updates'
+        patterns:
+          - '*'
+
+  # Directory.Packages.props (exact [x.y.z] pins and the provider ranges), the packages.lock.json
+  # files and .config/dotnet-tools.json. A PR that raises a provider floor fails CI's floors job
+  # without the floor-bump label (CONTRIBUTING.md, Dependencies).
+  - package-ecosystem: 'nuget'
+    directory: '/'
+    schedule:
+      interval: 'monthly'
+    cooldown:
+      default-days: 7
+      exclude:
+        - 'RudderAnalytics'
+        - 'RudderStack.*'
+    labels:
+      - 'dependencies'
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: 'chore'
+      include: 'scope'
+    ignore:
+      # JsonSchema.Net 9.x requires accepting a maintenance-fee EULA. The package is test-only and
+      # never shipped, so it stays on 8.0.5, the last MIT release. A `versions` rule, so security
+      # updates skip 9.x too.
+      - dependency-name: 'JsonSchema.Net'
+        versions: ['9.x']
+    groups:
+      nuget-non-major:
+        applies-to: 'version-updates'
+        patterns:
+          - '*'
+        update-types:
+          - 'minor'
+          - 'patch'
+      nuget-major:
+        applies-to: 'version-updates'
+        patterns:
+          - '*'
+        update-types:
+          - 'major'

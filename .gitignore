@@ -8,3 +8,4 @@ TestResults/
 .vs/
 .idea/
 .DS_Store
+coverage/
