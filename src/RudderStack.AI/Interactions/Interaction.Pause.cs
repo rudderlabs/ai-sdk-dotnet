@@ -222,6 +222,8 @@ public sealed partial class Interaction
         while (selected != captured);
         lock (gate)
         {
+            // An End that finalized the run meanwhile stands: no paused response after the final one.
+            if (ended) return;
             var sdk = BuildResponse("paused", null, reason, null, null, final: false);
             EnqueueResponse(sdk, masked, extra, masked: true);
             // Finalization belongs to segment latency, not to the wait before resume.
@@ -301,7 +303,7 @@ public sealed partial class Interaction
     }
 
     // The rules of a declared tool event, evaluated once (user code: never under the lock).
-    private RuleOutcome ComputeRuleOutcome(ToolEventRule rule, object? args, object? result, long? size)
+    private RuleOutcome ComputeRuleOutcome(ToolEventRule rule, object? args, object? result, long? size, CaptureReport? report = null)
     {
         try
         {
@@ -317,7 +319,7 @@ public sealed partial class Interaction
         {
             try
             {
-                custom = EventBuilder.Custom(properties(args, result), Capture, InteractionState.ToolEventReserved, null, new CaptureReport());
+                custom = EventBuilder.Custom(properties(args, result), Capture, InteractionState.ToolEventReserved, null, report ?? new CaptureReport());
             }
             catch (Exception ex)
             {
@@ -846,7 +848,7 @@ public sealed partial class Interaction
         long Whole(string key, long fallback = 0) => PendingFields.Number(p[key], out var v) && v >= 0 ? (long)v : fallback;
         double? Float(string key) => PendingFields.Number(p[key], out var v) && v >= 0 ? v : null;
         bool? Flag(string key) => PendingFields.Boolean(p[key]) ? p[key]!.GetValue<bool>() : null;
-        decimal? Money(string key) => Float(key) is { } v ? (decimal)v : null;
+        decimal? Money(string key) => Float(key) is { } v ? InteractionState.Money(v) : null;
 
         var errorType = Str("error_type");
         var cost = Money("cost_usd");

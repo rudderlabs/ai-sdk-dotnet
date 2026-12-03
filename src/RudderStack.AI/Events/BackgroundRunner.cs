@@ -67,7 +67,6 @@ internal static class BackgroundRunner
     internal static void Isolate()
     {
         Ambient.Interaction.Value = null;
-        Ambient.Activation.Value = null;
         Ambient.Report.Value = null;
         Ambient.Span.Value = null;
         Ambient.Untracked.Value = true;

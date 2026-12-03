@@ -67,7 +67,6 @@ public sealed partial class Interaction
             ctx);
         // A snapshot's identity and run fields are authoritative, also where it leaves one out: the restoring request's
         // cookies and options belong to someone else.
-        // The option, or the snapshot's value: a snapshot is authoritative also where it leaves a field out.
         string? Opt(string key, string? option) => snap is null ? option : SnapshotText.Of(snap, key);
         UserId = snap is null ? identity.UserId : SnapshotText.Of(snap, "user_id");
         AnonymousId = snap is null ? identity.AnonymousId : SnapshotText.Of(snap, "anonymous_id");
@@ -224,11 +223,10 @@ public sealed partial class Interaction
     public IDisposable Activate()
     {
         var outer = Ambient.Context.Value;
-        var previous = (Ambient.Interaction.Value, Ambient.Activation.Value, outer);
+        var previous = (Ambient.Interaction.Value, outer);
         bool saved;
         lock (gate) saved = Resumed || pauseCount > 0;
         Ambient.Interaction.Value = this;
-        Ambient.Activation.Value = new ActivationScope(this);
         // Node run(): a continuation runs in its saved scope; a fresh run merges only agentVersion and variant.
         Ambient.Context.Value = saved ? scope
             : info.AgentVersion is null && info.Variant is null ? outer
@@ -528,7 +526,7 @@ public sealed partial class Interaction
         var serverTools = input.ServerToolCalls?.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) ?? [];
         var usageKnown = !input.UsageUnknown;
         var reported = CostCalculator.ReportedCost(input.CostUsd);
-        decimal? cost = reported is { } rc ? (decimal)rc : null;
+        var cost = reported is { } rc ? InteractionState.Money(rc) : null;
         decimal? serverFee = null;
         // Failed calls keep reported amounts, but never estimates from usage.
         if (input.ErrorType is null && cost is null && usageKnown)
@@ -791,7 +789,7 @@ public sealed partial class Interaction
     };
 
     private static decimal? CreditsOf(double? value) =>
-        value is { } v && double.IsFinite(v) && v >= 0 ? (decimal)v : null;
+        value is { } v && double.IsFinite(v) && v >= 0 ? InteractionState.Money(v) : null;
 
     private void RecordToolCalls(IReadOnlyList<ToolCall> list)
     {
@@ -858,41 +856,16 @@ public sealed partial class Interaction
         var capture = Capture;
         Enqueue(new Draft(rule.Event, RudderStackAI.Clock.GetUtcNow(), report =>
         {
+            var outcome = frozen ?? ComputeRuleOutcome(rule, args, result, null, report);
+            if (outcome.Suppressed) return null;
             JsonObject custom = [];
-            if (frozen is not null)
+            // Policy at delivery: a restoring worker's privacy settings apply to what was frozen elsewhere.
+            foreach (var (key, value) in outcome.Properties)
             {
-                if (frozen.Suppressed) return null;
-                // Policy at delivery: a restoring worker's privacy settings apply to what was frozen elsewhere.
-                foreach (var (key, value) in frozen.Properties)
-                {
-                    if (ContentProperties.DropContentProperty(key, capture) || InteractionState.ToolEventReserved.Contains(ContentProperties.NormalizePropertyKey(key))) continue;
-                    custom[key] = value?.DeepClone();
-                }
+                if (ContentProperties.DropContentProperty(key, capture) || InteractionState.ToolEventReserved.Contains(ContentProperties.NormalizePropertyKey(key))) continue;
+                custom[key] = value?.DeepClone();
             }
-            else
-            {
-                try
-                {
-                    if (rule.When is { } when && !when(args, result)) return null;
-                }
-                catch (Exception ex)
-                {
-                    ErrorReporter.Report(ErrorKind.UserCallback, "eventRules.when", ex);
-                    return null;
-                }
-                if (rule.Properties is { } properties)
-                {
-                    try
-                    {
-                        custom = EventBuilder.Custom(properties(args, result), capture, InteractionState.ToolEventReserved, sdk, report);
-                    }
-                    catch (Exception ex)
-                    {
-                        ErrorReporter.Report(ErrorKind.UserCallback, "eventRules.properties", ex);
-                    }
-                }
-            }
-            lock (gate) tool.EventEmitted = true;
+            if (frozen is null) lock (gate) tool.EventEmitted = true;
             var (p, kept) = EventBuilder.Merge(custom, sdk);
             if (EventBuilder.FitCustom(rule.Event, p, kept))
             {
@@ -979,7 +952,7 @@ public sealed partial class Interaction
             RunBeforeEnd("end");
             lock (gate)
             {
-                if (ended || (o.EndReason is not null && pausedAt is not null)) return;
+                if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
                 // A pause a finalizer requested stands unless the caller named a final status.
                 if (!pausedBefore && o.EndReason is null && status is null && pausedAt is not null) return;
                 var pauseHint = hint is { } h && h.Calls == calls.Reports ? h : (OutcomeHint?)null;
@@ -1299,7 +1272,7 @@ public sealed partial class Interaction
     /// <summary>An event waiting to be sent; <see cref="Build"/> runs outside the lock (masking, app values, rule callbacks).</summary>
     private sealed record Draft(string Event, DateTimeOffset Timestamp, Func<CaptureReport, JsonObject?> Build, CaptureReport? Report = null);
 
-    private sealed class Restore((Interaction? Interaction, ActivationScope? Activation, AIContextValues? Context) previous) : IDisposable
+    private sealed class Restore((Interaction? Interaction, AIContextValues? Context) previous) : IDisposable
     {
         private int disposed;
 
@@ -1307,14 +1280,7 @@ public sealed partial class Interaction
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             Ambient.Interaction.Value = previous.Interaction;
-            Ambient.Activation.Value = previous.Activation;
             Ambient.Context.Value = previous.Context;
         }
     }
-}
-
-/// <summary>The scope an interaction's <see cref="Interaction.Activate"/> opened: explicit activation, unlike a join.</summary>
-internal sealed class ActivationScope(Interaction interaction)
-{
-    internal Interaction Interaction { get; } = interaction;
 }

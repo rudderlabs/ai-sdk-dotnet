@@ -7,6 +7,8 @@ internal static class SnapshotValidator
 {
     private static readonly string[] Times = ["started_at", "ended_at"];
 
+    // A TimeSpan holds about 9.2e14 ms.
+    private const double MaxPausedMs = 9e14;
     private const double MaxEpochMs = 253402300799999;
 
     private static readonly string[] Counters = ["report_count", "successful_call_sequence", "pending_compactions", "call_sequence"];
@@ -19,7 +21,7 @@ internal static class SnapshotValidator
         if (!PendingFields.NonEmpty(r["interaction_id"]) || !PendingFields.NonEmpty(r["conversation_id"])) return "interaction_id and conversation_id must be nonempty strings";
         if (!PendingFields.Text(r["trigger"], out var trigger) || (trigger != "user" && trigger != "system")) return "trigger must be user or system";
         if (!PendingFields.SafeInt(r["pause_count"], 1, out _)) return "pause_count must be a positive integer";
-        if (!PendingFields.SafeInt(r["total_paused_ms"], 0, out _)) return "total_paused_ms must be a nonnegative integer";
+        if (!PendingFields.SafeInt(r["total_paused_ms"], 0, out var pausedMs) || pausedMs > MaxPausedMs) return "total_paused_ms must be a nonnegative integer";
         if (!PendingFields.SafeInt(r["paused_at"], 0, out _)) return "paused_at must be a nonnegative integer";
         foreach (var key in Counters)
         {

@@ -133,4 +133,63 @@ public sealed class HostileInputTests : IDisposable
         Assert.True(ran);
         Assert.NotEqual("i0", id);
     }
+
+    [Fact]
+    public void RecordCall_AmountPastDecimalRange_KeepsTheCallWithoutTheAmount()
+    {
+        var recorder = Captured.Configure();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        Assert.True(interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", CostUsd = 1e30, Credits = 1e30 }));
+        interaction.End();
+
+        Assert.Equal(1, (long)recorder.Response()["llm_call_count"]!);
+    }
+
+    [Fact]
+    public void Snapshot_PausedTimeBeyondTimeSpan_IsInvalid()
+    {
+        Captured.Configure();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u", ConversationId = "c" });
+        var json = JsonNode.Parse(interaction.Pause()!.ToJson())!;
+        json["total_paused_ms"] = 9.5e14;
+
+        Assert.False(PausedInteraction.TryParse(json.ToJsonString(), out _, out var error));
+        Assert.Contains("total_paused_ms", error);
+    }
+
+    [Fact]
+    public void ToolEventRule_LazyResult_IsNotEnumerated()
+    {
+        var recorder = Captured.Configure(o => o.EventRules = new Dictionary<string, ToolEventRule> { ["fetch"] = "fetched" });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var enumerated = false;
+        IEnumerable<int> Lazy()
+        {
+            enumerated = true;
+            yield return 1;
+        }
+
+        interaction.RecordToolCall(new ToolCall { Id = "t1", Name = "fetch", Error = false, Result = Lazy() });
+        interaction.End();
+
+        Assert.False(enumerated);
+        Assert.Single(recorder.Named("fetched"));
+    }
+
+    [Fact]
+    public void AIContextValues_ToString_OmitsCookies()
+    {
+        var values = new AIContextValues
+        {
+            UserId = "u1",
+            CookieHeader = "rl_session=secret",
+            Cookies = new Dictionary<string, string> { ["rl_user_id"] = "secret" },
+        };
+
+        var text = values.ToString();
+
+        Assert.Contains("UserId = u1", text);
+        Assert.DoesNotContain("secret", text);
+    }
 }

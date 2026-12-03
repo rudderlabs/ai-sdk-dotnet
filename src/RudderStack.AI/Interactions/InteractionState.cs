@@ -48,8 +48,11 @@ internal static class InteractionState
     internal static readonly FrozenSet<string> ToolEventReserved = FrozenSet.ToFrozenSet(
         [.. Reserved, "agent_name", "tool_name", "tool_call_id", "tool_status", "tool_duration_ms"], StringComparer.Ordinal);
 
-    /// <summary>The <c>response_status</c> an error type ends an answer with (Node <c>errors.ts</c> <c>statusForErrorType</c>).</summary>
+    /// <summary>Null for an empty or null string.</summary>
     internal static string? NonEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+    /// <summary>A reported amount as a <see langword="decimal"/>; null when it is out of range (a double past 7.9e28).</summary>
+    internal static decimal? Money(double value) => Math.Abs(value) <= 7.9e28 ? (decimal)value : null;
 
     /// <summary>A count as Node's <c>count</c>: negative counts as 0.</summary>
     internal static long Count(long value) => value > 0 ? value : 0;

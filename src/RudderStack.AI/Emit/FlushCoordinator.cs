@@ -32,6 +32,8 @@ internal static class FlushCoordinator
     /// <summary>Remembers <paramref name="client"/> for flushes; past the limit the oldest is forgotten.</summary>
     internal static void Remember(IRudderAnalyticsClient client)
     {
+        // The table is thread-safe: every send after the first skips the lock.
+        if (Remembered.TryGetValue(client, out _)) return;
         int max;
         var evicted = false;
         lock (Gate)

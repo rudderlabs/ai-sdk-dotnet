@@ -23,7 +23,8 @@ public static partial class RudderStackAI
 
     /// <summary>
     /// Sets process-wide defaults. <paramref name="configure"/> gets a copy of the current options, so only the properties
-    /// it sets change; the copy is validated, then replaces the current options in one step.
+    /// it sets change; the copy is validated, then replaces the current options in one step. <paramref name="configure"/>
+    /// runs under a lock, so it must not wait for another thread that calls <see cref="Configure"/>.
     /// </summary>
     /// <example>
     /// <code>
@@ -44,7 +45,7 @@ public static partial class RudderStackAI
             // Like Node (config.ts: `if ('prices' in options) registerPrices(...)`), prices merge into the registered
             // ones only when this call sets them, so a later Configure never revives prices ClearPrices removed. Unlike
             // Node, they are validated before anything changes.
-            var prices = !ReferenceEquals(next.Prices, previous.Prices) && validated.Prices is { } table
+            var prices = !ReferenceEquals(next.Prices, previous.Prices) && next.Prices is { } table
                 ? PriceRegistry.Entries(table, nameof(AIOptions.Prices))
                 : null;
             Volatile.Write(ref options, validated);

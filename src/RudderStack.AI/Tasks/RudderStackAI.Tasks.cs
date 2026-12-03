@@ -90,7 +90,7 @@ public static partial class RudderStackAI
                     options.FlushTimeout ?? TaskFlushTimeout,
                     "RunTaskAsync",
                     task?.BackgroundWork ?? Task.CompletedTask,
-                    task?.ResolveClient() ?? Options.Analytics).ConfigureAwait(false);
+                    task?.ResolveClient()).ConfigureAwait(false);
             }
         }
     }

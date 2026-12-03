@@ -683,7 +683,9 @@ internal static class ValueSize
                 long? size = value switch
                 {
                     IDictionary map => Map(map, path, depth),
-                    IEnumerable list => List(list, path, depth),
+                    ICollection list => List(list, path, depth),
+                    // A lazy or one-shot sequence is never enumerated: the app still has to read it.
+                    IEnumerable => null,
                     _ => Element(JsonSerializer.SerializeToElement(value, value.GetType(), JsonSerializerOptions.Default), depth),
                 };
                 if (size is { } s) memo[value] = s;

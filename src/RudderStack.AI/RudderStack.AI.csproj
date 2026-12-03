@@ -9,6 +9,7 @@
   <ItemGroup>
     <!-- Aliased: its RudderStack.Exception/.Model/... namespaces would shadow System.Exception and others inside RudderStack.AI.*. -->
     <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+    <!-- Newtonsoft.Json is used through this reference only (Emit/JsonBytes): the size measure must match the client's own serializer, so it is not pinned here. -->
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="RudderStack.AI.TestKit" />

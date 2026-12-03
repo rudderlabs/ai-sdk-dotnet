@@ -34,7 +34,7 @@ internal static class SpanMessage
     /// <summary><c>properties.schema_version</c>: the <c>ai-otel-span-v0.1</c> schema.</summary>
     internal const string SchemaVersion = "0.1";
 
-    /// <summary>The message budget in compact-JSON UTF-8 bytes (30000 more than the client's own limit leaves room for).</summary>
+    /// <summary>The message budget in compact-JSON UTF-8 bytes (the event's own budget, 2000 above the 30000 bytes of an event's properties).</summary>
     internal const int MaxBytes = 32_000;
 
     internal const string EventName = "ai_otel_span";

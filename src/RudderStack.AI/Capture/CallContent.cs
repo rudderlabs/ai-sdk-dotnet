@@ -116,7 +116,7 @@ internal static class CallContent
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            // Not JSON, or a string no .NET string can hold (a lone surrogate escape).
+            // Not JSON, or a string no .NET string can hold (a lone surrogate escape): the text is then sent as it is.
             value = null;
             return false;
         }

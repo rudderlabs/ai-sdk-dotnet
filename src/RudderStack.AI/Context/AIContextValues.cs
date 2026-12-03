@@ -64,6 +64,12 @@ public sealed record AIContextValues
     /// </summary>
     public Func<bool>? Disconnected { get; init; }
 
+    /// <summary>The identity and field values; never the cookies or the <c>Cookie</c> header, which carry credentials.</summary>
+    /// <returns>The text.</returns>
+    public override string ToString() =>
+        $"AIContextValues {{ UserId = {UserId}, AnonymousId = {AnonymousId}, ConversationId = {ConversationId}, Feature = {Feature}, " +
+        $"AccountId = {AccountId}, OnBehalfOf = {OnBehalfOf}, Surface = {Surface}, AgentVersion = {AgentVersion}, Variant = {Variant} }}";
+
     // An interaction's own IdentityFromCookies, between an explicit input and the configured one (Node's middle tier).
     internal bool? IdentityFromCookies { get; init; }
 }
