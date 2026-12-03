@@ -25,7 +25,6 @@
   { "fixture": "conformance-v0.4.json", "case": "v03_classifier_escalated", "reason": "the classifier arrives in Task 12" },
   { "fixture": "conformance-v0.4.json", "case": "v03_evaluator", "reason": "the evaluator arrives in Task 12" },
   { "fixture": "conformance-v0.4.json", "case": "v03_evaluator_throws", "reason": "the evaluator arrives in Task 12" },
-  { "fixture": "conformance-v0.4.json", "case": "per_call_content_call_index_pending_call_resume", "reason": "resuming from a pause snapshot (the resume option) arrives in Task 10" },
   { "fixture": "structured-output-v0.1.json", "case": "Instructor OpenAI Chat no result", "reason": "replays a provider response through the OpenAI wrapper, which arrives in Task 14" },
   { "fixture": "structured-output-v0.1.json", "case": "OpenAI Responses no result", "reason": "replays a provider response through the OpenAI wrapper, which arrives in Task 14" },
   { "fixture": "structured-output-v0.1.json", "case": "native OpenAI response_format json_schema", "reason": "replays a provider response through the OpenAI wrapper, which arrives in Task 14" },

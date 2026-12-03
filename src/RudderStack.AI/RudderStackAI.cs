@@ -73,5 +73,6 @@ public static partial class RudderStackAI
         Emitter.ResetForTests();
         UnicodeFold.ResetForTests();
         InteractionRegistry.ResetForTests();
+        CallbackGuard.ResetForTests();
     }
 }

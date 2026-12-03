@@ -52,9 +52,15 @@ internal sealed class RecordedCall
 
     internal bool? Byok { get; set; }
 
-    internal long? LatencyMs { get; set; }
+    // Fractional after a restore; events send it rounded half up.
+    internal double? LatencyMs { get; set; }
 
-    internal long? TimeToFirstTokenMs { get; set; }
+    internal double? TimeToFirstTokenMs { get; set; }
+
+    // The call's output text for the answer a span stands for; null once its call is filtered out.
+    internal string? AnswerText { get; set; }
+
+    internal bool AnswerFiltered { get; set; }
 
     internal string? FinishReason { get; set; }
 
@@ -84,8 +90,22 @@ internal sealed class RecordedCall
 
     internal bool CallEventPending { get; set; }
 
+    // The call event was sent (a snapshot writes it so a restored record is not sent twice).
+    internal bool CallEventEmitted { get; set; }
+
+    // Place in the segment's order of model and tool calls (settles a tool call's wait), and the report number.
+    internal int Order { get; set; }
+
+    internal int ReportSequence { get; set; }
+
+    // Evidence of a span-sourced report, for the nested-span rule.
+    internal SpanSource? Span { get; set; }
+
     // Bumped by every merge or enrichment, so a credits hook result for an older basis is retried.
     internal long Revision { get; set; }
+
+    // The credits hook is running for this call: a nested report enriches it without pricing it again.
+    internal bool PricingActive { get; set; }
 
     // Set on a folded group: what its folded reports had.
     internal FoldFlags? Overflow { get; set; }
@@ -133,14 +153,14 @@ internal sealed class CallAccounting
     internal Dictionary<string, RecordedCall> PendingOverflow { get; } = new(StringComparer.Ordinal);
 
     // Reports in this segment (folded ones included).
-    internal int Reports { get; private set; }
+    internal int Reports { get; set; }
 
     // call_index of the next call minus 1: the calls reported before it, across pauses.
-    internal long CallSequence { get; private set; }
+    internal long CallSequence { get; set; }
 
-    internal RecordedCall? Last { get; private set; }
+    internal RecordedCall? Last { get; set; }
 
-    internal (RecordedCall Call, int Seq)? LastOk { get; private set; }
+    internal (RecordedCall Call, int Seq)? LastOk { get; set; }
 
     // An output-cap finish the app accepted (AcceptOutput).
     internal RecordedCall? Accepted { get; set; }
@@ -158,6 +178,46 @@ internal sealed class CallAccounting
 
     /// <summary>True when <paramref name="key"/> was seen; <paramref name="earlier"/> is null for an earlier segment's key.</summary>
     internal bool TrySeen(string key, out RecordedCall? earlier) => seen.TryGetValue(key, out earlier);
+
+    /// <summary>The remembered response keys as (provider, response ID) pairs, in snapshot order (UTF-16 ordinal).</summary>
+    internal List<(string Provider, string Id)> SeenPairs()
+    {
+        var pairs = seen.Keys.Select(k => { var i = k.IndexOf('\u0001'); return (k[..i], k[(i + 1)..]); }).ToList();
+        pairs.Sort((a, b) => a.Item1 != b.Item1 ? string.CompareOrdinal(a.Item1, b.Item1) : string.CompareOrdinal(a.Item2, b.Item2));
+        return pairs;
+    }
+
+    /// <summary>Puts the seen keys in snapshot order, which also decides which an in-process cap evicts first.</summary>
+    internal void OrderSeen()
+    {
+        var pairs = SeenPairs();
+        var kept = pairs.ToDictionary(p => ResponseKey(p.Provider, p.Id), p => seen[ResponseKey(p.Provider, p.Id)], StringComparer.Ordinal);
+        seen.Clear();
+        seenOrder.Clear();
+        foreach (var p in pairs)
+        {
+            var key = ResponseKey(p.Provider, p.Id);
+            seen[key] = kept[key];
+            seenOrder.Add(key);
+        }
+    }
+
+    /// <summary>A response key an earlier segment counted (no record), as a restored snapshot lists it.</summary>
+    internal void RestoreSeen(string provider, string id, int max)
+    {
+        var key = ResponseKey(provider, id);
+        if (seen.Count >= max || seen.ContainsKey(key)) return;
+        seen[key] = null;
+        seenOrder.Add(key);
+    }
+
+    /// <summary>Points a seen key at a restored record that carries its response ID.</summary>
+    internal void BindSeen(RecordedCall call)
+    {
+        if (string.IsNullOrEmpty(call.ResponseId)) return;
+        var key = ResponseKey(call.Provider, call.ResponseId);
+        if (seen.ContainsKey(key)) seen[key] = call;
+    }
 
     internal bool HasResponse(string? provider, string responseId) => seen.ContainsKey(ResponseKey(provider, responseId));
 
@@ -488,6 +548,7 @@ internal sealed class CallAccounting
         into.ErrorType = o.Ok ? null : into.ErrorType ?? call.ErrorType;
         into.LatencyMs = null;
         into.TimeToFirstTokenMs = null;
+        into.Order = call.Order;
     }
 }
 

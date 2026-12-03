@@ -21,7 +21,8 @@ public static partial class RudderStackAI
     {
         options ??= new InteractionOptions();
         var interaction = new Interaction(options);
-        if (options.EmitPrompt && interaction.Trigger == "user")
+        // A restored run already sent its prompt.
+        if (options.EmitPrompt && interaction.Trigger == "user" && !interaction.Restored)
         {
             interaction.EmitPrompt(options.PromptText, options.InputMethod, options.AttachmentCount, options.AttachmentTypes);
         }
@@ -144,7 +145,24 @@ public static partial class RudderStackAI
 
     private static AIContextValues ContextOf(InteractionOptions? o) => o is null
         ? new AIContextValues()
-        : new AIContextValues
+        : o.Resume?.Root is { } snap
+            // The snapshot's identity and fields are the run's; the restoring call keeps its client and context keys.
+            ? new AIContextValues
+            {
+                UserId = SnapshotText.Of(snap, "user_id"),
+                AnonymousId = SnapshotText.Of(snap, "anonymous_id"),
+                ConversationId = SnapshotText.Of(snap, "conversation_id"),
+                Feature = SnapshotText.Of(snap, "feature"),
+                Surface = SnapshotText.Of(snap, "surface"),
+                AccountId = SnapshotText.Of(snap, "account_id"),
+                OnBehalfOf = SnapshotText.Of(snap, "on_behalf_of"),
+                AgentVersion = SnapshotText.Of(snap, "agent_version"),
+                Variant = SnapshotText.Of(snap, "variant"),
+                Analytics = o.Analytics,
+                Context = SnapshotContext.Merge(snap, o.Context),
+                IdentityFromCookies = false,
+            }
+            : new AIContextValues
         {
             UserId = o.UserId,
             AnonymousId = o.AnonymousId,

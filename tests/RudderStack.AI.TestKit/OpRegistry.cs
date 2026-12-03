@@ -31,6 +31,16 @@ public sealed class OpRegistry
     public void UseConfigApplier(Func<StepContext, JsonElement, Task> apply) =>
         ConfigApplier = apply ?? throw new ArgumentNullException(nameof(apply));
 
+    internal (Func<StepContext, JsonElement, Task> Begin, Func<StepContext, JsonElement, IReadOnlyList<string>> Check)? ObjectExpectation { get; private set; }
+
+    /// <summary>
+    /// Handles cases whose <c>expected</c> is an object rather than an event list (the pause-segments fixture):
+    /// <paramref name="begin"/> runs after the config is applied and before the steps; <paramref name="check"/> gets the
+    /// finished case and <c>expected</c> and returns the differences it found.
+    /// </summary>
+    public void UseObjectExpectation(Func<StepContext, JsonElement, Task> begin, Func<StepContext, JsonElement, IReadOnlyList<string>> check) =>
+        ObjectExpectation = (begin ?? throw new ArgumentNullException(nameof(begin)), check ?? throw new ArgumentNullException(nameof(check)));
+
     internal bool Has(string op) => ops.ContainsKey(op);
 
     internal bool Supports(string op, string field) => ops.TryGetValue(op, out var entry) && entry.Fields.Contains(field);

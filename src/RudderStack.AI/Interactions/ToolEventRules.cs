@@ -52,7 +52,16 @@ internal sealed class RecordedTool
 
     internal long? ResultSize { get; set; }
 
+    // Its own agent, else the latest model call's when it was recorded: that agent's next call settles the wait.
+    internal string? AgentKey { get; set; }
+
+    // Order in its segment (a carried tool starts the next one at 0), and the model call whose agent it took.
     internal int Order { get; set; }
+
+    internal int? KeyCall { get; set; }
+
+    // The declared event's rule outcome, frozen at a pause (rules read raw values a snapshot never carries).
+    internal RuleOutcome? Frozen { get; set; }
 
     // Folded totals (a group past the cap).
     internal int? FoldedErrors { get; set; }
@@ -65,7 +74,40 @@ internal sealed class RecordedTool
 
     internal double FoldedMaxMs { get; set; }
 
+    internal RecordedTool Clone() => (RecordedTool)MemberwiseClone();
+
     internal string Identity => string.Join('\u0001', AgentName ?? "", McpServer ?? "", Name ?? InteractionState.UnknownTool, ParentTool ?? "");
+}
+
+/// <summary>What a declared tool event's rule decided: suppressed, or the custom properties it adds.</summary>
+internal sealed class RuleOutcome
+{
+    internal bool Suppressed { get; init; }
+
+    internal JsonObject Properties { get; init; } = [];
+
+    internal long? ResultSizeBytes { get; init; }
+
+    // A vendor failure category frozen with the rule (only api_error is portable).
+    internal string? ErrorType { get; init; }
+}
+
+/// <summary>Order stamps shared by model and tool calls of a segment: an agent's later model call settles its tools' wait.</summary>
+internal sealed class AgentOrder
+{
+    internal int Counter { get; set; }
+
+    internal Dictionary<string, int> Calls { get; } = new(StringComparer.Ordinal);
+
+    // Agent of the latest model call in the segment; empty when it had none.
+    internal string Last { get; set; } = "";
+
+    internal void Reset()
+    {
+        Counter = 0;
+        Calls.Clear();
+        Last = "";
+    }
 }
 
 /// <summary>A tool call folded past the cap: later reports of its ID add their outcome to its group once.</summary>
@@ -92,13 +134,16 @@ internal sealed class ToolEventRules
     private readonly LinkedList<string> foldedOrder = new();
     private readonly HashSet<string> countedIds = new(StringComparer.Ordinal);
     private readonly LinkedList<string> countedOrder = new();
-    private int order;
+    internal AgentOrder Agents { get; } = new();
 
     internal List<RecordedTool> Tools { get; } = [];
 
     internal IEnumerable<RecordedTool> AllTools => overflow.Count == 0 ? Tools : Tools.Concat(overflow.Values);
 
     internal bool CapHit { get; private set; }
+
+    // Bumped by every call or tool admitted: a pause settles until it stops changing.
+    internal long Writes { get; set; }
 
     internal static ToolEventRule? RuleOf(RecordedTool tool) =>
         RudderStackAI.Options.EventRules is { } rules && (tool.RawName ?? tool.Name) is { } name && rules.TryGetValue(name, out var rule) ? rule : null;
@@ -110,7 +155,7 @@ internal sealed class ToolEventRules
     {
         if (n <= 0) return;
         var tool = new RecordedTool { Calls = n };
-        if (!Add(tool, max)) Fold(tool);
+        if (!Add(tool, max, null)) Fold(tool);
     }
 
     /// <summary>Records one tool call; returns the record a declared event may fire for, else null.</summary>
@@ -137,8 +182,8 @@ internal sealed class ToolEventRules
         if (tool is null)
         {
             tool = new RecordedTool();
-            var mayWait = id is not null && !ran && !call.StructuredCandidate;
-            if (!Add(tool, max, mayWait))
+            var mayWait = id is not null && !call.LocalId && !ran && !call.StructuredCandidate;
+            if (!Add(tool, max, InteractionState.NonEmpty(call.AgentName), mayWait))
             {
                 // Past the cap: counted in its identity with its outcome, without an event.
                 tool.Name = name;
@@ -152,7 +197,7 @@ internal sealed class ToolEventRules
             }
             if (id is not null) byId[id] = tool;
         }
-        tool.Id ??= id;
+        if (!call.LocalId) tool.Id ??= id;
         if (call.StructuredCandidate) tool.StructuredCandidate = true;
         if (call.Result is not null) tool.ResultSeen = true;
         tool.RawName ??= rawName;
@@ -212,22 +257,38 @@ internal sealed class ToolEventRules
     }
 
     /// <summary>
-    /// Starts the next segment: what this one counted is remembered by ID for late reports; pending structured-output
-    /// candidates carry over, still found by ID.
+    /// Requested by the model and not run yet (awaiting an approval), and its agent made no later call: the pause waits
+    /// on it, so the segment that runs it counts it.
+    /// </summary>
+    internal bool Awaited(RecordedTool tool) =>
+        tool.Id is not null && !tool.Settled && !tool.ResultSeen && !tool.Fired && !tool.StructuredCandidate &&
+        Agents.Calls.GetValueOrDefault(tool.AgentKey ?? tool.AgentName ?? "") <= tool.Order;
+
+    /// <summary>Left out of a paused segment and kept for the next one.</summary>
+    internal bool Carried(RecordedTool tool) => StructuredPending(tool) || Awaited(tool);
+
+    /// <summary>Remembers a counted tool ID, dropping the oldest past the cap.</summary>
+    internal void CountId(string? id, int max)
+    {
+        if (string.IsNullOrEmpty(id) || !countedIds.Add(id)) return;
+        countedOrder.AddLast(id);
+        while (countedIds.Count > max && countedOrder.First is { } oldest)
+        {
+            countedIds.Remove(oldest.Value);
+            countedOrder.RemoveFirst();
+        }
+    }
+
+    internal IEnumerable<string> CountedIds => countedOrder;
+
+    /// <summary>
+    /// Starts the next segment: what this one counted is remembered by ID for late reports; tools the pause waits on and
+    /// pending structured-output candidates carry over, still found by ID.
     /// </summary>
     internal void ResetSegment(int max)
     {
-        var carried = Tools.Where(StructuredPending).ToList();
-        foreach (var tool in Tools.Except(carried))
-        {
-            if (tool.Id is null || !countedIds.Add(tool.Id)) continue;
-            countedOrder.AddLast(tool.Id);
-            while (countedIds.Count > max && countedOrder.First is { } oldest)
-            {
-                countedIds.Remove(oldest.Value);
-                countedOrder.RemoveFirst();
-            }
-        }
+        var carried = Tools.Where(Carried).ToList();
+        foreach (var tool in Tools.Except(carried)) CountId(tool.Id, max);
         Tools.Clear();
         byId.Clear();
         overflow.Clear();
@@ -236,10 +297,97 @@ internal sealed class ToolEventRules
         CapHit = false;
         foreach (var tool in carried)
         {
+            // Carried into a new segment, it is an ordinary tool there, as after a JSON restore.
+            tool.Capped = false;
             Tools.Add(tool);
             if (tool.Id is not null) byId[tool.Id] = tool;
         }
     }
+
+    /// <summary>A model call by an agent settles the wait on that agent's earlier tool calls.</summary>
+    internal void StampCall(RecordedCall call)
+    {
+        Agents.Last = InteractionState.NonEmpty(call.AgentName) ?? "";
+        call.Order = ++Agents.Counter;
+        Agents.Calls[Agents.Last] = call.Order;
+    }
+
+    /// <summary>Moves an agentless call's stamp and the tools that took its agent to the agent a merge named.</summary>
+    internal void RestampCall(RecordedCall call, IReadOnlyList<RecordedCall> stored, IEnumerable<RecordedCall> all)
+    {
+        if (InteractionState.NonEmpty(call.AgentName) is not { } agent || call.Order == 0 || !stored.Contains(call)) return;
+        if (Agents.Calls.GetValueOrDefault(Agents.Last) == call.Order) Agents.Last = agent;
+        var latest = all.Where(c => string.IsNullOrEmpty(c.AgentName)).Select(c => c.Order).DefaultIfEmpty(0).Max();
+        if (latest > 0) Agents.Calls[""] = latest;
+        else Agents.Calls.Remove("");
+        Agents.Calls[agent] = Math.Max(Agents.Calls.GetValueOrDefault(agent), call.Order);
+        foreach (var tool in Tools.Where(t => t.KeyCall == call.Order)) tool.AgentKey = agent;
+        // A tick of its own: a pause in progress settles its tool events again.
+        Agents.Counter++;
+        Writes++;
+    }
+
+    /// <summary>Restamps the segment: carried tools first (order 0), then every call in order.</summary>
+    internal void RestartOrder(IEnumerable<RecordedCall> all)
+    {
+        Agents.Reset();
+        foreach (var tool in Tools)
+        {
+            tool.Order = 0;
+            tool.KeyCall = null;
+        }
+        foreach (var call in all) StampCall(call);
+    }
+
+    /// <summary>A final end while paused is not a resume: a tool the pause still waits on never ran, so nothing counts it.</summary>
+    internal void DropAwaited()
+    {
+        foreach (var tool in Tools.Where(Awaited).ToList())
+        {
+            Tools.Remove(tool);
+            if (tool.Id is not null) byId.Remove(tool.Id);
+        }
+    }
+
+    /// <summary>
+    /// A settled call kept past the cap restores into its folded group, so its outcome is written as group totals (readers
+    /// without those keys ignore the outcome, as before).
+    /// </summary>
+    internal static RecordedTool AsFoldedTotals(RecordedTool t)
+    {
+        var g = t.Clone();
+        g.Error = null;
+        g.ErrorType = null;
+        g.DurationMs = null;
+        g.FoldedErrors = null;
+        g.FoldedErrorTypes = null;
+        g.FoldedMeasured = 0;
+        g.FoldedMs = 0;
+        g.FoldedMaxMs = 0;
+        var o = new Outcomes();
+        o.Add(t);
+        if (o.Known) g.FoldedErrors = o.Errors;
+        if (o.ErrorTypes.Count > 0) g.FoldedErrorTypes = new Dictionary<string, int>(o.ErrorTypes, StringComparer.Ordinal);
+        if (o.Measured > 0)
+        {
+            g.FoldedMeasured = o.Measured;
+            g.FoldedMs = o.Ms;
+            g.FoldedMaxMs = o.MaxMs;
+        }
+        return g;
+    }
+
+    /// <summary>Puts a tool restored from a snapshot in the segment, by ID.</summary>
+    internal void Restore(RecordedTool tool)
+    {
+        Tools.Add(tool);
+        if (tool.Id is not null) byId[tool.Id] = tool;
+    }
+
+    /// <summary>Folds a group restored from a snapshot into the overflow groups.</summary>
+    internal void RestoreFolded(RecordedTool group) => Fold(group);
+
+    internal IEnumerable<RecordedTool> Overflowed => overflow.Values;
 
     /// <summary>
     /// <c>tool_breakdown</c>: one entry per agent/tool identity, sorted by identity in ordinal order. <c>error_count</c> only
@@ -346,13 +494,17 @@ internal sealed class ToolEventRules
         }
     }
 
-    // Past the cap a tool is folded; up to another cap of tools that may wait for approval are kept (Task 10 carries them).
-    private bool Add(RecordedTool tool, int max, bool mayWait = false)
+    // Past the cap a tool is folded; up to another cap of tools that may wait for approval are kept so a pause can carry them.
+    private bool Add(RecordedTool tool, int max, string? agentName, bool mayWait = false)
     {
         var capped = Tools.Count >= max;
         if (capped) CapHit = true;
         if (capped && !(mayWait && Tools.Count < 2 * max)) return false;
-        tool.Order = ++order;
+        // Wrappers record a call's tools right after it, so those take that call's agent.
+        tool.AgentKey = agentName ?? Agents.Last;
+        if (agentName is null) tool.KeyCall = Agents.Calls.TryGetValue(Agents.Last, out var latest) ? latest : null;
+        tool.Order = ++Agents.Counter;
+        Writes++;
         if (capped) tool.Capped = true;
         Tools.Add(tool);
         return true;

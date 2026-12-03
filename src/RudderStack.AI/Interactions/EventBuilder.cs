@@ -58,15 +58,15 @@ internal static class EventBuilder
         if (c.ServerToolCostUsd is { } fee) p["server_tool_cost_usd"] = (double)fee;
         if (c.CostUsd is { } cost) p["cost_usd"] = (double)cost;
         if (c.Credits is { } credits) p["credits"] = (double)credits;
-        if (c.LatencyMs is { } latency) p["latency_ms"] = latency;
-        if (c.TimeToFirstTokenMs is { } ttft) p["time_to_first_token_ms"] = ttft;
+        if (c.LatencyMs is { } latency) p["latency_ms"] = (long)Math.Round(latency, MidpointRounding.AwayFromZero);
+        if (c.TimeToFirstTokenMs is { } ttft) p["time_to_first_token_ms"] = (long)Math.Round(ttft, MidpointRounding.AwayFromZero);
         Set(p, "call_purpose", c.CallPurpose);
         if (c.FallbackUsed is { } fallback) p["fallback_used"] = fallback;
         if (c.Byok is { } byok) p["byok"] = byok;
         Set(p, "response_id", c.ResponseId);
         Set(p, "finish_reason", c.FinishReason);
         Set(p, "error_type", c.ErrorType);
-        p["call_index"] = c.CallIndex;
+        if (c.CallIndex > 0) p["call_index"] = c.CallIndex;
         Set(p, "span_id", c.SpanId);
         if (content && c.Content is { } fields)
         {

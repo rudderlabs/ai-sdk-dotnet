@@ -98,4 +98,7 @@ public sealed record LlmCall
 
     // The span the call event joins (Task 13).
     internal string? SpanId { get; init; }
+
+    // A span report's evidence for the nested-span rule.
+    internal SpanSource? Span { get; init; }
 }
