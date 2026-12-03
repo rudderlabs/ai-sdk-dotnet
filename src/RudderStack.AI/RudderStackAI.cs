@@ -61,5 +61,6 @@ public static partial class RudderStackAI
         ErrorReporter.ResetForTests();
         Warnings.ResetForTests();
         DebugLog.ResetForTests();
+        UnicodeFold.ResetForTests();
     }
 }
