@@ -1,0 +1,466 @@
+using System.Globalization;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using RudderStack.AI.TestKit;
+using Xunit;
+
+namespace RudderStack.AI.Tests;
+
+public sealed class ValueCaptureTests : IDisposable
+{
+    private const string BudgetFixture = "capture-budget-v0.1.json";
+    private const string CyclesFixture = "app-value-cycles-v0.1.json";
+    private static readonly JsonSerializerOptions Deep = new() { MaxDepth = 256 };
+
+    public ValueCaptureTests()
+    {
+        RudderStackAI.ResetForTests();
+        CountingConverter.Writes = 0;
+    }
+
+    public void Dispose() => RudderStackAI.ResetForTests();
+
+    // --- shared fixtures
+
+    public static TheoryData<string, string> BudgetCases()
+    {
+        var fixture = FixtureLoader.Load(BudgetFixture);
+        var data = new TheoryData<string, string>();
+        foreach (var c in fixture.Cases) data.Add("cases", c.Name);
+        foreach (var c in fixture.Section("result_size_cases")) data.Add("result_size_cases", c.Name);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(BudgetCases))]
+    public void CaptureBudget_Fixture(string section, string name)
+    {
+        var fixture = FixtureLoader.Load(BudgetFixture);
+        var main = section == "cases";
+        var c = (main ? fixture.Cases : fixture.Section(section)).Single(x => x.Name == name);
+        if (Applicability.Check(BudgetFixture, c, new OpRegistry(), section: main ? null : section) is { } skip) Assert.Skip(skip.Reason);
+        Assert.True(main, $"{section} has no .NET driver: list its cases in tests/conformance-skips.json with a reason");
+        Assert.Equal(CaptureBudget.MaxNodes, fixture.Document.RootElement.GetProperty("max_nodes").GetInt32());
+
+        var captured = ValueCapture.Capture(BuildShared(c.Json.GetProperty("input")), new CaptureBudget());
+
+        Assert.NotNull(captured);
+        if (c.Json.TryGetProperty("expected", out var expected))
+        {
+            Assert.Equal(JsonSerializer.Serialize(BuildShared(expected), Deep), captured.ToJsonString(Deep));
+            return;
+        }
+        Assert.Equal(c.Json.GetProperty("expected_nodes").GetInt32(), Count(captured));
+        var sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Canonical(captured))));
+        Assert.Equal(c.Json.GetProperty("expected_sha256").GetString(), sha, ignoreCase: true);
+    }
+
+    public static TheoryData<string> CycleCases() => [.. FixtureLoader.Load(CyclesFixture).Cases.Select(c => c.Name)];
+
+    // The map-level rule both targets share; Tasks 9 and 10 run the targets end to end (context needs pause/resume).
+    [Theory]
+    [MemberData(nameof(CycleCases))]
+    public void AppValueCycles_Fixture(string name)
+    {
+        var fixture = FixtureLoader.Load(CyclesFixture);
+        var c = fixture.Cases.Single(x => x.Name == name);
+        if (Applicability.Check(CyclesFixture, c, new OpRegistry()) is { } skip) Assert.Skip(skip.Reason);
+        Assert.Equal(ValueCapture.MaxDepth, fixture.Document.RootElement.GetProperty("max_depth").GetInt32());
+        var input = (Dictionary<string, object?>)BuildApp(c.Json.GetProperty("input"), [], new())!;
+        var expected = BuildApp(c.Json.GetProperty("expected"), [], new());
+
+        var sent = ValueCapture.AppMap(input);
+
+        Assert.Equal(JsonSerializer.Serialize(expected, Deep), sent.ToJsonString(Deep));
+    }
+
+    [Fact]
+    public void SerializerCapture_Fixture_Listed()
+    {
+        const string name = "serializer-capture-v0.1.json";
+        var reasons = FixtureLoader.Load(name).Cases.Select(c => Applicability.Check(name, c, new OpRegistry())?.Reason).Distinct().ToList();
+
+        var reason = Assert.Single(reasons);
+        Assert.NotNull(reason);
+        Assert.Skip(reason);
+    }
+
+    // --- value rules
+
+    [Fact]
+    public void ValueCapture_HostileGraphs_NeverThrow()
+    {
+        using var stream = new MemoryStream([1, 2]);
+        var node = new Linked { Name = "root" };
+        node.Next = node;
+        object deep = "leaf";
+        for (var i = 0; i < 70; i++) deep = new List<object?> { deep };
+        var hostile = new Hostile { Stream = stream, Cycle = node, Deep = deep };
+
+        var captured = ValueCapture.Capture(hostile, new CaptureBudget());
+        var sent = ValueCapture.AppMap(new Dictionary<string, object?> { ["hostile"] = hostile });
+
+        var o = Assert.IsType<JsonObject>(captured);
+        Assert.Equal(["Keep", "Throws", "Converted", "Cycle", "Deep"], o.Select(p => p.Key));
+        Assert.Equal("x", (string?)o["Keep"]);
+        Assert.Null(o["Throws"]);
+        Assert.Null(o["Converted"]);
+        Assert.Equal("""{"Name":"root"}""", o["Cycle"]!.ToJsonString());
+        var levels = 0;
+        for (var n = o["Deep"]; n is JsonArray a; n = a.Count > 0 ? a[0] : null) levels++;
+        Assert.Equal(ValueCapture.MaxDepth - 1, levels); // containers below the root up to depth 63
+        var app = Assert.IsType<JsonObject>(sent["hostile"]);
+        Assert.Equal("x", (string?)app["Keep"]);
+        Assert.Equal("AQI=", (string?)app["Bytes"]); // app values keep bytes as JSON has them
+        Assert.False(app.ContainsKey("Stream"));
+    }
+
+    [Fact]
+    public void ValueCapture_ConvertsLeavesLikeJson()
+    {
+        var value = new Dictionary<string, object?>
+        {
+            ["utc"] = new DateTime(2026, 12, 3, 10, 4, 5, 678, DateTimeKind.Utc),
+            ["offset"] = new DateTimeOffset(2026, 12, 3, 12, 4, 5, 678, TimeSpan.FromHours(2)),
+            ["small_big"] = new BigInteger(42),
+            ["huge_big"] = BigInteger.Parse("123456789012345678901234567890", CultureInfo.InvariantCulture),
+            ["decimal"] = 0.25m,
+            ["precise_decimal"] = 1.2345678901234567890123m,
+            ["nan"] = double.NaN,
+            ["day"] = DayOfWeek.Monday,
+            ["id"] = Guid.Empty,
+            ["named"] = new Named { Value = 1, Hidden = 2 },
+            ["function"] = new Func<int>(() => 1),
+            ["list"] = new List<object?> { 1, new Action(() => { }), typeof(int) },
+            ["keys"] = new Dictionary<int, string> { [7] = "seven" },
+        };
+
+        var captured = ValueCapture.Capture(value, new CaptureBudget());
+
+        Assert.Equal(
+            """{"utc":"2026-12-03T10:04:05.678Z","offset":"2026-12-03T10:04:05.678Z","small_big":42,"huge_big":"123456789012345678901234567890","decimal":0.25,"precise_decimal":"1.2345678901234567890123","nan":null,"day":1,"id":"00000000-0000-0000-0000-000000000000","named":{"named_value":1},"list":[1,null,null],"keys":{"7":"seven"}}""",
+            captured!.ToJsonString());
+    }
+
+    [Fact]
+    public void ValueCapture_StripsInlineBinary()
+    {
+        using var document = JsonDocument.Parse("""{ "b64_json": "AAAA", "media_type": "image/png" }""");
+        var value = new List<object?>
+        {
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:,plain",
+            new byte[] { 1 },
+            new ReadOnlyMemory<byte>([1]),
+            new Memory<byte>([1]),
+            new Dictionary<string, object?> { ["type"] = "image", ["data"] = "AAAA", ["bytes"] = "AA", ["alt"] = "cat" },
+            new Dictionary<string, object?> { ["mimeType"] = "audio/wav", ["base64"] = "AAAA" },
+            new Dictionary<string, object?> { ["type"] = "text", ["data"] = "kept" },
+            JsonNode.Parse("""{ "type": "Buffer", "data": [1, 2, 255] }"""),
+            document.RootElement,
+        };
+
+        var captured = ValueCapture.Capture(value, new CaptureBudget());
+
+        Assert.Equal(
+            """["data:image/png","data:",{"type":"image","alt":"cat"},{"mimeType":"audio/wav"},{"type":"text","data":"kept"},{"media_type":"image/png"}]""",
+            captured!.ToJsonString());
+        Assert.False(ValueCapture.TryCapture(new byte[] { 1 }, new CaptureBudget(), out _));
+    }
+
+    [Fact]
+    public void ValueCapture_BudgetCutMedia_LosesPayload()
+    {
+        var media = new Dictionary<string, object?> { ["data"] = "AAAA", ["alt"] = "cat", ["type"] = "image" };
+
+        // Root, then "data" and "alt": the budget ends before "type", the marker.
+        var captured = ValueCapture.Capture(media, new CaptureBudget(3));
+
+        Assert.Equal("""{"alt":"cat"}""", captured!.ToJsonString());
+    }
+
+    [Fact]
+    public void ValueCapture_Converter_RunsOncePerReport()
+    {
+        var counted = new Counted();
+        var getter = new CountedGetter();
+        var report = new CaptureReport();
+
+        var first = ValueCapture.Capture(new object?[] { counted, counted, getter, getter }, new CaptureBudget(), report);
+        var second = ValueCapture.Capture(new Dictionary<string, object?> { ["again"] = counted, ["g"] = getter }, new CaptureBudget(), report);
+
+        Assert.Equal("""["counted","counted",{"Value":"v"},{"Value":"v"}]""", first!.ToJsonString());
+        Assert.Equal("""{"again":"counted","g":{"Value":"v"}}""", second!.ToJsonString());
+        Assert.Equal(1, CountingConverter.Writes);
+        Assert.Equal(1, getter.Reads);
+
+        ValueCapture.Capture(counted, new CaptureBudget());
+        ValueCapture.Capture(getter, new CaptureBudget());
+
+        Assert.Equal(2, CountingConverter.Writes);
+        Assert.Equal(2, getter.Reads);
+    }
+
+    [Fact]
+    public void ValueCapture_ConverterThrows_NullOrOmittedWhereNullForbidden()
+    {
+        var calls = new object[] { new Dictionary<string, object?> { ["name"] = "lookup", ["arguments"] = new Failing() } };
+
+        var captured = ValueCapture.Capture(new Dictionary<string, object?> { ["a"] = new Failing(), ["b"] = 1 }, new CaptureBudget());
+        var kept = ValueCapture.TryCapture(new Failing(), new CaptureBudget(), out var root);
+        var content = CallContent.Capture(new Failing(), "answer", calls);
+
+        Assert.Equal("""{"a":null,"b":1}""", captured!.ToJsonString());
+        Assert.True(kept);
+        Assert.Null(root);
+        Assert.NotNull(content);
+        Assert.Null(content.InputMessages); // input_messages is an array: a failed one is left out, not null
+        Assert.Equal("answer", content.OutputText);
+        Assert.Equal("""[{"name":"lookup","arguments":null}]""", content.OutputToolCalls!.ToJsonString());
+        Assert.Null(CallContent.Capture(new Failing(), null, new Failing()));
+    }
+
+    [Fact]
+    public void ValueCapture_ContentCaptureOff_RunsNoAppSerializer()
+    {
+        var warnings = new List<string>();
+        Warnings.Sink = warnings.Add;
+        var extra = new Dictionary<string, object?> { ["output_text"] = new Counted(), ["responseText"] = new Counted(), ["plan"] = "pro" };
+        var off = CapturePolicyResolver.Resolve(CaptureContentPolicy.None);
+        var on = CapturePolicyResolver.Resolve(CaptureContentPolicy.All);
+
+        var withheld = ValueCapture.AppMap(extra, key => !ContentProperties.DropContentProperty(key, off));
+
+        Assert.Equal("""{"plan":"pro"}""", withheld.ToJsonString());
+        Assert.Equal(0, CountingConverter.Writes);
+        Assert.Equal(2, warnings.Count);
+
+        var sent = ValueCapture.AppMap(extra, key => !ContentProperties.DropContentProperty(key, on));
+
+        Assert.Equal("""{"output_text":"counted","responseText":"counted","plan":"pro"}""", sent.ToJsonString());
+        Assert.Equal(2, CountingConverter.Writes);
+    }
+
+    // --- call content
+
+    [Fact]
+    public void CallContent_OverCaptureBudget_DropsNewestMessages()
+    {
+        var messages = Enumerable.Range(0, 10).Select(i => new Dictionary<string, object?>
+        {
+            ["role"] = "user",
+            ["parts"] = new List<object?>
+            {
+                new Dictionary<string, object?> { ["type"] = "text", ["content"] = $"m{i}" },
+                new Dictionary<string, object?> { ["type"] = "rows", ["values"] = Enumerable.Repeat<object?>("v", 15_000).ToList() },
+            },
+        }).ToList();
+
+        var content = CallContent.Capture(messages, null, null);
+
+        var kept = content!.InputMessages!.Select(m => (string?)m!["parts"]![0]!["content"]).ToList();
+        Assert.InRange(kept.Count, 1, 9);
+        Assert.Equal(Enumerable.Range(0, kept.Count).Select(i => $"m{i}"), kept); // oldest kept, newest gone
+        Assert.False(content.InputTruncated);
+    }
+
+    [Fact]
+    public void CallContent_ShapesMessagesAndCapsStrings()
+    {
+        var longText = new string('a', CallContent.MaxCodePoints) + "😀tail";
+        var messages = new List<object?>
+        {
+            new Dictionary<string, object?> { ["role"] = "system", ["parts"] = new List<object?> { new Dictionary<string, object?> { ["type"] = "text", ["content"] = longText } } },
+            new Dictionary<string, object?> { ["role"] = "user", ["name"] = "u1", ["parts"] = new List<object?>
+            {
+                new Dictionary<string, object?> { ["type"] = "uri", ["uri"] = "data:image/png;base64,AAAA" },
+                new Dictionary<string, object?> { ["type"] = "blob", ["mime_type"] = "image/png", ["content"] = "AAAA" },
+                new Dictionary<string, object?> { ["no_type"] = true },
+            } },
+            new Dictionary<string, object?> { ["parts"] = new List<object?>() },
+            "not a message",
+        };
+        var calls = new List<object?>
+        {
+            new Dictionary<string, object?> { ["name"] = "lookup", ["arguments"] = """{"order":"A-1"}""" },
+            new Dictionary<string, object?> { ["name"] = "raw", ["arguments"] = "not json" },
+            new Dictionary<string, object?> { ["name"] = "none" },
+            new Dictionary<string, object?> { ["name"] = "" },
+        };
+
+        var content = CallContent.Capture(messages, longText + longText, calls)!;
+
+        Assert.True(content.InputTruncated);
+        Assert.Equal(CallContent.MaxCodePoints, (content.InputMessages![0]!["parts"]![0]!["content"]!.GetValue<string>()).Length);
+        Assert.Equal(
+            """{"role":"user","name":"u1","parts":[{"type":"blob","mime_type":"image/png"},{"type":"blob","mime_type":"image/png"}]}""",
+            content.InputMessages[1]!.ToJsonString());
+        Assert.Equal(2, content.InputMessages.Count);
+        Assert.Equal(CallContent.MaxCodePoints, content.OutputText!.Length);
+        Assert.Equal(
+            """[{"name":"lookup","arguments":{"order":"A-1"}},{"name":"raw","arguments":"not json"},{"name":"none"}]""",
+            content.OutputToolCalls!.ToJsonString());
+    }
+
+    // --- fixture builders
+
+    // capture-budget descriptors: $repeat shares one built value, $nest wraps it level by level.
+    private static object? BuildShared(JsonElement d)
+    {
+        switch (d.ValueKind)
+        {
+            case JsonValueKind.Array:
+                return d.EnumerateArray().Select(BuildShared).ToList();
+            case JsonValueKind.Object when d.TryGetProperty("$repeat", out var repeat):
+                var one = BuildShared(repeat);
+                return Enumerable.Repeat(one, d.GetProperty("times").GetInt32()).ToList();
+            case JsonValueKind.Object when d.TryGetProperty("$nest", out var nest):
+                return Nest(BuildShared(nest), d);
+            case JsonValueKind.Object:
+                return d.EnumerateObject().ToDictionary(p => p.Name, p => BuildShared(p.Value));
+            default:
+                return Scalar(d);
+        }
+    }
+
+    // app-value-cycles descriptors: also $up (the container k levels above) and $same (one value at several places).
+    private static object? BuildApp(JsonElement d, List<object> ancestors, Dictionary<string, object?> named)
+    {
+        switch (d.ValueKind)
+        {
+            case JsonValueKind.Array:
+                var list = new List<object?>();
+                ancestors.Add(list);
+                foreach (var e in d.EnumerateArray()) list.Add(BuildApp(e, ancestors, named));
+                ancestors.RemoveAt(ancestors.Count - 1);
+                return list;
+            case JsonValueKind.Object when d.TryGetProperty("$up", out var up):
+                return ancestors[^up.GetInt32()];
+            case JsonValueKind.Object when d.TryGetProperty("$same", out var same):
+                if (!d.TryGetProperty("value", out var value)) return named[same.GetString()!];
+                return named[same.GetString()!] = BuildApp(value, ancestors, named);
+            case JsonValueKind.Object when d.TryGetProperty("$nest", out var nest):
+                return Nest(BuildApp(nest, ancestors, named), d);
+            case JsonValueKind.Object:
+                var map = new Dictionary<string, object?>();
+                ancestors.Add(map);
+                foreach (var p in d.EnumerateObject()) map[p.Name] = BuildApp(p.Value, ancestors, named);
+                ancestors.RemoveAt(ancestors.Count - 1);
+                return map;
+            default:
+                return Scalar(d);
+        }
+    }
+
+    private static object? Nest(object? level, JsonElement d)
+    {
+        var depth = d.GetProperty("depth").GetInt32();
+        for (var i = 0; i < depth; i++)
+        {
+            var below = level;
+            level = d.TryGetProperty("keys", out var keys)
+                ? keys.EnumerateArray().ToDictionary(k => k.GetString()!, _ => below)
+                : Enumerable.Repeat(below, d.GetProperty("width").GetInt32()).ToList();
+        }
+        return level;
+    }
+
+    private static object? Scalar(JsonElement d) => d.ValueKind switch
+    {
+        JsonValueKind.String => d.GetString(),
+        JsonValueKind.Number => d.TryGetInt64(out var l) ? l : d.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
+
+    private static int Count(JsonNode? node) => node switch
+    {
+        JsonObject o => 1 + o.Sum(p => Count(p.Value)),
+        JsonArray a => 1 + a.Sum(Count),
+        _ => 1,
+    };
+
+    // Compact JSON with object keys sorted, as the fixture hashes it.
+    private static string Canonical(JsonNode? node) => node switch
+    {
+        JsonObject o => "{" + string.Join(",", o.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => JsonSerializer.Serialize(p.Key) + ":" + Canonical(p.Value))) + "}",
+        JsonArray a => "[" + string.Join(",", a.Select(Canonical)) + "]",
+        null => "null",
+        _ => node.ToJsonString(),
+    };
+
+    // --- app types
+
+    private sealed class Linked
+    {
+        public string? Name { get; set; }
+        public Linked? Next { get; set; }
+    }
+
+    private sealed class Hostile
+    {
+        public string Keep { get; set; } = "x";
+        public byte[] Bytes { get; set; } = [1, 2];
+        public Stream? Stream { get; set; }
+        public ReadOnlyMemory<byte> Memory { get; set; } = new byte[] { 3 };
+        public string Throws => throw new InvalidOperationException(Keep);
+        public Failing Converted { get; set; } = new();
+        public object? Cycle { get; set; }
+        public object? Deep { get; set; }
+    }
+
+    private sealed class Named
+    {
+        [JsonPropertyName("named_value")]
+        public int Value { get; set; }
+
+        [JsonIgnore]
+        public int Hidden { get; set; }
+    }
+
+    private sealed class CountedGetter
+    {
+        public int Reads;
+
+        public string Value
+        {
+            get
+            {
+                Reads++;
+                return "v";
+            }
+        }
+    }
+
+    [JsonConverter(typeof(CountingConverter))]
+    private sealed class Counted;
+
+    private sealed class CountingConverter : JsonConverter<Counted>
+    {
+        public static int Writes;
+
+        public override Counted Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, Counted value, JsonSerializerOptions options)
+        {
+            Writes++;
+            writer.WriteStringValue("counted");
+        }
+    }
+
+    [JsonConverter(typeof(FailingConverter))]
+    private sealed class Failing;
+
+    private sealed class FailingConverter : JsonConverter<Failing>
+    {
+        public override Failing Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, Failing value, JsonSerializerOptions options) =>
+            throw new InvalidOperationException("converter");
+    }
+}

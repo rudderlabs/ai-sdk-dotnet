@@ -29,7 +29,7 @@ public static class FixtureLoader
         return new Fixture(fileName, document, cases);
     }
 
-    private static FixtureCase ToCase(JsonElement c, int index)
+    internal static FixtureCase ToCase(JsonElement c, int index)
     {
         var name = StringOf(c, "name") ?? StringOf(c, "id") ?? ("#" + index.ToString(CultureInfo.InvariantCulture));
         string? notApplicable = null;

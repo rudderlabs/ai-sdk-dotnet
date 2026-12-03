@@ -1,1 +1,17 @@
-[]
+[
+  { "fixture": "capture-policy-v0.1.json", "section": "resolution", "case": "coerced_string_false", "reason": "typed options: CaptureContent holds only booleans and policies, so there is nothing to coerce" },
+  { "fixture": "capture-policy-v0.1.json", "section": "resolution", "case": "coerced_empty_string", "reason": "typed options: CaptureContent holds only booleans and policies, so there is nothing to coerce" },
+  { "fixture": "capture-policy-v0.1.json", "section": "resolution", "case": "coerced_zero", "reason": "typed options: CaptureContent holds only booleans and policies, so there is nothing to coerce" },
+  { "fixture": "capture-policy-v0.1.json", "section": "resolution", "case": "coerced_one", "reason": "typed options: CaptureContent holds only booleans and policies, so there is nothing to coerce" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid", "case": "unknown_key", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid", "case": "unknown_span_key", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid", "case": "non_boolean_feature", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid", "case": "non_boolean_span_kind", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid", "case": "spans_not_object", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "interaction_unknown_key", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "interaction_non_boolean_spans_flag", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "task_unknown_key", "reason": "typed options: invalid objects do not compile" },
+  { "fixture": "capture-policy-v0.1.json", "section": "spans.cases", "case": "*", "reason": "span content export (content keys and masking) arrives with manual spans in Task 13" },
+  { "fixture": "capture-budget-v0.1.json", "section": "result_size_cases", "case": "*", "reason": "tool result sizes arrive with tool calls in Task 9" },
+  { "fixture": "serializer-capture-v0.1.json", "case": "*", "reason": "awaiting .NET serializer descriptors in spec (Task 18)" }
+]
