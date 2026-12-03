@@ -7,6 +7,10 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Aliased: its RudderStack.Exception/.Model/... namespaces would shadow System.Exception and others inside RudderStack.AI.*. -->
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="RudderStack.AI.TestKit" />
     <InternalsVisibleTo Include="RudderStack.AI.Tests" />
   </ItemGroup>
