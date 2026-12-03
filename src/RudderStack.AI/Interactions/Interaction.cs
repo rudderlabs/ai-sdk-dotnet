@@ -28,7 +28,7 @@ public sealed partial class Interaction
     private readonly IReadOnlyDictionary<string, object?>? appContext;
     private readonly long? sessionId;
     private readonly Func<bool>? disconnected;
-    // What code inside this interaction sees as its context (Node #scope): its own resolved values, cookies already read.
+    // A continuation's context (Node #scope): its own resolved values, cookies already read. A fresh run keeps the caller's.
     private readonly AIContextValues scope;
     private string? integration;
     private bool draining;
@@ -150,6 +150,9 @@ public sealed partial class Interaction
 
     internal bool Untracked { get; }
 
+    // Restored from a snapshot (pause and resume sets it): like a paused one, it then runs in its own saved scope.
+    internal bool Resumed { get; set; }
+
     internal bool Ended
     {
         get
@@ -176,8 +179,9 @@ public sealed partial class Interaction
     }
 
     /// <summary>
-    /// Makes this interaction current for the calling flow until disposed, so model calls report into it. Its resolved
-    /// identity, conversation and fields become <see cref="RudderStackAI.CurrentContext"/> too.
+    /// Makes this interaction current for the calling flow until disposed, so model calls report into it.
+    /// <see cref="RudderStackAI.CurrentContext"/> keeps the caller's values, with this interaction's agent version and
+    /// variant over them; after a pause or a resume it is the interaction's own identity, conversation and fields.
     /// </summary>
     /// <remarks>
     /// Like any <see cref="AsyncLocal{T}"/> value, it does not flow out of an <c>async</c> method that calls it: prefer
@@ -185,10 +189,20 @@ public sealed partial class Interaction
     /// </remarks>
     public IDisposable Activate()
     {
-        var previous = (Ambient.Interaction.Value, Ambient.Activation.Value, Ambient.Context.Value);
+        var outer = Ambient.Context.Value;
+        var previous = (Ambient.Interaction.Value, Ambient.Activation.Value, outer);
+        bool saved;
+        lock (gate) saved = Resumed || pauseCount > 0;
         Ambient.Interaction.Value = this;
         Ambient.Activation.Value = new ActivationScope(this);
-        Ambient.Context.Value = scope;
+        // Node run(): a continuation runs in its saved scope; a fresh run merges only agentVersion and variant.
+        Ambient.Context.Value = saved ? scope
+            : info.AgentVersion is null && info.Variant is null ? outer
+            : (outer ?? new AIContextValues()) with
+            {
+                AgentVersion = info.AgentVersion ?? outer?.AgentVersion,
+                Variant = info.Variant ?? outer?.Variant,
+            };
         return new Restore(previous);
     }
 

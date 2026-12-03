@@ -56,21 +56,22 @@ public static partial class RudderStackAI
     public static async Task<T> RunInteractionAsync<T>(InteractionOptions? options, Func<Interaction, Task<T>> fn)
     {
         ArgumentNullException.ThrowIfNull(fn);
-        // The options fill in from the enclosing context; inside, the interaction's own scope is current.
-        Interaction interaction;
-        using (UseContext(ContextOf(options))) interaction = StartInteraction(options);
-        T result;
-        try
+        using (UseContext(ContextOf(options)))
         {
-            result = await interaction.RunAsync(() => fn(interaction)).ConfigureAwait(false);
+            var interaction = StartInteraction(options);
+            T result;
+            try
+            {
+                result = await interaction.RunAsync(() => fn(interaction)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                interaction.EndWithError(ex);
+                throw;
+            }
+            interaction.EndAfterRun();
+            return result;
         }
-        catch (Exception ex)
-        {
-            interaction.EndWithError(ex);
-            throw;
-        }
-        interaction.EndAfterRun();
-        return result;
     }
 
     /// <summary>
@@ -110,15 +111,18 @@ public static partial class RudderStackAI
         Interaction interaction;
         IAsyncEnumerable<T> source;
         // No yield inside the scopes: a value set in an iterator does not survive its yield.
-        using (UseContext(ContextOf(options))) interaction = StartInteraction(options);
-        try
+        using (UseContext(ContextOf(options)))
         {
-            using (interaction.Activate()) source = fn(interaction);
-        }
-        catch (Exception ex)
-        {
-            interaction.EndWithError(ex);
-            throw;
+            interaction = StartInteraction(options);
+            try
+            {
+                using (interaction.Activate()) source = fn(interaction);
+            }
+            catch (Exception ex)
+            {
+                interaction.EndWithError(ex);
+                throw;
+            }
         }
         await foreach (var item in interaction.Bind(source).WithCancellation(token).ConfigureAwait(false)) yield return item;
     }

@@ -373,34 +373,32 @@ public sealed class InteractionTests : IDisposable
         }
     }
 
+    // Node run(): a fresh run keeps the caller's context and merges only the interaction's agentVersion and variant.
     [Fact]
-    public async Task CurrentContext_InsideInteraction_IsItsOwnScope()
+    public async Task CurrentContext_InsideFreshInteraction_CallerContextWithAgentVersionAndVariant()
     {
         Captured.Configure();
-        using (RudderStackAI.UseContext(new AIContextValues { Feature = "outer" }))
+
+        using (RudderStackAI.UseContext(new AIContextValues { Feature = "outer", AgentVersion = "v1" }))
         {
             var ambient = RudderStackAI.CurrentContext;
-            Interaction? run = null;
-            var inRun = await RudderStackAI.RunInteractionAsync(new() { CookieHeader = UserCookie }, i =>
-            {
-                run = i;
-                return Task.FromResult(RudderStackAI.CurrentContext);
-            });
-            AssertScope(run!, inRun);
-            Assert.Equal("outer", inRun!.Feature); // filled in from the enclosing context when it was created
+
+            var inRun = await RudderStackAI.RunInteractionAsync(
+                new() { CookieHeader = UserCookie, Variant = "b" }, _ => Task.FromResult(RudderStackAI.CurrentContext));
+            AssertFresh(inRun, "v1", "b");
+            Assert.NotNull(inRun!.Cookies); // the options-built context: cookies stay for nested calls to read
             Assert.Same(ambient, RudderStackAI.CurrentContext);
 
-            var started = RudderStackAI.StartInteraction(new() { CookieHeader = UserCookie, Feature = "own" });
+            var started = RudderStackAI.StartInteraction(new() { AgentVersion = "v2", Feature = "own" });
             var inStarted = await started.RunAsync(() => Task.FromResult(RudderStackAI.CurrentContext));
             started.End();
-            AssertScope(started, inStarted);
-            Assert.Equal("own", inStarted!.Feature);
+            AssertFresh(inStarted, "v2", null);
             Assert.Same(ambient, RudderStackAI.CurrentContext);
 
-            var bound = RudderStackAI.StartInteraction(new() { CookieHeader = UserCookie });
+            var bound = RudderStackAI.StartInteraction(new() { Variant = "c" });
             var inStream = new List<AIContextValues?>();
             await foreach (var item in bound.Bind(Contexts())) inStream.Add(item);
-            AssertScope(bound, Assert.Single(inStream));
+            AssertFresh(Assert.Single(inStream), "v1", "c");
             Assert.Same(ambient, RudderStackAI.CurrentContext);
         }
 
@@ -410,7 +408,56 @@ public sealed class InteractionTests : IDisposable
             yield return RudderStackAI.CurrentContext;
         }
 
-        static void AssertScope(Interaction interaction, AIContextValues? scope)
+        static void AssertFresh(AIContextValues? context, string agentVersion, string? variant)
+        {
+            Assert.NotNull(context);
+            Assert.Equal("outer", context.Feature);
+            Assert.Equal(agentVersion, context.AgentVersion);
+            Assert.Equal(variant, context.Variant);
+            Assert.Null(context.ConversationId);
+            Assert.Null(context.UserId);
+            Assert.Null(context.IdentityFromCookies);
+        }
+    }
+
+    [Fact]
+    public async Task NestedInteraction_NoConversationId_GetsItsOwnAndRereadsCookies()
+    {
+        var recorder = Captured.Configure();
+        Interaction? inner = null;
+
+        var outer = await RudderStackAI.RunInteractionAsync(new() { CookieHeader = UserCookie, Trigger = "system" }, async o =>
+        {
+            await RudderStackAI.RunInteractionAsync(new() { Trigger = "system" }, i =>
+            {
+                inner = i;
+                return Task.FromResult(i.RecordCall(new LlmCall { Provider = "openai", Model = "m" }));
+            });
+            return o;
+        });
+
+        Assert.NotEqual(outer.ConversationId, inner!.ConversationId);
+        Assert.Equal("usér_42 ✓", inner.UserId);
+        var conversations = recorder.Named("ai_response_received").Select(p => (string?)p["conversation_id"]).ToList();
+        Assert.Equal([inner.ConversationId, outer.ConversationId], conversations);
+    }
+
+    // Node #savedScope(): a resumed or paused interaction runs in its own scope, its identity already resolved.
+    [Fact]
+    public async Task CurrentContext_AfterPauseOrResume_IsTheInteractionsOwnScope()
+    {
+        Captured.Configure();
+
+        var paused = RudderStackAI.StartInteraction(new() { CookieHeader = UserCookie, Trigger = "system" });
+        paused.End(new EndOptions { Status = "paused" });
+        AssertOwn(paused, await paused.RunAsync(() => Task.FromResult(RudderStackAI.CurrentContext)));
+
+        var resumed = RudderStackAI.StartInteraction(new() { CookieHeader = UserCookie, Trigger = "system" });
+        resumed.Resumed = true;
+        AssertOwn(resumed, await resumed.RunAsync(() => Task.FromResult(RudderStackAI.CurrentContext)));
+        Assert.Null(RudderStackAI.CurrentContext);
+
+        static void AssertOwn(Interaction interaction, AIContextValues? scope)
         {
             Assert.NotNull(scope);
             Assert.Equal(interaction.ConversationId, scope.ConversationId);
@@ -727,18 +774,17 @@ public sealed class InteractionTests : IDisposable
         Assert.Null(track["context"]!["nan"]);
     }
 
-    // TrackAction (a later task) resolves identity like this: inside an interaction the ambient scope's
-    // IdentityFromCookies = false sits between the call's own setting and the config.
+    // TrackAction (a later task) resolves identity like this: the interaction's own setting sits between the call and the config.
     [Fact]
     public async Task TrackAction_InsideInteraction_IdentityFromCookiesFollowsInteraction()
     {
         Captured.Configure();
 
         var inside = await RudderStackAI.RunInteractionAsync(
-            new(),
+            new() { IdentityFromCookies = false },
             _ => Task.FromResult(IdentityResolver.Resolve(new IdentityInputs { CookieHeader = UserCookie }, RudderStackAI.CurrentContext)));
         var explicitOn = await RudderStackAI.RunInteractionAsync(
-            new(),
+            new() { IdentityFromCookies = false },
             _ => Task.FromResult(IdentityResolver.Resolve(new IdentityInputs { CookieHeader = UserCookie, IdentityFromCookies = true }, RudderStackAI.CurrentContext)));
 
         Assert.Null(inside.UserId);
