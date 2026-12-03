@@ -51,9 +51,9 @@ internal sealed class TestClient : IRudderAnalyticsClient
         OnFlush?.Invoke();
     }
 
-    public void Dispose()
-    {
-    }
+    public int Disposals { get; private set; }
+
+    public void Dispose() => Disposals++;
 
     public void Identify(string userId, IDictionary<string, object> traits) => throw new NotSupportedException();
 
