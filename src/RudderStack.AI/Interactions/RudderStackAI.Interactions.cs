@@ -20,9 +20,19 @@ public static partial class RudderStackAI
     public static Interaction StartInteraction(InteractionOptions? options = null)
     {
         options ??= new InteractionOptions();
-        var interaction = new Interaction(options);
+        Interaction interaction;
+        try
+        {
+            interaction = new Interaction(options);
+        }
+        catch (Exception ex)
+        {
+            // The app's work still runs; this interaction sends nothing.
+            ErrorReporter.Report(ErrorKind.Internal, "StartInteraction", ex);
+            return Interaction.Fallback();
+        }
         // A restored run already sent its prompt.
-        if (options.EmitPrompt && interaction.Trigger == "user" && !interaction.Restored)
+        if (options.EmitPrompt && interaction.Trigger == "user" && !interaction.Resumed)
         {
             interaction.EmitPrompt(options.PromptText, options.InputMethod, options.AttachmentCount, options.AttachmentTypes);
         }
@@ -163,20 +173,20 @@ public static partial class RudderStackAI
                 IdentityFromCookies = false,
             }
             : new AIContextValues
-        {
-            UserId = o.UserId,
-            AnonymousId = o.AnonymousId,
-            ConversationId = o.ConversationId,
-            Feature = o.Feature,
-            Surface = o.Surface,
-            AccountId = o.AccountId,
-            OnBehalfOf = o.OnBehalfOf,
-            AgentVersion = o.AgentVersion,
-            Variant = o.Variant,
-            Analytics = o.Analytics,
-            Context = o.Context,
-            Cookies = o.Cookies,
-            CookieHeader = o.CookieHeader,
-            IdentityFromCookies = o.IdentityFromCookies,
-        };
+            {
+                UserId = o.UserId,
+                AnonymousId = o.AnonymousId,
+                ConversationId = o.ConversationId,
+                Feature = o.Feature,
+                Surface = o.Surface,
+                AccountId = o.AccountId,
+                OnBehalfOf = o.OnBehalfOf,
+                AgentVersion = o.AgentVersion,
+                Variant = o.Variant,
+                Analytics = o.Analytics,
+                Context = o.Context,
+                Cookies = o.Cookies,
+                CookieHeader = o.CookieHeader,
+                IdentityFromCookies = o.IdentityFromCookies,
+            };
 }

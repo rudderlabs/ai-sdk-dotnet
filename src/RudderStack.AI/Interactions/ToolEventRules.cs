@@ -150,6 +150,16 @@ internal sealed class ToolEventRules
 
     private static bool Ruled(string? name) => name is not null && RudderStackAI.Options.EventRules?.ContainsKey(name) == true;
 
+    /// <summary>
+    /// <c>result_size_bytes</c> of a result a declared event may need, measured before the interaction locks: the walk
+    /// runs app code. A nameless report (matched by ID) is measured whenever rules are configured.
+    /// </summary>
+    internal static long? SizeOutsideLock(string? name, object? result) =>
+        result is not null && RudderStackAI.Options.EventRules is { Count: > 0 } rules &&
+        (InteractionState.NonEmpty(name) is not { } n || rules.ContainsKey(n))
+            ? ValueSize.Of(result)
+            : null;
+
     /// <summary>Counts <paramref name="n"/> anonymous tool calls.</summary>
     internal void RecordCount(int n, int max)
     {
@@ -158,8 +168,8 @@ internal sealed class ToolEventRules
         if (!Add(tool, max, null)) Fold(tool);
     }
 
-    /// <summary>Records one tool call; returns the record a declared event may fire for, else null.</summary>
-    internal RecordedTool? Record(ToolCall call, int max)
+    /// <summary>Records one tool call (<paramref name="size"/> from <see cref="SizeOutsideLock"/>); returns the record a declared event may fire for, else null.</summary>
+    internal RecordedTool? Record(ToolCall call, int max, long? size)
     {
         var id = InteractionState.NonEmpty(call.Id);
         // Counted by an earlier segment: no record or event.
@@ -205,14 +215,15 @@ internal sealed class ToolEventRules
         tool.McpServer ??= server;
         tool.ParentTool ??= InteractionState.NonEmpty(call.ParentTool);
         tool.AgentName ??= InteractionState.NonEmpty(call.AgentName);
-        var ruled = Ruled(tool.RawName ?? tool.Name);
+        // Rule inputs are kept only until the event fires.
+        var ruled = Ruled(tool.RawName ?? tool.Name) && !tool.Fired;
         if (ruled && tool.Args is null) tool.Args = call.Arguments;
-        MergeResult(tool, call.Error, call.ErrorType, call.DurationMs, call.Result, ruled);
+        MergeResult(tool, call.Error, call.ErrorType, call.DurationMs, call.Result, ruled, size);
         return tool;
     }
 
     /// <summary>Records how a call recorded under an ID went; returns the record a declared event may fire for, else null.</summary>
-    internal RecordedTool? RecordResult(ToolResult result)
+    internal RecordedTool? RecordResult(ToolResult result, long? size)
     {
         var id = InteractionState.NonEmpty(result.Id);
         RecordedTool? tool = null;
@@ -238,7 +249,7 @@ internal sealed class ToolEventRules
         }
         tool.ResultSeen = true;
         if (result.StructuredCandidate) tool.StructuredCandidate = true;
-        MergeResult(tool, result.Error, result.ErrorType, result.DurationMs, result.Result, Ruled(tool.RawName ?? tool.Name));
+        MergeResult(tool, result.Error, result.ErrorType, result.DurationMs, result.Result, Ruled(tool.RawName ?? tool.Name) && !tool.Fired, size);
         return tool;
     }
 
@@ -444,7 +455,7 @@ internal sealed class ToolEventRules
     }
 
     // A failure from any source sticks; the first measured duration and output win.
-    private static void MergeResult(RecordedTool tool, bool? error, string? errorType, double? durationMs, object? result, bool ruled)
+    private static void MergeResult(RecordedTool tool, bool? error, string? errorType, double? durationMs, object? result, bool ruled, long? size)
     {
         if (error is not null) tool.Settled = true;
         MergeOutcome(tool, error, errorType, durationMs);
@@ -453,7 +464,7 @@ internal sealed class ToolEventRules
             if (ruled)
             {
                 tool.Result = result;
-                tool.ResultSize = ValueSize.Of(result);
+                tool.ResultSize = size;
             }
             tool.Settled = true;
         }
@@ -604,7 +615,8 @@ internal sealed class ToolEventRules
 
 /// <summary>
 /// The UTF-8 size of a value as compact JSON, whatever its size, without building it: a value referenced from several
-/// places counts at each place, measured once (memoised by reference). Cycles count as left out.
+/// places counts at each place, measured once (memoised by reference). Cycles count as left out; a value nested past
+/// <see cref="ValueCapture.MaxDepth"/> levels has no size (null), as when Node's <c>JSON.stringify</c> overflows.
 /// </summary>
 internal static class ValueSize
 {
@@ -617,8 +629,13 @@ internal static class ValueSize
             {
                 string s => Encoding.UTF8.GetByteCount(s),
                 JsonElement { ValueKind: JsonValueKind.String } e => Encoding.UTF8.GetByteCount(e.GetString()!),
-                _ => new Measure().Size(value, new HashSet<object>(ReferenceEqualityComparer.Instance)) ?? 4,
+                _ => new Measure().Size(value, new HashSet<object>(ReferenceEqualityComparer.Instance), 1) ?? 4,
             };
+        }
+        catch (TooDeepException)
+        {
+            DebugLog.Write($"result size not measured: nested more than {ValueCapture.MaxDepth} levels");
+            return null;
         }
         catch (Exception ex)
         {
@@ -631,8 +648,8 @@ internal static class ValueSize
     {
         private readonly Dictionary<object, long> memo = new(ReferenceEqualityComparer.Instance);
 
-        // Null for a value left out (a cycle).
-        internal long? Size(object? value, HashSet<object> path)
+        // Null for a value left out (a cycle). Containers below the top are at depth + 1.
+        internal long? Size(object? value, HashSet<object> path, int depth)
         {
             switch (value)
             {
@@ -649,21 +666,25 @@ internal static class ValueSize
                 case float f:
                     return float.IsFinite(f) ? ((double)f).ToString("R", CultureInfo.InvariantCulture).Length : 4;
                 case decimal m:
-                    return ((double)m).ToString("R", CultureInfo.InvariantCulture).Length;
+                    return m.ToString(CultureInfo.InvariantCulture).Length;
+                case byte[] bytes:
+                    // System.Text.Json writes base64.
+                    return 2 + (4 * ((bytes.LongLength + 2) / 3));
                 case JsonElement e:
-                    return Element(e);
+                    return Element(e, depth);
                 case JsonNode n:
-                    return Element(JsonSerializer.SerializeToElement(n));
+                    return Element(JsonSerializer.SerializeToElement(n), depth);
             }
+            if (depth > ValueCapture.MaxDepth) throw new TooDeepException();
             if (memo.TryGetValue(value, out var known)) return known;
             if (!path.Add(value)) return null;
             try
             {
                 long? size = value switch
                 {
-                    IDictionary map => Map(map, path),
-                    IEnumerable list => List(list, path),
-                    _ => Element(JsonSerializer.SerializeToElement(value, value.GetType(), JsonSerializerOptions.Default)),
+                    IDictionary map => Map(map, path, depth),
+                    IEnumerable list => List(list, path, depth),
+                    _ => Element(JsonSerializer.SerializeToElement(value, value.GetType(), JsonSerializerOptions.Default), depth),
                 };
                 if (size is { } s) memo[value] = s;
                 return size;
@@ -674,13 +695,13 @@ internal static class ValueSize
             }
         }
 
-        private long Map(IDictionary map, HashSet<object> path)
+        private long Map(IDictionary map, HashSet<object> path, int depth)
         {
             long size = 2;
             var first = true;
             foreach (DictionaryEntry entry in map)
             {
-                if (Size(entry.Value, path) is not { } v) continue;
+                if (Size(entry.Value, path, depth + 1) is not { } v) continue;
                 size += (first ? 0 : 1) + JsonBytes.Of(Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? "") + 1 + v;
                 first = false;
             }
@@ -688,23 +709,24 @@ internal static class ValueSize
         }
 
         // Compact, with strings escaped as in the wire JSON (the source text's whitespace and escapes don't count).
-        private static long Element(JsonElement e)
+        private static long Element(JsonElement e, int depth)
         {
             long size = 2;
             var first = true;
+            if (e.ValueKind is JsonValueKind.Object or JsonValueKind.Array && depth > ValueCapture.MaxDepth) throw new TooDeepException();
             switch (e.ValueKind)
             {
                 case JsonValueKind.Object:
                     foreach (var p in e.EnumerateObject())
                     {
-                        size += (first ? 0 : 1) + JsonBytes.Of(p.Name) + 1 + Element(p.Value);
+                        size += (first ? 0 : 1) + JsonBytes.Of(p.Name) + 1 + Element(p.Value, depth + 1);
                         first = false;
                     }
                     return size;
                 case JsonValueKind.Array:
                     foreach (var item in e.EnumerateArray())
                     {
-                        size += (first ? 0 : 1) + Element(item);
+                        size += (first ? 0 : 1) + Element(item, depth + 1);
                         first = false;
                     }
                     return size;
@@ -719,16 +741,18 @@ internal static class ValueSize
             }
         }
 
-        private long List(IEnumerable list, HashSet<object> path)
+        private long List(IEnumerable list, HashSet<object> path, int depth)
         {
             long size = 2;
             var first = true;
             foreach (var item in list)
             {
-                size += (first ? 0 : 1) + (Size(item, path) ?? 4);
+                size += (first ? 0 : 1) + (Size(item, path, depth + 1) ?? 4);
                 first = false;
             }
             return size;
         }
     }
+
+    private sealed class TooDeepException : Exception;
 }

@@ -225,7 +225,7 @@ public sealed class PauseResumeTests : IDisposable
         {
             foreach (var field in new[] { "agent", "purpose", "fallback", "byok" })
             {
-                foreach (bool? explicitCredits in new bool?[] { null, true, false })
+                foreach (var explicitCredits in new bool?[] { null, true, false })
                 {
                     RudderStackAI.ResetForTests();
                     var recorder = Configure(o =>
@@ -402,7 +402,7 @@ public sealed class PauseResumeTests : IDisposable
         var hooked = new HookedRecorder();
         Configure(hooked, o => o.EmitLlmCalls = true);
         var i = RudderStackAI.StartInteraction(new() { UserId = "u" });
-        PausedInteraction? inside = new PausedInteraction(new JsonObject());
+        var inside = (PausedInteraction?)new PausedInteraction([]);
         hooked.OnNext("ai_llm_response_received", () => inside = i.Pause());
 
         i.RecordCall(Wrapper);
@@ -426,7 +426,7 @@ public sealed class PauseResumeTests : IDisposable
         var hooked = new HookedRecorder();
         Interaction? i = null;
         var tried = 0;
-        PausedInteraction? result = new PausedInteraction(new JsonObject());
+        var result = (PausedInteraction?)new PausedInteraction([]);
         void Try()
         {
             tried++;
@@ -451,8 +451,10 @@ public sealed class PauseResumeTests : IDisposable
                 {
                     ["lookup"] = new("looked_up")
                     {
-                        When = kind == "rule_when" ? (_, _) => { Try(); return true; } : null,
-                        Properties = kind == "rule_properties" ? (_, _) => { Try(); return null; } : null,
+                        When = kind == "rule_when" ? (_, _) => { Try(); return true; }
+                        : null,
+                        Properties = kind == "rule_properties" ? (_, _) => { Try(); return null; }
+                        : null,
                     },
                 };
             }
@@ -667,6 +669,47 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void Resumed_Interaction_RunsUnderItsSavedScope()
+    {
+        Configure();
+        var original = RudderStackAI.StartInteraction(new()
+        {
+            UserId = "saved-user",
+            AnonymousId = "saved-anon",
+            ConversationId = "saved-conversation",
+            Feature = "saved-feature",
+        });
+        var snapshot = original.Pause();
+        Assert.NotNull(snapshot);
+
+        // The restoring request belongs to someone else: its ambient context must not leak into the run.
+        var restored = RudderStackAI.StartInteraction(new() { Resume = snapshot, UserId = "other-user", ConversationId = "other-conversation" });
+        using (RudderStackAI.UseContext(new AIContextValues { UserId = "caller", ConversationId = "caller-conversation", Feature = "caller-feature" }))
+        {
+            using (restored.Activate())
+            {
+                var scope = RudderStackAI.CurrentContext;
+                Assert.Equal("saved-user", scope?.UserId);
+                Assert.Equal("saved-anon", scope?.AnonymousId);
+                Assert.Equal("saved-conversation", scope?.ConversationId);
+                Assert.Equal("saved-feature", scope?.Feature);
+            }
+            Assert.Equal("caller", RudderStackAI.CurrentContext?.UserId);
+        }
+
+        // A fresh run keeps the caller's context.
+        var fresh = RudderStackAI.StartInteraction(new() { UserId = "fresh-user" });
+        using (RudderStackAI.UseContext(new AIContextValues { UserId = "caller", ConversationId = "caller-conversation" }))
+        using (fresh.Activate())
+        {
+            Assert.Equal("caller", RudderStackAI.CurrentContext?.UserId);
+            Assert.Equal("caller-conversation", RudderStackAI.CurrentContext?.ConversationId);
+        }
+        restored.End();
+        fresh.End();
+    }
+
+    [Fact]
     public void Snapshot_NullOptionalPendingField_Malformed()
     {
         var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
@@ -807,7 +850,7 @@ public sealed class PauseResumeTests : IDisposable
     {
         Configure(null, o => o.Limits = new Limits(MaxOpenInteractions: 1));
         var live = RudderStackAI.StartInteraction(new() { UserId = "u" });
-        var snapshot = live.Pause()!;
+        var snapshot = live.Pause();
         Assert.NotNull(Portable(snapshot)["pause_token"]);
         Assert.Equal(1, InteractionRegistry.Count);
 

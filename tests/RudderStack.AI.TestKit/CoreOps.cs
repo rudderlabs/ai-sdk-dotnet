@@ -27,6 +27,7 @@ public static partial class CoreOps
     {
         ArgumentNullException.ThrowIfNull(ops);
         ops.UseConfigApplier(ApplyConfig);
+        RegisterSpans(ops);
         ops.Register("interaction", ["options", "steps", "expect_error"], InteractionStep);
         ops.Register("context", ["values", "steps"], ContextStep);
         ops.Register(
@@ -90,6 +91,7 @@ public static partial class CoreOps
             RudderStackAI.Configure(o => o.Prices = s.GetProperty("prices").EnumerateObject().ToDictionary(p => p.Name, p => Price(p.Value)))));
         ops.Register("clear_prices", [], Sync((_, _) => RudderStackAI.ClearPrices()));
         RegisterPause(ops);
+        RegisterEvents(ops);
     }
 
     /// <summary>A <c>capture_content</c> value (a boolean or a snake_case policy object) as the typed policy.</summary>
@@ -177,6 +179,12 @@ public static partial class CoreOps
                     case "identity_from_cookies":
                         o.IdentityFromCookies = p.Value.GetBoolean();
                         break;
+                    case "clock":
+                        UseClock(ctx, p.Value);
+                        break;
+                    case "ids":
+                        UseIds(p.Value);
+                        break;
                     case "redact":
                         o.Redact = p.Value.GetBoolean();
                         break;
@@ -192,6 +200,12 @@ public static partial class CoreOps
                     case "credits":
                         o.Credits = Credits(ctx, p.Value);
                         break;
+                    case "classifier":
+                        o.Classifier = Classifier(p.Value);
+                        break;
+                    case "evaluator":
+                        o.Evaluator = Evaluator(p.Value);
+                        break;
                     default:
                         if (!PauseConfig(ctx, o, p)) throw new InvalidOperationException($"config {p.Name} has no .NET driver");
                         break;
@@ -205,7 +219,11 @@ public static partial class CoreOps
     {
         try
         {
-            await RudderStackAI.RunInteractionAsync(Options(ctx, step.GetProperty("options")), _ => ctx.RunStepsAsync(Steps(step))).ConfigureAwait(false);
+            await RudderStackAI.RunInteractionAsync(Options(ctx, step.GetProperty("options")), interaction =>
+            {
+                ctx.State[LastKey] = (interaction.Id, interaction.ConversationId);
+                return ctx.RunStepsAsync(Steps(step));
+            }).ConfigureAwait(false);
         }
         catch (Exception) when (step.TryGetProperty("expect_error", out var expected) && expected.ValueKind == JsonValueKind.True)
         {
@@ -240,50 +258,53 @@ public static partial class CoreOps
         Send(ctx);
     }
 
+    // Every key a fixture sets must be read below; one that is not has no .NET driver.
     private static InteractionOptions Options(StepContext ctx, JsonElement o)
     {
-        var known = new HashSet<string>(StringComparer.Ordinal)
+        var read = new HashSet<string>(StringComparer.Ordinal);
+        string Key(string key)
         {
-            "user_id", "anonymous_id", "conversation_id", "feature", "intent", "trace_id", "input_method", "prompt_text", "trigger",
-            "account_id", "on_behalf_of", "trigger_source", "task_name", "parent_interaction_id", "tool_breakdown", "cookies",
-            "identity_from_cookies", "classify", "surface", "trigger_event_id", "attachment_count", "attachment_types",
-            "agent_version", "variant", "capture_content", "resume",
+            read.Add(key);
+            return key;
+        }
+        var (cookies, header) = Cookies(o);
+        read.Add("cookies");
+        var options = new InteractionOptions
+        {
+            UserId = Text(o, Key("user_id")),
+            AnonymousId = Text(o, Key("anonymous_id")),
+            ConversationId = Text(o, Key("conversation_id")),
+            InteractionId = Text(o, Key("interaction_id")),
+            Feature = Text(o, Key("feature")),
+            Intent = Text(o, Key("intent")),
+            TraceId = Text(o, Key("trace_id")),
+            InputMethod = Text(o, Key("input_method")),
+            PromptText = Text(o, Key("prompt_text")),
+            Trigger = Text(o, Key("trigger")),
+            AccountId = Text(o, Key("account_id")),
+            OnBehalfOf = Text(o, Key("on_behalf_of")),
+            TriggerSource = Text(o, Key("trigger_source")),
+            TaskName = Text(o, Key("task_name")),
+            ParentInteractionId = Text(o, Key("parent_interaction_id")),
+            ToolBreakdown = Bool(o, Key("tool_breakdown")),
+            Cookies = cookies,
+            CookieHeader = header,
+            IdentityFromCookies = Bool(o, Key("identity_from_cookies")),
+            Classify = Bool(o, Key("classify")),
+            Surface = Text(o, Key("surface")),
+            TriggerEventId = Text(o, Key("trigger_event_id")),
+            AttachmentCount = Int(o, Key("attachment_count")) is { } n ? (int)n : null,
+            AttachmentTypes = o.TryGetProperty(Key("attachment_types"), out var types) ? [.. types.EnumerateArray().Select(t => t.GetString()!)] : null,
+            AgentVersion = Text(o, Key("agent_version")),
+            Variant = Text(o, Key("variant")),
+            CaptureContent = o.TryGetProperty(Key("capture_content"), out var capture) ? CapturePolicy(capture) : null,
+            Resume = o.TryGetProperty(Key("resume"), out var resume) ? Resumed(ctx, resume) : null,
         };
         foreach (var p in o.EnumerateObject())
         {
-            if (!known.Contains(p.Name)) throw new InvalidOperationException($"interaction option {p.Name} has no .NET driver");
+            if (!read.Contains(p.Name)) throw new InvalidOperationException($"interaction option {p.Name} has no .NET driver");
         }
-        var (cookies, header) = Cookies(o);
-        return new InteractionOptions
-        {
-            UserId = Text(o, "user_id"),
-            AnonymousId = Text(o, "anonymous_id"),
-            ConversationId = Text(o, "conversation_id"),
-            Feature = Text(o, "feature"),
-            Intent = Text(o, "intent"),
-            TraceId = Text(o, "trace_id"),
-            InputMethod = Text(o, "input_method"),
-            PromptText = Text(o, "prompt_text"),
-            Trigger = Text(o, "trigger"),
-            AccountId = Text(o, "account_id"),
-            OnBehalfOf = Text(o, "on_behalf_of"),
-            TriggerSource = Text(o, "trigger_source"),
-            TaskName = Text(o, "task_name"),
-            ParentInteractionId = Text(o, "parent_interaction_id"),
-            ToolBreakdown = Bool(o, "tool_breakdown"),
-            Cookies = cookies,
-            CookieHeader = header,
-            IdentityFromCookies = Bool(o, "identity_from_cookies"),
-            Classify = Bool(o, "classify"),
-            Surface = Text(o, "surface"),
-            TriggerEventId = Text(o, "trigger_event_id"),
-            AttachmentCount = Int(o, "attachment_count") is { } n ? (int)n : null,
-            AttachmentTypes = o.TryGetProperty("attachment_types", out var types) ? [.. types.EnumerateArray().Select(t => t.GetString()!)] : null,
-            AgentVersion = Text(o, "agent_version"),
-            Variant = Text(o, "variant"),
-            CaptureContent = o.TryGetProperty("capture_content", out var capture) ? CapturePolicy(capture) : null,
-            Resume = o.TryGetProperty("resume", out var resume) ? Resumed(ctx, resume) : null,
-        };
+        return options;
     }
 
     private static LlmCall Call(JsonElement s)

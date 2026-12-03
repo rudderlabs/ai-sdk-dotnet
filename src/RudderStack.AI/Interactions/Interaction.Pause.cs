@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -15,7 +13,6 @@ public sealed partial class Interaction
     private bool pausing;
     private string? pauseToken;
     private int pricingInFlight;
-    private string? sdkTraceId;
     private string? formToken;
     private JsonObject? contextForm;
     private string? spanResponseText;
@@ -193,7 +190,7 @@ public sealed partial class Interaction
         }
         Drain();
         // Redaction and delivery can record calls, tools and agent changes: settle them before the segment's totals are computed.
-        string? selected = frozenText;
+        var selected = frozenText;
         string? captured;
         string? masked;
         do
@@ -224,6 +221,7 @@ public sealed partial class Interaction
             pausedAt = RudderStackAI.Clock.GetUtcNow();
             calls.ResetSegment();
             tools.ResetSegment(RudderStackAI.Options.Limits.MaxCallsPerInteraction);
+            DropText();
             hint = null;
             primary = null;
             clientDisconnected = false;
@@ -842,7 +840,7 @@ public sealed partial class Interaction
             // Legacy failed records could only have a reported cost; successful ones are ambiguous.
             CostExplicit = Flag("cost_explicit") ?? (errorType is not null && cost is not null),
             Credits = credits,
-            CreditsExplicit = Flag("credits_explicit") ?? credits is not null,
+            CreditsExplicit = Flag("credits_explicit") ?? (credits is not null),
             CallPurpose = Str("call_purpose"),
             FallbackUsed = Flag("fallback_used"),
             Byok = Flag("byok"),

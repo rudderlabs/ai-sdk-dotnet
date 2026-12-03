@@ -162,7 +162,7 @@ internal static class PendingFields
         string[] edges = ["started", "ended"];
         var legacy = (!r.ContainsKey("matched") && r.ContainsKey("twin_matched")) ||
             (!r.ContainsKey("usage_known") && Boolean(r["usage_unknown"])) ||
-            edges.Any(e => r[e + "_at"] is JsonValue s && s.GetValueKind() == JsonValueKind.String ||
+            edges.Any(e => (r[e + "_at"] is JsonValue s && s.GetValueKind() == JsonValueKind.String) ||
                 (!r.ContainsKey(e + "_at") && r[e + "_ns"] is JsonValue n && n.GetValueKind() == JsonValueKind.Number));
         if (!legacy) return record;
         var p = new JsonObject();
@@ -195,6 +195,6 @@ internal static class PendingFields
         if (!m.Success) return null;
         if (!DateTimeOffset.TryParse(m.Groups[1].Value + m.Groups[3].Value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var whole)) return null;
         var fraction = m.Groups[2].Success ? double.Parse("0." + m.Groups[2].Value, CultureInfo.InvariantCulture) * 1000 : 0;
-        return JsonValue.Create((double)whole.ToUnixTimeMilliseconds() + fraction);
+        return JsonValue.Create(whole.ToUnixTimeMilliseconds() + fraction);
     }
 }

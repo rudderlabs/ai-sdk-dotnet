@@ -375,9 +375,9 @@ public static partial class CoreOps
         var wantInputs = expected.GetProperty("call_events").EnumerateArray().Select(e => e.GetRawText()).ToList();
         if (!inputs.SequenceEqual(wantInputs)) problems.Add($"call_events: expected [{string.Join(",", wantInputs)}], got [{string.Join(",", inputs)}]");
 
-        Lined("segment_contexts", segments.Select(e => e.Context).ToList());
-        Lined("call_event_contexts", callEvents.Select(e => e.Context).ToList());
-        Lined("call_event_properties", callEvents.Select(e => e.Properties).ToList());
+        Lined("segment_contexts", [.. segments.Select(e => e.Context)]);
+        Lined("call_event_contexts", [.. callEvents.Select(e => e.Context)]);
+        Lined("call_event_properties", [.. callEvents.Select(e => e.Properties)]);
         void Lined(string key, List<JsonObject> actual)
         {
             if (!expected.TryGetProperty(key, out var list)) return;

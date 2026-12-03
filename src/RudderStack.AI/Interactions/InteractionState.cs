@@ -49,8 +49,6 @@ internal static class InteractionState
         [.. Reserved, "agent_name", "tool_name", "tool_call_id", "tool_status", "tool_duration_ms"], StringComparer.Ordinal);
 
     /// <summary>The <c>response_status</c> an error type ends an answer with (Node <c>errors.ts</c> <c>statusForErrorType</c>).</summary>
-    internal static string StatusFor(string errorType) => ErrorClassifier.StatusFor(errorType);
-
     internal static string? NonEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
 
     /// <summary>A count as Node's <c>count</c>: negative counts as 0.</summary>
