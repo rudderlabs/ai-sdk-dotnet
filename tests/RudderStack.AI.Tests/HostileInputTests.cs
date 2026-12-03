@@ -82,4 +82,28 @@ public sealed class HostileInputTests : IDisposable
 
         Assert.Single(warnings);
     }
+
+    private static List<object?> Messages(IEnumerable<string> parts) =>
+        [new Dictionary<string, object?> { ["role"] = "user", ["response"] = parts.Cast<object?>().ToList() }];
+
+    [Fact]
+    public void InputTrimmer_CutsLongestStringsFirst()
+    {
+        var trimmed = InputTrimmer.Trim(Messages(["aaaa", "bb", "cccccc"]), 7);
+
+        var response = (List<object?>)((Dictionary<string, object?>)trimmed![0]!)["response"]!;
+        Assert.Equal(new object?[] { "aaa", "bb", "" }, response);
+    }
+
+    [Fact]
+    public void InputTrimmer_TwentyThousandShortStrings_IsFast()
+    {
+        var parts = Enumerable.Range(0, 20_000).Select(i => "row-" + i).ToList();
+        var clock = Stopwatch.StartNew();
+
+        var trimmed = InputTrimmer.Trim(Messages(parts), 100_000);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
+        Assert.NotNull(trimmed);
+    }
 }

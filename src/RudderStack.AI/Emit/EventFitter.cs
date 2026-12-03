@@ -165,11 +165,11 @@ internal static class InputTrimmer
         }
         if (over <= 0) return kept;
         var copy = (List<object?>)JsonTree.Clone(kept)!;
-        while (over > 0)
+        // Each leaf is cut to empty before the next is touched, so one stable sort gives the order the cuts take.
+        var all = new List<Leaf>();
+        foreach (var m in copy) Leaves(m, all, IsSystem(m), inContent: false);
+        foreach (var target in all.Where(l => l.Length > 0).OrderBy(l => l.System).ThenByDescending(l => l.Length))
         {
-            var all = new List<Leaf>();
-            foreach (var m in copy) Leaves(m, all, IsSystem(m), inContent: false);
-            if ((Longest(all, system: false) ?? Longest(all, system: true)) is not { } target) return null;
             var text = target.Text;
             var end = text.Length;
             while (end > 0 && over > 0)
@@ -179,22 +179,13 @@ internal static class InputTrimmer
                 end -= pair ? 2 : 1;
             }
             target.Set(text[..end]);
+            if (over <= 0) return copy;
         }
-        return copy;
+        return null;
     }
 
     private static bool IsSystem(object? message) =>
         message is Dictionary<string, object?> m && m.GetValueOrDefault("role") is "system";
-
-    private static Leaf? Longest(List<Leaf> all, bool system)
-    {
-        Leaf? best = null;
-        foreach (var leaf in all)
-        {
-            if (leaf.System == system && leaf.Length > (best?.Length ?? 0)) best = leaf;
-        }
-        return best;
-    }
 
     private static void Leaves(object? value, List<Leaf> into, bool system, bool inContent)
     {

@@ -14,6 +14,26 @@ public sealed class ErrorClassifierTests
     private const string ContextFixture = "context-errors-v0.1.json";
     private const string ToolOutputFixture = "tool-output-failure-v0.1.json";
 
+    [Fact]
+    public void PublicClassifiers_MatchTheInternalClassifier()
+    {
+        var timeout = new TimeoutException();
+        var plain = new InvalidOperationException("boom");
+        var rateLimited = new HttpRequestException("slow down", null, HttpStatusCode.TooManyRequests);
+
+        Assert.Equal("timeout", RudderStackAI.ClassifyError(timeout));
+        Assert.Equal("timeout", RudderStackAI.ErrorTypeForError(timeout));
+        Assert.Equal("timeout", RudderStackAI.StatusForError(timeout));
+        Assert.Equal("rate_limit", RudderStackAI.ClassifyError(rateLimited));
+        Assert.Equal("error", RudderStackAI.StatusForError(rateLimited));
+        Assert.Equal("cancelled", RudderStackAI.StatusForError(new OperationCanceledException()));
+        // An exception no provider is behind is the app's own failure, unless the caller asks only for the category.
+        Assert.Equal("app_error", RudderStackAI.ClassifyError(plain));
+        Assert.Equal("api_error", RudderStackAI.ErrorTypeForError(plain));
+        Assert.Equal("error", RudderStackAI.StatusForError(plain));
+        Assert.Equal("app_error", RudderStackAI.ClassifyError(null));
+    }
+
     public static TheoryData<string> ClassifyCases => Names(ClassifyFixture);
 
     public static TheoryData<string> ContextCases => Names(ContextFixture);
