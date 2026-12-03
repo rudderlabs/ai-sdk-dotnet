@@ -21,7 +21,8 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 
    On a non-public repository the policy starts as "temporarily active" for 7 days and becomes permanent after the first successful publish. If the window lapses before then, restart it on nuget.org's Trusted Publishing page.
 4. **`nuget` environment and `NUGET_USER`.** The publish job runs in the `nuget` environment (Settings, Environments). The repository variable `NUGET_USER` is the nuget.org profile name (not the email address) of a member of the `rudderlabs` nuget.org organization; `NuGet/login` exchanges the workflow's OIDC token for an API key on that user's behalf.
-5. **Runners.** CI runs on the self-hosted `arc-amd64` runners while the repository is internal. If it goes public, move every job to GitHub-hosted runners first: fork PRs must not run on self-hosted ones. `publish.yml` already runs on `ubuntu-latest`.
+5. **`floor-bump` label.** Create a `floor-bump` label. CI's `floors` job fails a PR that raises a provider's floor unless it has this label (CONTRIBUTING.md, Dependencies).
+6. **Runners.** CI runs on the self-hosted `arc-amd64` runners while the repository is internal. If it goes public, move every job to GitHub-hosted runners first: fork PRs must not run on self-hosted ones. `publish.yml` already runs on `ubuntu-latest`.
 
 ## First release
 

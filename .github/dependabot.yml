@@ -41,11 +41,11 @@ updates:
       prefix: 'chore'
       include: 'scope'
     ignore:
-      # JsonSchema.Net 9.x requires accepting a maintenance-fee EULA. The package is test-only and
-      # never shipped, so it stays on 8.0.5, the last MIT release. A `versions` rule, so security
-      # updates skip 9.x too.
+      # JsonSchema.Net 9.0.0 and later require accepting a maintenance-fee EULA. The package is
+      # test-only and never shipped, so it stays on 8.0.5, the last MIT release. A `versions` rule,
+      # so security updates skip 9+ too.
       - dependency-name: 'JsonSchema.Net'
-        versions: ['9.x']
+        versions: ['>= 9.0.0']
     groups:
       nuget-non-major:
         applies-to: 'version-updates'
