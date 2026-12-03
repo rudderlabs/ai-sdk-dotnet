@@ -90,7 +90,8 @@ public sealed partial class Interaction
     // Under the lock, at a final end: the turn to classify and score (successful answers only); nothing is kept afterwards.
     private TurnSnapshot? TakeText(bool success, string? responseText)
     {
-        var snapshot = success && (Classify || RudderStackAI.Options.Evaluator is not null)
+        var options = RudderStackAI.Options;
+        var snapshot = success && ((Classify && options.Classifier is not null) || options.Evaluator is not null)
             ? new TurnSnapshot(keptPrompt, responseText ?? keptAnswer, keptMessages, [.. tools.AllTools.Select(t => t.Name).OfType<string>().Where(n => n.Length > 0)])
             : null;
         DropText();

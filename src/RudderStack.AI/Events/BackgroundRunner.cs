@@ -14,6 +14,7 @@ internal static class BackgroundRunner
     private static readonly object Gate = new();
     private static readonly Queue<Func<Task>> Queue = new();
     private static int inFlight;
+    private static int generation; // bumped by ResetForTests: jobs of an earlier generation never touch the counter
     private static int shuttingDown;
 
     /// <summary>
@@ -100,6 +101,7 @@ internal static class BackgroundRunner
         {
             Queue.Clear();
             inFlight = 0;
+            generation++;
         }
         ShuttingDown = false;
     }
@@ -109,17 +111,19 @@ internal static class BackgroundRunner
         while (true)
         {
             Func<Task> job;
+            int started;
             lock (Gate)
             {
                 if (inFlight >= MaxInFlight || !Queue.TryDequeue(out job!)) return;
                 inFlight++;
+                started = generation;
             }
-            _ = Task.Run(() => Run(job));
+            _ = Task.Run(() => Run(job, started));
         }
     }
 
     // Never faults: the job reports its own failures, and this swallows the rest.
-    private static async Task Run(Func<Task> job)
+    private static async Task Run(Func<Task> job, int started)
     {
         try
         {
@@ -132,7 +136,10 @@ internal static class BackgroundRunner
         }
         finally
         {
-            lock (Gate) inFlight--;
+            lock (Gate)
+            {
+                if (started == generation) inFlight--;
+            }
             Pump();
         }
     }

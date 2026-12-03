@@ -110,9 +110,11 @@ public sealed class TrackEventsTests : IDisposable
             ActionDetails = new Dictionary<string, object?> { ["card_kind"] = "", ["target_type"] = 5, ["feedback_type"] = "thumbs", ["feedback_value"] = 1 },
         });
         RudderStackAI.TrackAction(new() { ActionType = "custom_type", InteractionId = "i", ConversationId = "c" });
+        RudderStackAI.TrackAction(new() { InteractionId = "i", ConversationId = "c" });
 
         var actions = recorder.Named("ai_user_action");
-        Assert.Equal(2, actions.Count);
+        Assert.Equal(3, actions.Count);
+        Assert.False(actions[2].ContainsKey("action_type"));
         Assert.Equal(["feedback_type", "feedback_value"], [.. actions[0]["action_details"]!.AsObject().Select(p => p.Key).Order()]);
         Assert.Equal("custom_type", (string?)actions[1]["action_type"]);
         Assert.Contains(warnings, w => w.Contains("InteractionId and ConversationId are required", StringComparison.Ordinal));
