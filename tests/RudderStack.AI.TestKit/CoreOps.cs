@@ -8,7 +8,7 @@ namespace RudderStack.AI.TestKit;
 /// and the case <c>config</c>. Events go to a <see cref="Recorder"/> and reach <see cref="StepContext.Events"/> after
 /// each step.
 /// </summary>
-public static class CoreOps
+public static partial class CoreOps
 {
     private const string RecorderKey = "core.recorder";
     private const string SentKey = "core.sent";
@@ -86,6 +86,7 @@ public static class CoreOps
         ops.Register("configure_prices", ["prices"], Sync((_, s) =>
             RudderStackAI.Configure(o => o.Prices = s.GetProperty("prices").EnumerateObject().ToDictionary(p => p.Name, p => Price(p.Value)))));
         ops.Register("clear_prices", [], Sync((_, _) => RudderStackAI.ClearPrices()));
+        RegisterEvents(ops);
     }
 
     /// <summary>A <c>capture_content</c> value (a boolean or a snake_case policy object) as the typed policy.</summary>
@@ -187,6 +188,12 @@ public static class CoreOps
                     case "credits":
                         o.Credits = Credits(p.Value);
                         break;
+                    case "classifier":
+                        o.Classifier = Classifier(p.Value);
+                        break;
+                    case "evaluator":
+                        o.Evaluator = Evaluator(p.Value);
+                        break;
                     default:
                         throw new InvalidOperationException($"config {p.Name} has no .NET driver");
                 }
@@ -199,7 +206,11 @@ public static class CoreOps
     {
         try
         {
-            await RudderStackAI.RunInteractionAsync(Options(step.GetProperty("options")), _ => ctx.RunStepsAsync(Steps(step))).ConfigureAwait(false);
+            await RudderStackAI.RunInteractionAsync(Options(step.GetProperty("options")), interaction =>
+            {
+                ctx.State[LastKey] = (interaction.Id, interaction.ConversationId);
+                return ctx.RunStepsAsync(Steps(step));
+            }).ConfigureAwait(false);
         }
         catch (Exception) when (step.TryGetProperty("expect_error", out var expected) && expected.ValueKind == JsonValueKind.True)
         {

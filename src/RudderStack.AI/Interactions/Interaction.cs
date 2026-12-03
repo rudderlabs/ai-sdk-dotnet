@@ -96,6 +96,7 @@ public sealed partial class Interaction
         disconnected = ctx?.Disconnected;
         segmentStart = RudderStackAI.Clock.GetUtcNow();
         Untracked = !InteractionRegistry.Admit(this);
+        KeepPrompt(options.PromptText);
     }
 
     /// <summary>The interaction ID (<c>interaction_id</c>).</summary>
@@ -276,6 +277,7 @@ public sealed partial class Interaction
         }
         finally
         {
+            KeepText(call);
             Drain();
         }
     }
@@ -806,6 +808,7 @@ public sealed partial class Interaction
         }
         var closed = false;
         string? warning = null;
+        TurnSnapshot? text = null;
         try
         {
             lock (gate)
@@ -851,6 +854,7 @@ public sealed partial class Interaction
                 EmitReadyCalls(all: true);
                 var sdk = BuildResponse(status, o.ErrorType, o.PauseReason, o.EndReason, o.BlockReason, final: true);
                 EnqueueResponse(sdk, o.ResponseText, o.ExtraProperties);
+                text = TakeText(sdk["response_status"]?.GetValue<string>() == "success", o.ResponseText);
             }
         }
         catch (Exception ex)
@@ -867,6 +871,7 @@ public sealed partial class Interaction
             if (warning is not null) Warnings.Once("invalid-status", warning);
             if (closed) InteractionRegistry.Remove(this);
             Drain();
+            if (text is not null) ScheduleText(text);
         }
     }
 
@@ -887,6 +892,7 @@ public sealed partial class Interaction
         var max = RudderStackAI.Options.Limits.MaxCallsPerInteraction;
         calls.ResetSegment();
         tools.ResetSegment(max);
+        DropText();
         hint = null;
         primary = null;
         clientDisconnected = false;
@@ -1080,7 +1086,7 @@ public sealed partial class Interaction
             new EmitSource(Interaction: analytics, Integration: adapterAnalytics));
     }
 
-    private static string? SurfaceOf(string? value)
+    internal static string? SurfaceOf(string? value)
     {
         if (string.IsNullOrEmpty(value)) return null;
         if (InteractionState.Surfaces.Contains(value)) return value;

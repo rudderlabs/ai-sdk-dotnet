@@ -190,7 +190,7 @@ public sealed class ErrorReporterTests : IDisposable
     {
         ErrorReporter.Report(ErrorKind.UserCallback, "classifier", null);
         ErrorReporter.Report(ErrorKind.Internal, "track", null);
-        RudderStackAI.Configure(o => o.Classifier = new ClassifierOptions());
+        RudderStackAI.Configure(o => o.Classifier = new ClassifierOptions { Classify = (_, _) => Task.FromResult<ClassifyResult?>(null) });
         ErrorReporter.Report(ErrorKind.UserCallback, "classifier", null);
         ErrorReporter.Report(ErrorKind.Internal, "track", null);
 
