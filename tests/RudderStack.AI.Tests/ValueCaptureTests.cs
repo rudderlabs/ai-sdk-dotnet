@@ -70,8 +70,8 @@ public sealed class ValueCaptureTests : IDisposable
         var c = fixture.Cases.Single(x => x.Name == name);
         if (Applicability.Check(CyclesFixture, c, new OpRegistry()) is { } skip) Assert.Skip(skip.Reason);
         Assert.Equal(ValueCapture.MaxDepth, fixture.Document.RootElement.GetProperty("max_depth").GetInt32());
-        var input = (Dictionary<string, object?>)BuildApp(c.Json.GetProperty("input"), [], new())!;
-        var expected = BuildApp(c.Json.GetProperty("expected"), [], new());
+        var input = (Dictionary<string, object?>)BuildApp(c.Json.GetProperty("input"), [], [])!;
+        var expected = BuildApp(c.Json.GetProperty("expected"), [], []);
 
         var sent = ValueCapture.AppMap(input);
 
@@ -318,7 +318,7 @@ public sealed class ValueCaptureTests : IDisposable
         var content = CallContent.Capture(messages, longText + longText, calls)!;
 
         Assert.True(content.InputTruncated);
-        Assert.Equal(CallContent.MaxCodePoints, (content.InputMessages![0]!["parts"]![0]!["content"]!.GetValue<string>()).Length);
+        Assert.Equal(CallContent.MaxCodePoints, content.InputMessages![0]!["parts"]![0]!["content"]!.GetValue<string>().Length);
         Assert.Equal(
             """{"role":"user","name":"u1","parts":[{"type":"blob","mime_type":"image/png"},{"type":"blob","mime_type":"image/png"}]}""",
             content.InputMessages[1]!.ToJsonString());

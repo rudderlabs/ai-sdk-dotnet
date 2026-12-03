@@ -104,7 +104,7 @@ internal static partial class ProviderNormalization
     internal static string CanonicalModel(string model)
     {
         var value = model[(model.LastIndexOf('/') + 1)..];
-        for (;;)
+        for (; ; )
         {
             var stripped = DatedSuffix().Replace(TagSuffix().Replace(BedrockVersionSuffix().Replace(
                 AnthropicPrefix().Replace(ProfilePrefix().Replace(value, "", 1), "", 1), "", 1), "", 1), "", 1);

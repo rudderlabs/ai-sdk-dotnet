@@ -231,7 +231,7 @@ internal static partial class RedactionRules
         var rest = 0;
         foreach (var c in compact[4..] + compact[..4])
         {
-            rest = c is >= 'A' and <= 'Z' ? (rest * 100 + c - 55) % 97 : (rest * 10 + c - '0') % 97;
+            rest = c is >= 'A' and <= 'Z' ? ((rest * 100) + c - 55) % 97 : ((rest * 10) + c - '0') % 97;
         }
         return rest == 1;
     }

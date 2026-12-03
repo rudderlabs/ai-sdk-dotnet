@@ -53,7 +53,7 @@ internal static class ClientEnvelopeSize
 
         // RudderOptions' default: the SDK sets no integrations.
         [JsonProperty("integrations")]
-        public Dict Integrations { get; } = new();
+        public Dict Integrations { get; } = [];
 
         [JsonProperty("anonymousId")]
         public string? AnonymousId { get; } = message.AnonymousId;

@@ -169,7 +169,7 @@ public sealed class ErrorClassifierTests
         var output = JsonDocument.Parse("""{ "successful": false }""").RootElement;
 
         Assert.Equal((true, "denied"), ErrorClassifier.ToolOutcome(output, true, "denied"));
-        Assert.Equal((true, (string?)null), ErrorClassifier.ToolOutcome(output, true, null));
+        Assert.Equal((true, null), ErrorClassifier.ToolOutcome(output, true, null));
     }
 
     [Fact]

@@ -175,7 +175,10 @@ internal static class CallContent
                         o[key] = Cut(s, MaxCodePoints, out var hit);
                         cut |= hit;
                     }
-                    else cut |= CapStrings(o[key]);
+                    else
+                    {
+                        cut |= CapStrings(o[key]);
+                    }
                 }
                 break;
             case JsonArray a:
@@ -186,7 +189,10 @@ internal static class CallContent
                         a[i] = Cut(s, MaxCodePoints, out var hit);
                         cut |= hit;
                     }
-                    else cut |= CapStrings(a[i]);
+                    else
+                    {
+                        cut |= CapStrings(a[i]);
+                    }
                 }
                 break;
         }

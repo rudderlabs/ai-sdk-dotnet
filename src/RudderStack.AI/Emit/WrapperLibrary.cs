@@ -19,7 +19,7 @@ internal static class WrapperLibrary
         {
             foreach (var (key, value) in app)
             {
-                if (key is not ("library" or Key)) context[key] = value!;
+                if (key is not ("library" or Key)) context[key] = value;
             }
         }
         context[Key] = Ours(integration, outer);

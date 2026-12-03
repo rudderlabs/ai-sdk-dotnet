@@ -29,7 +29,7 @@ public sealed partial class RedactionTests : IDisposable
         RudderStackAI.ResetForTests();
     }
 
-    public static TheoryData<string> FixtureCaseNames() => new(FixtureLoader.Load(FixtureFile).Cases.Select(c => c.Name));
+    public static TheoryData<string> FixtureCaseNames() => [.. FixtureLoader.Load(FixtureFile).Cases.Select(c => c.Name)];
 
     [Theory]
     [MemberData(nameof(FixtureCaseNames))]

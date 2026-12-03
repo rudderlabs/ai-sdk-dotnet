@@ -18,7 +18,7 @@ internal static class FlushCoordinator
     private static readonly object Gate = new();
     private static readonly object Seen = new();
     private static readonly LinkedList<WeakReference<IRudderAnalyticsClient>> Clients = new();
-    private static readonly ConditionalWeakTable<IRudderAnalyticsClient, object> Remembered = new();
+    private static readonly ConditionalWeakTable<IRudderAnalyticsClient, object> Remembered = [];
     private static readonly HashSet<Task> Pending = [];
     private static int unflushed;
 

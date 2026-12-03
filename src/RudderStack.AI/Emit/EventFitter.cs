@@ -31,7 +31,7 @@ internal static class EventFitter
     /// Budget for the whole message as the client serialises it, in UTF-8 bytes: Node's limit. The client drops a
     /// message over 32 KiB counted in UTF-16 units, never more than its UTF-8 bytes, so a fitted message always passes.
     /// </summary>
-    internal const int MaxMessageBytes = 32 * 1024 - 512;
+    internal const int MaxMessageBytes = (32 * 1024) - 512;
 
     private const string TooLarge = "event-too-large";
     private const string DroppedTooLarge = "event-dropped-too-large";
@@ -105,7 +105,7 @@ internal static class EventFitter
     /// </summary>
     internal static bool FitMessage(MessageDraft message, string integration)
     {
-        var measured = 0;
+        int measured;
         bool Fits() => (measured = ClientEnvelopeSize.Measure(message)) is >= 0 and < MaxMessageBytes;
         void Refit() => message.Properties = FitProperties(message.Event, message.Properties, MaxMessageBytes - 1 - Rest(message));
 

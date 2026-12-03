@@ -76,7 +76,7 @@ public sealed class CookiesTests : IDisposable
         var want = c.GetProperty("expected");
         Assert.Equal(StringOf(want, "anonymous_id"), identity.AnonymousId);
         Assert.Equal(StringOf(want, "user_id"), identity.UserId);
-        Assert.Equal(want.TryGetProperty("session_id", out var s) ? (long?)s.GetInt64() : null, identity.SessionId);
+        Assert.Equal(want.TryGetProperty("session_id", out var s) ? s.GetInt64() : null, identity.SessionId);
     }
 
     [Fact]

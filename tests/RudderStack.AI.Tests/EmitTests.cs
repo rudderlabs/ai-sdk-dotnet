@@ -393,7 +393,7 @@ public sealed class EmitTests : IDisposable
     {
         var names = FixtureLoader.Load("client-queue-full-v0.1.json").Cases.Select(c => c.Name).ToList();
         Assert.NotEmpty(names);
-        return new TheoryData<string>(names);
+        return [.. names];
     }
 
     [Fact]
@@ -497,8 +497,6 @@ public sealed class EmitTests : IDisposable
 
     private sealed class ThrowingValue
     {
-        private readonly string secret = "sk_live_secret";
-
-        public string Value => throw new InvalidOperationException(secret);
+        public string Value { get => throw new InvalidOperationException(field); } = "sk_live_secret";
     }
 }

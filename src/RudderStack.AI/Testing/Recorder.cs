@@ -116,7 +116,7 @@ public sealed class Recorder : IRudderAnalyticsClient
         if (options?.AnonymousId is { } anonymousId) message["anonymousId"] = anonymousId;
         message["event"] = eventName;
         message["properties"] = properties ?? new Dictionary<string, object>();
-        message["context"] = options?.Context ?? new RudderContext();
+        message["context"] = options?.Context ?? [];
         message["timestamp"] = (options?.Timestamp ?? DateTime.UtcNow).ToString("o", CultureInfo.InvariantCulture);
         if (options?.Integrations is { Count: > 0 } integrations) message["integrations"] = integrations;
 

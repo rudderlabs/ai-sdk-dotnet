@@ -146,7 +146,7 @@ internal sealed class LocalDataPlane : IDisposable
             {
                 return;
             }
-            Stream body = context.Request.InputStream;
+            var body = context.Request.InputStream;
             if (string.Equals(context.Request.Headers["Content-Encoding"], "gzip", StringComparison.OrdinalIgnoreCase))
             {
                 body = new GZipStream(body, CompressionMode.Decompress);

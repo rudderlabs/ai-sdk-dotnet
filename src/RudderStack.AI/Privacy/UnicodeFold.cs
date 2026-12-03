@@ -50,18 +50,17 @@ internal static class UnicodeFold
     private static readonly ConcurrentDictionary<int, string?> Cache = new();
     private static readonly object CacheGate = new();
     private static int cached;
-    private static Func<string, string> normalizer = DefaultNormalizer;
 
     /// <summary>NFKC of one code point's text; tests replace it to stand in for other runtime tables.</summary>
     internal static Func<string, string> Normalizer
     {
-        get => normalizer;
+        get;
         set
         {
-            normalizer = value;
+            field = value;
             ClearCache();
         }
-    }
+    } = DefaultNormalizer;
 
     internal static int CacheCount => Volatile.Read(ref cached);
 
@@ -118,7 +117,7 @@ internal static class UnicodeFold
         if (cp < 0x10000 && BmpClass[cp] == 1) return null;
         if (Cache.TryGetValue(cp, out var known)) return known;
         var own = char.ConvertFromUtf32(cp);
-        var folded = IsFormat(cp) ? "" : normalizer(own);
+        var folded = IsFormat(cp) ? "" : Normalizer(own);
         var changed = folded == own ? null : folded;
         if (cp < 0x10000) BmpClass[cp] = changed is null ? (byte)1 : (byte)2;
         if (changed is not null || cp >= 0x10000) Remember(cp, changed);

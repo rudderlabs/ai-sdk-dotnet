@@ -20,8 +20,8 @@ public sealed record RecordedTrack(
             Text(wire, "userId"),
             Text(wire, "anonymousId"),
             Text(wire, "event") ?? throw new ArgumentException("the message has no event", nameof(wire)),
-            wire["properties"] is JsonObject properties ? (JsonObject)properties.DeepClone() : new JsonObject(),
-            wire["context"] is JsonObject context ? (JsonObject)context.DeepClone() : new JsonObject(),
+            wire["properties"] is JsonObject properties ? (JsonObject)properties.DeepClone() : [],
+            wire["context"] is JsonObject context ? (JsonObject)context.DeepClone() : [],
             Text(wire, "timestamp"));
     }
 

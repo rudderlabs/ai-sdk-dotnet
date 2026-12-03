@@ -34,11 +34,11 @@ internal static class CostCalculator
             var uncached = Math.Max(inputTokens - cachedInputTokens - cacheWriteTokens, 0);
             var write1h = Math.Min(cacheWrite1hTokens, cacheWriteTokens);
             var writeRate = rates.CacheWrite ?? rates.Input;
-            var tokens = (uncached * rates.Input
-                + cachedInputTokens * (rates.CachedInput ?? rates.Input)
-                + (cacheWriteTokens - write1h) * writeRate
-                + write1h * (rates.CacheWrite1h ?? writeRate)
-                + outputTokens * rates.Output) / TokensPerUnit;
+            var tokens = ((uncached * rates.Input)
+                + (cachedInputTokens * (rates.CachedInput ?? rates.Input))
+                + ((cacheWriteTokens - write1h) * writeRate)
+                + (write1h * (rates.CacheWrite1h ?? writeRate))
+                + (outputTokens * rates.Output)) / TokensPerUnit;
             var multiplier = !string.IsNullOrEmpty(serviceTier) && price.Tiers is { } tiers && tiers.TryGetValue(serviceTier, out var m) ? m : 1m;
 
             decimal? fees = null;
@@ -47,7 +47,7 @@ internal static class CostCalculator
             {
                 fees = Round8(used.Sum(c => c.Value * serverTools[c.Key]));
             }
-            return new CallCost(Round8(tokens * multiplier + (fees ?? 0)), fees);
+            return new CallCost(Round8((tokens * multiplier) + (fees ?? 0)), fees);
         }
         catch (OverflowException)
         {

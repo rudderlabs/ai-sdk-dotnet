@@ -269,8 +269,8 @@ public sealed class ContextTests : IDisposable
         Assert.Equal("""[1,"two"]""", Json(sent["list"]));
         Assert.Equal(2, nested.Count); // the app's own maps are never changed
         Assert.Equal(6, app.Count);
-        var report = Assert.Single(errors);
-        Assert.Equal(ErrorKind.Internal, report.Info.Kind);
+        var (Error, Info) = Assert.Single(errors);
+        Assert.Equal(ErrorKind.Internal, Info.Kind);
     }
 
     [Fact]
@@ -319,9 +319,7 @@ public sealed class ContextTests : IDisposable
 
     private sealed class ThrowingGetter
     {
-        private readonly string message = "getter failed";
-
-        public string Secret => throw new InvalidOperationException(message);
+        public string Secret { get => throw new InvalidOperationException(field); } = "getter failed";
     }
 
     [JsonConverter(typeof(ThrowingConverter))]

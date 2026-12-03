@@ -209,7 +209,7 @@ internal static class ErrorClassifier
         {
             var facts = new Facts { error = error };
             var evidence = error as IErrorEvidence;
-            JsonElement? body = evidence?.Body;
+            var body = evidence?.Body;
             if (error is not null)
             {
                 facts.messages.Add(error.Message);

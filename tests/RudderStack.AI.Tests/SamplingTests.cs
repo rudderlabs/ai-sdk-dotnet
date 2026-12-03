@@ -38,7 +38,7 @@ public sealed class SamplingTests : IDisposable
     {
         var count = FixtureLoader.Load("sampling-v0.1.json").Cases.Count;
         Assert.True(count > 0);
-        return new TheoryData<int>(Enumerable.Range(0, count));
+        return [.. Enumerable.Range(0, count)];
     }
 
     [Fact]
