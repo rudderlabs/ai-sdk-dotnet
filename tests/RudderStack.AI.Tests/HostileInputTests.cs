@@ -106,4 +106,31 @@ public sealed class HostileInputTests : IDisposable
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
         Assert.NotNull(trimmed);
     }
+
+    [Theory]
+    [InlineData("""{"interaction_id":"i0","interaction_id":"i1","schema_version":1}""")]
+    [InlineData("""{"interaction_id":"i0","pending_calls":[{"call_id":"a","call_id":"b"}]}""")]
+    [InlineData("""{"interaction_id":"i0","context":{"app":{"a":1,"a":2}}}""")]
+    public async Task Snapshot_RepeatedKey_IsUnusableAndStartsAFreshRun(string json)
+    {
+        var warnings = new List<string>();
+        Warnings.Sink = warnings.Add;
+
+        Assert.False(PausedInteraction.TryParse(json, out var snapshot, out var error));
+        Assert.Null(snapshot);
+        Assert.NotNull(error);
+
+        var resume = PausedInteraction.ParseOrWarn(json);
+        Assert.Null(resume);
+        Assert.Single(warnings);
+
+        var ran = false;
+        var id = await RudderStackAI.RunInteractionAsync(new() { Resume = resume }, interaction =>
+        {
+            ran = true;
+            return Task.FromResult(interaction.Id);
+        });
+        Assert.True(ran);
+        Assert.NotEqual("i0", id);
+    }
 }

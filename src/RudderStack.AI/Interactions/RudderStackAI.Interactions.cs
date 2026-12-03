@@ -153,7 +153,21 @@ public static partial class RudderStackAI
         return (ephemeral, true);
     }
 
-    private static AIContextValues ContextOf(InteractionOptions? o) => o is null
+    // Never throws: the app's work runs even when the options cannot be read.
+    private static AIContextValues ContextOf(InteractionOptions? o)
+    {
+        try
+        {
+            return ContextOfCore(o);
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "interaction context", ex);
+            return new AIContextValues();
+        }
+    }
+
+    private static AIContextValues ContextOfCore(InteractionOptions? o) => o is null
         ? new AIContextValues()
         : o.Resume?.Root is { } snap
             // The snapshot's identity and fields are the run's; the restoring call keeps its client and context keys.

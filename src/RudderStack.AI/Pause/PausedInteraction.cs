@@ -50,14 +50,37 @@ public sealed class PausedInteraction
                 error = "empty";
                 return false;
             }
+            if (HasRepeatedKey(json))
+            {
+                error = "repeated key";
+                return false;
+            }
             var node = JsonNode.Parse(json, documentOptions: Json.Document);
             return TryOf(node, out snapshot, out error);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
         {
             error = "not valid JSON";
             return false;
         }
+    }
+
+    // JsonNode keeps a repeated key until it is first read, then throws; one pass finds it at any depth.
+    private static bool HasRepeatedKey(string json)
+    {
+        var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(json), new JsonReaderOptions { MaxDepth = Json.Document.MaxDepth });
+        var keys = new Stack<HashSet<string>?>();
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject: keys.Push(new HashSet<string>(StringComparer.Ordinal)); break;
+                case JsonTokenType.StartArray: keys.Push(null); break;
+                case JsonTokenType.EndObject or JsonTokenType.EndArray: keys.Pop(); break;
+                case JsonTokenType.PropertyName when !keys.Peek()!.Add(reader.GetString()!): return true;
+            }
+        }
+        return false;
     }
 
     // A snapshot from an already parsed tree (a copy: the caller's tree is never kept or changed).
