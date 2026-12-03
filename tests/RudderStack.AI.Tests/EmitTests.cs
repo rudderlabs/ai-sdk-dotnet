@@ -400,11 +400,11 @@ public sealed class EmitTests : IDisposable
     public void SkipList_WholeFixtureEntry_SkipsEveryCase()
     {
         var c = FixtureLoader.Parse("t.json", """{ "cases": [{ "name": "a" }, { "name": "b" }] }""").Cases;
-        SkipEntry[] skips = [new("t.json", null, "platform limit")];
+        SkipEntry[] skips = [new("t.json", SkipEntry.AnyCase, "platform limit")];
 
         Assert.All(c, x => Assert.Equal("platform limit", Applicability.Check("t.json", x, new OpRegistry(), skips)?.Reason));
         Assert.Null(Applicability.Check("u.json", c[0], new OpRegistry(), skips));
-        Assert.Equal(["gone.json / (all cases): no such fixture"], Applicability.StaleEntries([new("gone.json", null, "x")]));
+        Assert.Equal(["gone.json / *: no such fixture"], Applicability.StaleEntries([new("gone.json", SkipEntry.AnyCase, "x")]));
     }
 
     // --- helpers
