@@ -1,0 +1,85 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace RudderStack.AI.Tests;
+
+/// <summary>Shapes an app or a provider controls must never blank a field, stall a thread or grow process state.</summary>
+public sealed class HostileInputTests : IDisposable
+{
+    public HostileInputTests() => RudderStackAI.ResetForTests();
+
+    public void Dispose() => RudderStackAI.ResetForTests();
+
+    private static JsonElement LoneSurrogate() => JsonDocument.Parse("\"\\ud800\"").RootElement;
+
+    private static JsonElement Disposed()
+    {
+        var doc = JsonDocument.Parse("\"gone\"");
+        var element = doc.RootElement;
+        doc.Dispose();
+        return element;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ValueCapture_UnreadableElementInArray_DropsThatValueOnly(bool disposed)
+    {
+        object?[] value = ["keep me", disposed ? Disposed() : LoneSurrogate(), "keep me too"];
+
+        var captured = ValueCapture.Capture(value, new CaptureBudget());
+
+        Assert.Equal("""["keep me",null,"keep me too"]""", captured!.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ValueCapture_UnreadableElementInAppMap_KeepsLaterKeys(bool disposed)
+    {
+        var map = new Dictionary<string, object?> { ["a"] = "keep", ["b"] = disposed ? Disposed() : LoneSurrogate(), ["c"] = "later" };
+
+        var captured = ValueCapture.AppMap(map);
+
+        Assert.Equal("""{"a":"keep","b":null,"c":"later"}""", captured.ToJsonString());
+    }
+
+    [Fact]
+    public void ValueCapture_ElementWithLoneSurrogateKey_SkipsThatEntryOnly()
+    {
+        var element = JsonDocument.Parse("""{"a":"keep","\ud800":"x","c":"later"}""").RootElement;
+
+        var captured = ValueCapture.Capture(element, new CaptureBudget());
+
+        Assert.Equal("""{"a":"keep","c":"later"}""", captured!.ToJsonString());
+    }
+
+    [Fact]
+    public void CanonicalModel_FiftyKilobyteModel_IsFastAndUnchanged()
+    {
+        var model = "anthropic.claude-" + string.Concat(Enumerable.Repeat("-v1:0", 10_000));
+        var clock = Stopwatch.StartNew();
+
+        var canonical = ProviderNormalization.CanonicalModel(model);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
+        Assert.Equal(model, canonical);
+    }
+
+    [Fact]
+    public void ContentProperty_DistinctSpellings_WarnOncePerField()
+    {
+        var warnings = new List<string>();
+        Warnings.Sink = warnings.Add;
+        var off = CapturePolicyResolver.Resolve(CaptureContentPolicy.None);
+
+        foreach (var key in new[] { "PromptText", "prompt-text", "prompt__text" })
+        {
+            Assert.True(ContentProperties.DropContentProperty(key, off));
+        }
+
+        Assert.Single(warnings);
+    }
+}

@@ -228,8 +228,8 @@ internal static partial class ValueCapture
                 case UInt128 i: return Kept(Exact(i));
                 case DateTime dt: return Kept(JsonValue.Create(Iso(dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt)));
                 case DateTimeOffset dto: return Kept(JsonValue.Create(Iso(dto.UtcDateTime)));
-                case JsonElement e: return Element(e, depth);
-                case JsonNode n: return Node(n, depth);
+                case JsonElement e: return Unreadable(() => Element(e, depth));
+                case JsonNode n: return Unreadable(() => Node(n, depth));
                 case Stream: return Dropped;
                 case Delegate or MemberInfo or Task: return Undefined;
                 case byte[] or Memory<byte> or ReadOnlyMemory<byte> or ArraySegment<byte> when content: return Dropped;
@@ -262,6 +262,19 @@ internal static partial class ValueCapture
             finally
             {
                 if (identity) path.Remove(value);
+            }
+        }
+
+        // A lone-surrogate string or a disposed document throws InvalidOperationException on read: null for this value only.
+        private static Result Unreadable(Func<Result> read)
+        {
+            try
+            {
+                return read();
+            }
+            catch (InvalidOperationException)
+            {
+                return Kept(null);
             }
         }
 
@@ -421,7 +434,19 @@ internal static partial class ValueCapture
 
         private static IEnumerable<Entry> ElementEntries(JsonElement e)
         {
-            foreach (var p in e.EnumerateObject()) yield return new Entry(p.Name, p.Value);
+            foreach (var p in e.EnumerateObject())
+            {
+                string? name;
+                try
+                {
+                    name = p.Name;
+                }
+                catch (InvalidOperationException)
+                {
+                    name = null;
+                }
+                yield return new Entry(name, p.Value);
+            }
         }
 
         private static IEnumerable<Entry> NodeEntries(JsonObject o)

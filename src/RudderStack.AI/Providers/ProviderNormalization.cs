@@ -100,9 +100,13 @@ internal static partial class ProviderNormalization
         };
     }
 
+    private const int MaxModelLength = 256;
+
     /// <summary>Claude family name shared by direct, Bedrock, Vertex and Agent SDK calls (lower-cased); other IDs stay intact.</summary>
     internal static string CanonicalModel(string model)
     {
+        // Real model IDs are short; the strip loop is quadratic, and this runs under the interaction lock.
+        if (model.Length > MaxModelLength) return model;
         var value = model[(model.LastIndexOf('/') + 1)..];
         for (; ; )
         {
@@ -117,6 +121,7 @@ internal static partial class ProviderNormalization
     // Bedrock's `[region.]anthropic.` prefix and `-v1:0` suffix, and Vertex's `@<date>`, name the model Anthropic serves as `claude-…-<date>`.
     private static string Bare(string model)
     {
+        if (model.Length > MaxModelLength) return model;
         var value = model[(model.LastIndexOf('/') + 1)..].ToLowerInvariant();
         value = BedrockClaude().Replace(value, "$1", 1);
         return VertexDate().Replace(value, "$1-$2", 1);

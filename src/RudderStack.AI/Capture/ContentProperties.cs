@@ -30,7 +30,7 @@ internal static partial class ContentProperties
         var field = NormalizePropertyKey(key);
         if (!ContentFields.Contains(field) || capture.CapturesField(field)) return false;
         Warnings.Once(
-            "content-property:" + key,
+            "content-property:" + field,
             $"custom property {key} was dropped because content capture is off; use a non-content property name");
         return true;
     }
