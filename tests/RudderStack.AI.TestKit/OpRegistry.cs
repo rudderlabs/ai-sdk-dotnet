@@ -12,13 +12,13 @@ public sealed class OpRegistry
 
     /// <summary>
     /// Registers the handler of step op <paramref name="op"/>. <paramref name="supportedFields"/> lists every
-    /// step field it honours (<c>op</c> is implied); a case using any other field is skipped.
+    /// step field it honours (<c>op</c> and <c>kind</c> are implied); a case using any other field is skipped.
     /// </summary>
     public void Register(string op, IReadOnlyCollection<string> supportedFields, Func<StepContext, JsonElement, Task> handler)
     {
         ArgumentNullException.ThrowIfNull(supportedFields);
         ArgumentNullException.ThrowIfNull(handler);
-        if (!ops.TryAdd(op, ([.. supportedFields, "op"], handler)))
+        if (!ops.TryAdd(op, ([.. supportedFields, "op", "kind"], handler)))
         {
             throw new ArgumentException($"op {op} is already registered", nameof(op));
         }

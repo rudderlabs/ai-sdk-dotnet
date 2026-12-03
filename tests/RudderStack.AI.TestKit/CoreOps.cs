@@ -27,6 +27,7 @@ public static partial class CoreOps
     {
         ArgumentNullException.ThrowIfNull(ops);
         ops.UseConfigApplier(ApplyConfig);
+        RegisterSpans(ops);
         ops.Register("interaction", ["options", "steps", "expect_error"], InteractionStep);
         ops.Register("context", ["values", "steps"], ContextStep);
         ops.Register(
@@ -173,6 +174,12 @@ public static partial class CoreOps
                     case "identity_from_cookies":
                         o.IdentityFromCookies = p.Value.GetBoolean();
                         break;
+                    case "clock":
+                        UseClock(ctx, p.Value);
+                        break;
+                    case "ids":
+                        UseIds(p.Value);
+                        break;
                     case "redact":
                         o.Redact = p.Value.GetBoolean();
                         break;
@@ -261,6 +268,7 @@ public static partial class CoreOps
             UserId = Text(o, Key("user_id")),
             AnonymousId = Text(o, Key("anonymous_id")),
             ConversationId = Text(o, Key("conversation_id")),
+            InteractionId = Text(o, Key("interaction_id")),
             Feature = Text(o, Key("feature")),
             Intent = Text(o, Key("intent")),
             TraceId = Text(o, Key("trace_id")),

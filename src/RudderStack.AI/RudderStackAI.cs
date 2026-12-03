@@ -69,6 +69,7 @@ public static partial class RudderStackAI
         Warnings.ResetForTests();
         DebugLog.ResetForTests();
         Ambient.ResetForTests();
+        SpanEmitter.ResetForTests();
         PriceRegistry.ResetForTests();
         Emitter.ResetForTests();
         UnicodeFold.ResetForTests();

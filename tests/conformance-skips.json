@@ -26,6 +26,7 @@
   { "fixture": "structured-output-v0.1.json", "case": "Gemini ANY single name no result", "reason": "replays a provider response through a wrapper .NET does not have (Anthropic, Bedrock and Gemini clients are not wrapped)" },
   { "fixture": "structured-output-v0.1.json", "case": "Vercel middleware no result", "reason": "Vercel AI SDK middleware is Node.js only" },
   { "fixture": "structured-output-v0.1.json", "section": "span_cases", "case": "*", "reason": "replays model spans through the OpenTelemetry bridge, which this plan does not build" },
+  { "fixture": "span-dedup-v0.1.json", "case": "*", "reason": "OpenTelemetry package not built yet: every case drives OpenTelemetry model spans or framework integrations" },
   { "fixture": "audit-normalisation-v0.1.json", "section": "claude_turn_edges", "case": "*", "reason": "no Claude Agent SDK adapter in .NET (Go skips them too)" },
   { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude raw-row call counts", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" },
   { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude resumed raw-id pricing", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" },

@@ -22,7 +22,7 @@ internal static class Ambient
     internal static readonly AsyncLocal<object?> Join = new();
 
     /// <summary>The current SDK span.</summary>
-    internal static readonly AsyncLocal<object?> Span = new();
+    internal static readonly AsyncLocal<SdkSpan?> Span = new();
 
     /// <summary>Set while the SDK makes its own model calls (classifier, evaluator): nothing inside is tracked.</summary>
     internal static readonly AsyncLocal<bool> Untracked = new();
