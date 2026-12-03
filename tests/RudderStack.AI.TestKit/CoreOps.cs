@@ -36,21 +36,24 @@ public static partial class CoreOps
                 "provider", "model", "requested_model", "input_tokens", "output_tokens", "reasoning_tokens", "cached_input_tokens",
                 "cache_write_tokens", "cache_write_1h_tokens", "service_tier", "server_tool_calls", "cost_usd", "call_count",
                 "error_count", "agent_name", "response_id", "finish_reason", "error_type", "usage_known", "credits", "call_purpose",
-                "fallback_used", "byok", "timing", "input_messages", "output_text", "output_tool_calls",
+                "fallback_used", "byok", "timing", "input_messages", "output_text", "output_tool_calls", "source", "span_id",
+                "parent_span_id", "started_ms", "ended_ms",
             ],
-            Sync((_, s) => Current().RecordCall(Call(s))));
-        ops.Register("record_tool_call", ["count", "calls"], Sync((_, s) =>
+            Sync((ctx, s) => Current(ctx).RecordCall(Call(s))));
+        ops.Register("record_tool_call", ["count", "calls"], Sync((ctx, s) =>
         {
-            if (Int(s, "count") is { } count) Current().RecordToolCall((int)count);
+            if (Int(s, "count") is { } count) Current(ctx).RecordToolCall((int)count);
             if (s.TryGetProperty("calls", out var calls))
             {
-                foreach (var c in calls.EnumerateArray()) Current().RecordToolCall(Tool(c));
+                foreach (var c in calls.EnumerateArray()) Current(ctx).RecordToolCall(Tool(c));
             }
         }));
-        ops.Register("record_tool_result", ["id", "result"], Sync((_, s) =>
+        ops.Register("record_tool_result", ["id", "result", "error", "error_type", "duration_ms"], Sync((ctx, s) =>
         {
-            var r = s.TryGetProperty("result", out var v) && v.ValueKind == JsonValueKind.Object ? v : default;
-            Current().RecordToolResult(new ToolResult
+            // The pause-segments fixture writes the outcome on the step; the scenarios nest it in `result`.
+            var flat = ctx.Fixture.StartsWith("pause-segments", StringComparison.Ordinal);
+            var r = flat ? s : s.TryGetProperty("result", out var v) && v.ValueKind == JsonValueKind.Object ? v : default;
+            Current(ctx).RecordToolResult(new ToolResult
             {
                 Id = Text(s, "id"),
                 Error = Bool(r, "error"),
@@ -59,14 +62,14 @@ public static partial class CoreOps
                 Result = Observed(r, "result"),
             });
         }));
-        ops.Register("record_compaction", ["count"], Sync((_, s) => Current().RecordCompaction((int)(Int(s, "count") ?? 1))));
-        ops.Register("set_intent", ["value"], Sync((_, s) => Current().SetIntent(Text(s, "value")!)));
-        ops.Register("set_outcome", ["value"], Sync((_, s) => Current().SetOutcome(Text(s, "value")!)));
-        ops.Register("set_confidence", ["value"], Sync((_, s) => Current().SetConfidence(Text(s, "value")!)));
+        ops.Register("record_compaction", ["count"], Sync((ctx, s) => Current(ctx).RecordCompaction((int)(Int(s, "count") ?? 1))));
+        ops.Register("set_intent", ["value"], Sync((ctx, s) => Current(ctx).SetIntent(Text(s, "value")!)));
+        ops.Register("set_outcome", ["value"], Sync((ctx, s) => Current(ctx).SetOutcome(Text(s, "value")!)));
+        ops.Register("set_confidence", ["value"], Sync((ctx, s) => Current(ctx).SetConfidence(Text(s, "value")!)));
         ops.Register(
             "end",
             ["response_text", "extra_properties", "status", "error_type", "pause_reason", "block_reason", "client_disconnected"],
-            Sync((_, s) => Current().End(new EndOptions
+            Sync((ctx, s) => Current(ctx).End(new EndOptions
             {
                 ResponseText = Text(s, "response_text"),
                 ExtraProperties = Map(s, "extra_properties"),
@@ -87,6 +90,7 @@ public static partial class CoreOps
         ops.Register("configure_prices", ["prices"], Sync((_, s) =>
             RudderStackAI.Configure(o => o.Prices = s.GetProperty("prices").EnumerateObject().ToDictionary(p => p.Name, p => Price(p.Value)))));
         ops.Register("clear_prices", [], Sync((_, _) => RudderStackAI.ClearPrices()));
+        RegisterPause(ops);
         RegisterEvents(ops);
     }
 
@@ -146,12 +150,13 @@ public static partial class CoreOps
 
     private static Task ApplyConfig(StepContext ctx, JsonElement config)
     {
-        var recorder = new Recorder();
+        var recorder = new HookedRecorder();
         ctx.State[RecorderKey] = recorder;
         ctx.State[SentKey] = 0;
         RudderStackAI.Configure(o =>
         {
             o.Analytics = recorder;
+            ConfigurePause(ctx, o);
             foreach (var p in config.EnumerateObject())
             {
                 switch (p.Name)
@@ -193,7 +198,7 @@ public static partial class CoreOps
                         o.EventRules = p.Value.GetProperty("tools").EnumerateObject().ToDictionary(t => t.Name, t => Rule(t.Value));
                         break;
                     case "credits":
-                        o.Credits = Credits(p.Value);
+                        o.Credits = Credits(ctx, p.Value);
                         break;
                     case "classifier":
                         o.Classifier = Classifier(p.Value);
@@ -202,7 +207,8 @@ public static partial class CoreOps
                         o.Evaluator = Evaluator(p.Value);
                         break;
                     default:
-                        throw new InvalidOperationException($"config {p.Name} has no .NET driver");
+                        if (!PauseConfig(ctx, o, p)) throw new InvalidOperationException($"config {p.Name} has no .NET driver");
+                        break;
                 }
             }
         });
@@ -213,7 +219,7 @@ public static partial class CoreOps
     {
         try
         {
-            await RudderStackAI.RunInteractionAsync(Options(step.GetProperty("options")), interaction =>
+            await RudderStackAI.RunInteractionAsync(Options(ctx, step.GetProperty("options")), interaction =>
             {
                 ctx.State[LastKey] = (interaction.Id, interaction.ConversationId);
                 return ctx.RunStepsAsync(Steps(step));
@@ -253,7 +259,7 @@ public static partial class CoreOps
     }
 
     // Every key a fixture sets must be read below; one that is not has no .NET driver.
-    private static InteractionOptions Options(JsonElement o)
+    private static InteractionOptions Options(StepContext ctx, JsonElement o)
     {
         var read = new HashSet<string>(StringComparer.Ordinal);
         string Key(string key)
@@ -292,6 +298,7 @@ public static partial class CoreOps
             AgentVersion = Text(o, Key("agent_version")),
             Variant = Text(o, Key("variant")),
             CaptureContent = o.TryGetProperty(Key("capture_content"), out var capture) ? CapturePolicy(capture) : null,
+            Resume = o.TryGetProperty(Key("resume"), out var resume) ? Resumed(ctx, resume) : null,
         };
         foreach (var p in o.EnumerateObject())
         {
@@ -309,6 +316,8 @@ public static partial class CoreOps
             started = ended - TimeSpan.FromMilliseconds(Number(timing, "duration_ms") ?? 0);
             if (Number(timing, "first_token_ms") is { } first) firstToken = started + TimeSpan.FromMilliseconds(first);
         }
+        if (Number(s, "started_ms") is { } startMs) started = DateTimeOffset.UnixEpoch.AddMilliseconds(startMs);
+        if (Number(s, "ended_ms") is { } endMs) ended = DateTimeOffset.UnixEpoch.AddMilliseconds(endMs);
         return new LlmCall
         {
             Provider = Text(s, "provider"),
@@ -342,6 +351,21 @@ public static partial class CoreOps
             InputMessages = Value(s, "input_messages"),
             OutputText = Text(s, "output_text"),
             OutputToolCalls = Value(s, "output_tool_calls"),
+            Integration = Text(s, "source") switch { "span" => "tracing", "wrapper" => "openai", _ => null },
+            Span = Text(s, "span_id") is { } spanId
+                ? new SpanSource
+                {
+                    TraceId = "trace",
+                    SpanId = spanId,
+                    ParentSpanId = Text(s, "parent_span_id"),
+                    RequestModel = Text(s, "model"),
+                    Start = Number(s, "started_ms") ?? 0,
+                    End = Number(s, "ended_ms") ?? 0,
+                    Usage = s.TryGetProperty("input_tokens", out _),
+                    Output = s.TryGetProperty("output_text", out _),
+                    Llm = true,
+                }
+                : null,
         };
     }
 
@@ -355,6 +379,7 @@ public static partial class CoreOps
         Error = Bool(c, "error"),
         ErrorType = Text(c, "error_type"),
         DurationMs = Number(c, "duration_ms"),
+        LocalId = Bool(c, "local_id") == true,
         Arguments = Value(c, "args"),
         Result = Observed(c, "result"),
     };
@@ -404,8 +429,9 @@ public static partial class CoreOps
         return picked;
     }
 
-    private static CreditsFunc Credits(JsonElement value)
+    private static CreditsFunc Credits(StepContext ctx, JsonElement value)
     {
+        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("per_input_token", out _)) return RateCredits(ctx, value);
         if (value.ValueKind == JsonValueKind.String) return _ => throw new InvalidOperationException("credits failed");
         var byModel = value.GetProperty("by_model").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetDecimal());
         return input => input.Model is { } model && byModel.TryGetValue(model, out var credits) ? credits : null;
@@ -437,8 +463,11 @@ public static partial class CoreOps
         : c.ValueKind == JsonValueKind.String ? (null, c.GetString())
         : (c.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!), null);
 
-    private static Interaction Current() =>
-        RudderStackAI.CurrentInteraction ?? throw new InvalidOperationException("the step needs a current interaction");
+    // The interaction a pause-segments case drives (restored ones replace it), else the one the `interaction` step made current.
+    private static Interaction Current(StepContext ctx) =>
+        ctx.State.TryGetValue(PausedKey, out var driven) && driven is Interaction i
+            ? i
+            : RudderStackAI.CurrentInteraction ?? throw new InvalidOperationException("the step needs a current interaction");
 
     private static JsonElement Steps(JsonElement step) =>
         step.TryGetProperty("steps", out var steps) ? steps : JsonSerializer.SerializeToElement(Array.Empty<object>());
@@ -453,7 +482,7 @@ public static partial class CoreOps
     // Moves what the recorder got since the last step into the case's events.
     private static void Send(StepContext ctx)
     {
-        var tracks = ((Recorder)ctx.State[RecorderKey]!).Tracks;
+        var tracks = ((HookedRecorder)ctx.State[RecorderKey]!).Tracks;
         for (var i = (int)ctx.State[SentKey]!; i < tracks.Count; i++) ctx.Record(RecordedTrack.FromWire(tracks[i]));
         ctx.State[SentKey] = tracks.Count;
     }

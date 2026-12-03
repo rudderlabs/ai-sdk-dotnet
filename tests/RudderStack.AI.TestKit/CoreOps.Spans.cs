@@ -63,7 +63,7 @@ public static partial class CoreOps
     // One provider request: the wrapper span is current while the request runs, then the call is recorded on its span.
     private static Task ChatStep(StepContext ctx, JsonElement step)
     {
-        var interaction = Current();
+        var interaction = Current(ctx);
         var startedAt = RudderStackAI.Clock.GetUtcNow();
         var span = SpanEmitter.BeginWrapper(interaction, startedAt);
         using (SpanEmitter.Enter(span))

@@ -3,21 +3,68 @@ namespace RudderStack.AI;
 /// <summary>
 /// The open interactions (Node <c>interaction-registry.ts</c> admission): at most <see cref="Limits.MaxOpenInteractions"/>
 /// (a new one past the cap runs untracked), and stale ones ended <c>incomplete</c> with <c>end_reason: ttl_expired</c>.
-/// The TTL is checked when interactions start and end, at most once a second: there is no timer.
+/// The TTL is checked when interactions start and end, at most once a second: there is no timer. A paused interaction
+/// keeps its slot through a weak reference: it frees the slot once the app drops it and it is collected, and a restore
+/// that carries its pause token takes the slot over.
 /// </summary>
 internal static class InteractionRegistry
 {
     private static readonly TimeSpan SweepEvery = TimeSpan.FromSeconds(1);
     private static readonly object Gate = new();
     private static readonly HashSet<Interaction> Open = new(ReferenceEqualityComparer.Instance);
+    private static readonly Dictionary<string, WeakReference<Interaction>> Paused = new(StringComparer.Ordinal);
     private static DateTimeOffset nextSweep = DateTimeOffset.MinValue;
+
+    /// <summary>How long a pause waits for pricing in flight on another thread (a test seam; 5 s in production).</summary>
+    internal static TimeSpan PricingWait { get; set; } = TimeSpan.FromSeconds(5);
 
     internal static int Count
     {
         get
         {
-            lock (Gate) return Open.Count;
+            lock (Gate)
+            {
+                PrunePaused();
+                return Open.Count + Paused.Count;
+            }
         }
+    }
+
+    /// <summary>Admits a restored interaction that carried the pause token of a live paused object: that object's slot becomes its.</summary>
+    internal static bool TakeOver(Interaction restored, string? token)
+    {
+        lock (Gate)
+        {
+            if (token is null || !Paused.Remove(token, out var weak) || !weak.TryGetTarget(out _)) return false;
+            Open.Add(restored);
+            return true;
+        }
+    }
+
+    /// <summary>A paused interaction leaves the open set but keeps its slot, weakly.</summary>
+    internal static void Pause(Interaction interaction, string token)
+    {
+        lock (Gate)
+        {
+            Open.Remove(interaction);
+            if (Paused.Count >= RudderStackAI.Options.Limits.MaxOpenInteractions) PrunePaused();
+            Paused[token] = new WeakReference<Interaction>(interaction);
+        }
+    }
+
+    /// <summary>An in-process resume: the interaction is open again (it always succeeds).</summary>
+    internal static void Resume(Interaction interaction, string? token)
+    {
+        lock (Gate)
+        {
+            if (token is not null) Paused.Remove(token);
+            Open.Add(interaction);
+        }
+    }
+
+    private static void PrunePaused()
+    {
+        foreach (var dead in Paused.Where(p => !p.Value.TryGetTarget(out _)).Select(p => p.Key).ToList()) Paused.Remove(dead);
     }
 
     /// <summary>Admits a new interaction; false (reported once) when the open ones are at the cap.</summary>
@@ -25,23 +72,9 @@ internal static class InteractionRegistry
     {
         Sweep();
         var max = RudderStackAI.Options.Limits.MaxOpenInteractions;
-        lock (Gate)
-        {
-            if (Open.Count < max)
-            {
-                Open.Add(interaction);
-                return true;
-            }
-        }
+        if (TryAdmit(interaction, max)) return true;
         Sweep(force: true);
-        lock (Gate)
-        {
-            if (Open.Count < max)
-            {
-                Open.Add(interaction);
-                return true;
-            }
-        }
+        if (TryAdmit(interaction, max)) return true;
         ErrorReporter.Report(
             ErrorKind.LimitReached,
             "maxOpenInteractions",
@@ -51,10 +84,29 @@ internal static class InteractionRegistry
         return false;
     }
 
-    /// <summary>Forgets an ended interaction, then sweeps.</summary>
-    internal static void Remove(Interaction interaction)
+    // Normal admission never enumerates: paused slots are pruned only when the cap is reached.
+    private static bool TryAdmit(Interaction interaction, int max)
     {
-        lock (Gate) Open.Remove(interaction);
+        lock (Gate)
+        {
+            if (Open.Count + Paused.Count >= max) PrunePaused();
+            if (Open.Count + Paused.Count >= max) return false;
+            Open.Add(interaction);
+            return true;
+        }
+    }
+
+    /// <summary>Forgets an ended interaction, then sweeps.</summary>
+    internal static void Remove(Interaction interaction, string? token = null)
+    {
+        lock (Gate)
+        {
+            Open.Remove(interaction);
+            if (token is not null && Paused.TryGetValue(token, out var weak) && weak.TryGetTarget(out var target) && ReferenceEquals(target, interaction))
+            {
+                Paused.Remove(token);
+            }
+        }
         Sweep();
     }
 
@@ -62,14 +114,16 @@ internal static class InteractionRegistry
     internal static void Sweep(bool force = false)
     {
         var now = RudderStackAI.Clock.GetUtcNow();
-        List<Interaction> stale;
+        List<Interaction> open;
         lock (Gate)
         {
             if (!force && now < nextSweep) return;
             nextSweep = now + SweepEvery;
-            var cutoff = now - RudderStackAI.Options.Limits.Ttl;
-            stale = [.. Open.Where(i => !i.Paused && i.StartedAt < cutoff)];
+            open = [.. Open];
         }
+        // Outside the registry lock: reading an interaction's state takes its own lock.
+        var cutoff = now - RudderStackAI.Options.Limits.Ttl;
+        var stale = open.Where(i => !i.Paused && i.StartedAt < cutoff).ToList();
         foreach (var interaction in stale) interaction.End(new EndOptions { Status = "incomplete", EndReason = "ttl_expired" });
         if (stale.Count > 0)
         {
@@ -87,6 +141,8 @@ internal static class InteractionRegistry
         lock (Gate)
         {
             Open.Clear();
+            Paused.Clear();
+            PricingWait = TimeSpan.FromSeconds(5);
             nextSweep = DateTimeOffset.MinValue;
         }
     }

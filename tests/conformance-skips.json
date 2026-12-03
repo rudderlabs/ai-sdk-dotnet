@@ -17,7 +17,6 @@
   { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "task_unknown_key", "reason": "typed options: invalid objects do not compile" },
   { "fixture": "capture-policy-v0.1.json", "section": "spans.cases", "case": "*", "reason": "span content export with masking belongs to the OpenTelemetry tracing exporter, which this plan does not build" },
   { "fixture": "serializer-capture-v0.1.json", "case": "*", "reason": "awaiting .NET serializer descriptors in spec (Task 18)" },
-  { "fixture": "conformance-v0.4.json", "case": "per_call_content_call_index_pending_call_resume", "reason": "resuming from a pause snapshot (the resume option) arrives in Task 10" },
   { "fixture": "structured-output-v0.1.json", "case": "Instructor OpenAI Chat no result", "reason": "replays a provider response through the OpenAI wrapper, which arrives in Task 14" },
   { "fixture": "structured-output-v0.1.json", "case": "OpenAI Responses no result", "reason": "replays a provider response through the OpenAI wrapper, which arrives in Task 14" },
   { "fixture": "structured-output-v0.1.json", "case": "native OpenAI response_format json_schema", "reason": "replays a provider response through the OpenAI wrapper, which arrives in Task 14" },

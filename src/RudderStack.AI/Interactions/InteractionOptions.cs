@@ -100,6 +100,12 @@ public sealed record InteractionOptions
     /// <summary><c>attachment_types</c>: <c>image</c>, <c>audio</c>, <c>video</c>, <c>pdf</c>, else <c>file</c>.</summary>
     public IReadOnlyList<string>? AttachmentTypes { get; init; }
 
+    /// <summary>
+    /// Continues a paused run from its snapshot (<see cref="Interaction.Pause"/>): the same IDs and identity, no prompt event.
+    /// A snapshot that is not valid is ignored with a warning and a fresh interaction starts.
+    /// </summary>
+    public PausedInteraction? Resume { get; init; }
+
     /// <summary>Send <c>ai_user_prompt_created</c> for a <c>user</c> interaction (default true).</summary>
     public bool EmitPrompt { get; init; } = true;
 }

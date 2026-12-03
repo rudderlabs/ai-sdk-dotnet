@@ -39,7 +39,7 @@ internal static class ErrorReporter
             }
             try
             {
-                hook(error, new ErrorInfo(kind, where, reason));
+                using (CallbackGuard.EnterErrorHandler()) hook(error, new ErrorInfo(kind, where, reason));
             }
             catch (Exception hookError)
             {

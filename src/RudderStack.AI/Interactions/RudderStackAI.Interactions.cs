@@ -31,7 +31,8 @@ public static partial class RudderStackAI
             ErrorReporter.Report(ErrorKind.Internal, "StartInteraction", ex);
             return Interaction.Fallback();
         }
-        if (options.EmitPrompt && interaction.Trigger == "user")
+        // A restored run already sent its prompt.
+        if (options.EmitPrompt && interaction.Trigger == "user" && !interaction.Resumed)
         {
             interaction.EmitPrompt(options.PromptText, options.InputMethod, options.AttachmentCount, options.AttachmentTypes);
         }
@@ -154,21 +155,38 @@ public static partial class RudderStackAI
 
     private static AIContextValues ContextOf(InteractionOptions? o) => o is null
         ? new AIContextValues()
-        : new AIContextValues
-        {
-            UserId = o.UserId,
-            AnonymousId = o.AnonymousId,
-            ConversationId = o.ConversationId,
-            Feature = o.Feature,
-            Surface = o.Surface,
-            AccountId = o.AccountId,
-            OnBehalfOf = o.OnBehalfOf,
-            AgentVersion = o.AgentVersion,
-            Variant = o.Variant,
-            Analytics = o.Analytics,
-            Context = o.Context,
-            Cookies = o.Cookies,
-            CookieHeader = o.CookieHeader,
-            IdentityFromCookies = o.IdentityFromCookies,
-        };
+        : o.Resume?.Root is { } snap
+            // The snapshot's identity and fields are the run's; the restoring call keeps its client and context keys.
+            ? new AIContextValues
+            {
+                UserId = SnapshotText.Of(snap, "user_id"),
+                AnonymousId = SnapshotText.Of(snap, "anonymous_id"),
+                ConversationId = SnapshotText.Of(snap, "conversation_id"),
+                Feature = SnapshotText.Of(snap, "feature"),
+                Surface = SnapshotText.Of(snap, "surface"),
+                AccountId = SnapshotText.Of(snap, "account_id"),
+                OnBehalfOf = SnapshotText.Of(snap, "on_behalf_of"),
+                AgentVersion = SnapshotText.Of(snap, "agent_version"),
+                Variant = SnapshotText.Of(snap, "variant"),
+                Analytics = o.Analytics,
+                Context = SnapshotContext.Merge(snap, o.Context),
+                IdentityFromCookies = false,
+            }
+            : new AIContextValues
+            {
+                UserId = o.UserId,
+                AnonymousId = o.AnonymousId,
+                ConversationId = o.ConversationId,
+                Feature = o.Feature,
+                Surface = o.Surface,
+                AccountId = o.AccountId,
+                OnBehalfOf = o.OnBehalfOf,
+                AgentVersion = o.AgentVersion,
+                Variant = o.Variant,
+                Analytics = o.Analytics,
+                Context = o.Context,
+                Cookies = o.Cookies,
+                CookieHeader = o.CookieHeader,
+                IdentityFromCookies = o.IdentityFromCookies,
+            };
 }

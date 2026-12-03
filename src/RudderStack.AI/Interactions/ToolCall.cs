@@ -38,6 +38,9 @@ public sealed record ToolCall
 
     /// <summary>The call is the forced structured-output tool: left out at the end unless it got a result or its event.</summary>
     public bool StructuredCandidate { get; init; }
+
+    // The ID is a framework's local run key, not the provider's tool-call ID: never sent as tool_call_id, never awaited.
+    internal bool LocalId { get; init; }
 }
 
 /// <summary>How a recorded tool call went, for <see cref="Interaction.RecordToolResult"/>.</summary>

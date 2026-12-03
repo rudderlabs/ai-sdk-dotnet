@@ -1,0 +1,182 @@
+using System.Text.Json.Nodes;
+
+namespace RudderStack.AI;
+
+/// <summary>Strict checks of a snapshot (Node <c>resumeOptions</c> and <c>validPending</c>): what is not a paused run is refused whole.</summary>
+internal static class SnapshotValidator
+{
+    private static readonly string[] Times = ["started_at", "ended_at"];
+
+    private const double MaxEpochMs = 253402300799999;
+
+    private static readonly string[] Counters = ["report_count", "successful_call_sequence", "pending_compactions", "call_sequence"];
+
+    /// <summary>The reason <paramref name="node"/> is not a snapshot, or null; <paramref name="canonical"/> is then an owned copy with legacy pending calls rewritten.</summary>
+    internal static string? Validate(JsonNode? node, out JsonObject? canonical)
+    {
+        canonical = null;
+        if (node is not JsonObject r) return "not an object";
+        if (!PendingFields.NonEmpty(r["interaction_id"]) || !PendingFields.NonEmpty(r["conversation_id"])) return "interaction_id and conversation_id must be nonempty strings";
+        if (!PendingFields.Text(r["trigger"], out var trigger) || (trigger != "user" && trigger != "system")) return "trigger must be user or system";
+        if (!PendingFields.SafeInt(r["pause_count"], 1, out _)) return "pause_count must be a positive integer";
+        if (!PendingFields.SafeInt(r["total_paused_ms"], 0, out _)) return "total_paused_ms must be a nonnegative integer";
+        if (!PendingFields.SafeInt(r["paused_at"], 0, out _)) return "paused_at must be a nonnegative integer";
+        foreach (var key in Counters)
+        {
+            if (r.ContainsKey(key) && !PendingFields.SafeInt(r[key], 0, out _)) return key + " must be a nonnegative integer";
+        }
+        if (r.ContainsKey("context") && r["context"] is not JsonObject) return "context must be an object";
+        if (r.ContainsKey("session_id") && !PendingFields.SafeInt(r["session_id"], 1, out _)) return "session_id must be a positive integer";
+        if (r.ContainsKey("counted_tool_ids") && !(r["counted_tool_ids"] is JsonArray ids && ids.All(PendingFields.NonEmpty))) return "counted_tool_ids must be nonempty strings";
+
+        var copy = (JsonObject)r.DeepClone();
+        if (copy.ContainsKey("pending_calls"))
+        {
+            if (copy["pending_calls"] is not JsonArray calls) return "pending_calls must be an array";
+            for (var i = 0; i < calls.Count; i++)
+            {
+                // A record already in canonical form stays: a node cannot be assigned under its own parent.
+                if (PendingFields.Canonical(calls[i]) is { } canon && !ReferenceEquals(canon, calls[i])) calls[i] = canon;
+            }
+            if (!calls.All(c => ValidRecord(c, PendingFields.Call, PendingFields.CallFlags, content: true))) return "pending_calls holds a malformed record";
+        }
+        if (copy.ContainsKey("pending_tools"))
+        {
+            if (copy["pending_tools"] is not JsonArray tools) return "pending_tools must be an array";
+            if (!tools.All(t => ValidRecord(t, PendingFields.Tool, PendingFields.ToolFlags, content: false))) return "pending_tools holds a malformed record";
+        }
+        canonical = copy;
+        return null;
+    }
+
+    private static bool ValidRecord(JsonNode? record, (string Key, PendingKind Kind)[] fields, string[] flags, bool content)
+    {
+        if (record is not JsonObject p) return false;
+        if (!PendingFields.Fields(fields, p)) return false;
+        // A time past the last representable date would throw mid-restore, leaving half a run.
+        if (content && Times.Any(k => p.ContainsKey(k) && PendingFields.Number(p[k], out var ms) && ms > MaxEpochMs)) return false;
+        if (p.ContainsKey("span_source") && !ValidSpanSource(p["span_source"])) return false;
+        if (!content && p.ContainsKey("error_types") && !ValidCounts(p["error_types"])) return false;
+        if (flags.Any(f => p.ContainsKey(f) && !PendingFields.Boolean(p[f]))) return false;
+        if (p.ContainsKey("rule_outcome") && !ValidRuleOutcome(p["rule_outcome"])) return false;
+        return !content || ValidContent(p);
+    }
+
+    private static bool ValidRuleOutcome(JsonNode? node)
+    {
+        if (node is not JsonObject o) return false;
+        if (!PendingFields.Boolean(o["suppressed"]) || o["properties"] is not JsonObject) return false;
+        if (o.ContainsKey("error_type") && !(PendingFields.Text(o["error_type"], out var type) && type == "api_error")) return false;
+        return !o.ContainsKey("result_size_bytes") || PendingFields.SafeInt(o["result_size_bytes"], 0, out _);
+    }
+
+    private static bool ValidSpanSource(JsonNode? node)
+    {
+        if (node is not JsonObject s) return false;
+        foreach (var key in new[] { "traceId", "spanId" })
+        {
+            if (!PendingFields.Text(s[key], out _)) return false;
+        }
+        foreach (var key in new[] { "parentSpanId", "responseId", "requestModel", "responseModel", "ancestorsComplete" })
+        {
+            if (s.ContainsKey(key) && !(key == "ancestorsComplete" ? PendingFields.Boolean(s[key]) : PendingFields.Text(s[key], out _))) return false;
+        }
+        foreach (var key in new[] { "start", "end" })
+        {
+            if (!PendingFields.Number(s[key], out var d) || d < 0) return false;
+        }
+        foreach (var key in new[] { "usage", "output", "error", "llm" })
+        {
+            if (!PendingFields.Boolean(s[key])) return false;
+        }
+        return s["ancestors"] is JsonArray a && a.All(x => PendingFields.Text(x, out _));
+    }
+
+    private static bool ValidCounts(JsonNode? node) =>
+        node is JsonObject o && o.All(p => PendingFields.SafeInt(p.Value, 0, out _));
+
+    // Stored call content in the event schema's shape; never JSON null.
+    private static bool ValidContent(JsonObject p)
+    {
+        static bool List(JsonObject p, string key, Func<JsonObject, bool> ok) =>
+            !p.ContainsKey(key) || (p[key] is JsonArray a && a.All(x => x is JsonObject o && ok(o)));
+        return List(p, "input_messages", m => PendingFields.Text(m["role"], out _) && m["parts"] is JsonArray parts && parts.All(x => x is JsonObject part && PendingFields.Text(part["type"], out _))) &&
+            List(p, "output_tool_calls", t => PendingFields.Text(t["name"], out _)) &&
+            (!p.ContainsKey("output_text") || PendingFields.Text(p["output_text"], out _));
+    }
+}
+
+/// <summary>Reads of scalar snapshot fields (Node <c>text</c> and <c>ms</c>).</summary>
+internal static class SnapshotText
+{
+    internal static string? Of(JsonObject s, string key) => PendingFields.Text(s[key], out var v) ? v : null;
+
+    internal static long? PositiveInt(JsonObject s, string key) => PendingFields.SafeInt(s[key], 1, out var v) ? (long)v : null;
+
+    /// <summary>A nonnegative whole number, 0 when absent or not one.</summary>
+    internal static long Count(JsonObject s, string key) => PendingFields.Number(s[key], out var v) && v > 0 ? (long)v : 0;
+}
+
+/// <summary>The provider/response ID pairs a snapshot lists.</summary>
+internal static class SnapshotSeen
+{
+    internal static IEnumerable<(string Provider, string Id)> Pairs(JsonObject s)
+    {
+        if (s["seen_response_ids"] is not JsonArray pairs) yield break;
+        foreach (var pair in pairs)
+        {
+            if (pair is JsonArray { Count: 2 } a && PendingFields.Text(a[0], out var provider) && PendingFields.Text(a[1], out var id)) yield return (provider, id);
+        }
+    }
+}
+
+/// <summary>The message context a snapshot carries, filled under the restoring call's own (Node <c>mergeAppMaps</c>).</summary>
+internal static class SnapshotContext
+{
+    /// <summary>The live context over the snapshot's keys it leaves unset; <c>library</c> is never taken from a snapshot.</summary>
+    internal static IReadOnlyDictionary<string, object?>? Merge(JsonObject snapshot, IReadOnlyDictionary<string, object?>? live)
+    {
+        if (snapshot["context"] is not JsonObject stored) return live;
+        var merged = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (key, value) in stored)
+        {
+            if (key != "library") merged[key] = Plain(value);
+        }
+        if (live is not null)
+        {
+            foreach (var (key, value) in live) merged[key] = value;
+        }
+        return merged.Count == 0 ? live : merged;
+    }
+
+    /// <summary>JSON for plain values (<see cref="JsonTree"/> forms); a number JSON cannot hold is null.</summary>
+    internal static JsonNode? FromPlain(object? value) => value switch
+    {
+        null => null,
+        string s => JsonValue.Create(s),
+        bool b => JsonValue.Create(b),
+        long l => JsonValue.Create(l),
+        int i => JsonValue.Create(i),
+        double d => double.IsFinite(d) ? JsonValue.Create(d) : null,
+        System.Numerics.BigInteger big => JsonNode.Parse(big.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        Dictionary<string, object?> o => new JsonObject(o.Select(p => KeyValuePair.Create(p.Key, FromPlain(p.Value)))),
+        List<object?> a => new JsonArray([.. a.Select(FromPlain)]),
+        _ => null,
+    };
+
+    internal static object? Plain(JsonNode? node) => node switch
+    {
+        null => null,
+        JsonObject o => o.ToDictionary(p => p.Key, p => Plain(p.Value), StringComparer.Ordinal),
+        JsonArray a => a.Select(Plain).ToList(),
+        JsonValue v => v.GetValueKind() switch
+        {
+            System.Text.Json.JsonValueKind.String => v.GetValue<string>(),
+            System.Text.Json.JsonValueKind.True => true,
+            System.Text.Json.JsonValueKind.False => false,
+            System.Text.Json.JsonValueKind.Number => long.TryParse(v.ToJsonString(), out var l) ? l : double.Parse(v.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture),
+            _ => null,
+        },
+        _ => null,
+    };
+}
