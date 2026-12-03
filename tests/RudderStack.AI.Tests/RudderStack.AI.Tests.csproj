@@ -12,5 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/RudderStack.AI/RudderStack.AI.csproj" />
+    <ProjectReference Include="../RudderStack.AI.TestKit/RudderStack.AI.TestKit.csproj" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,27 @@
+using System.Text.Json.Nodes;
+
+namespace RudderStack.AI.TestKit;
+
+/// <summary>One track call as the RudderStack client would send it.</summary>
+/// <param name="UserId">The <c>userId</c>, or null when unset.</param>
+/// <param name="AnonymousId">The <c>anonymousId</c>, or null when unset.</param>
+/// <param name="Event">The event name.</param>
+/// <param name="Properties">The event properties.</param>
+/// <param name="Context">The message context, <c>wrapperLibrary</c> included.</param>
+/// <param name="Timestamp">The message timestamp (ISO 8601), or null when unset.</param>
+public sealed record RecordedTrack(
+    string? UserId, string? AnonymousId, string Event, JsonObject Properties, JsonObject Context, string? Timestamp)
+{
+    /// <summary>The message as JSON (<c>userId</c>, <c>anonymousId</c>, <c>event</c>, <c>properties</c>, <c>context</c>, <c>timestamp</c>); unset fields are left out.</summary>
+    public JsonObject ToWire()
+    {
+        var wire = new JsonObject();
+        if (UserId is not null) wire["userId"] = UserId;
+        if (AnonymousId is not null) wire["anonymousId"] = AnonymousId;
+        wire["event"] = Event;
+        wire["properties"] = Properties.DeepClone();
+        wire["context"] = Context.DeepClone();
+        if (Timestamp is not null) wire["timestamp"] = Timestamp;
+        return wire;
+    }
+}

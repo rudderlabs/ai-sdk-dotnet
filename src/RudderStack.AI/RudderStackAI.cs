@@ -11,4 +11,9 @@ public static partial class RudderStackAI
 
     /// <summary>Anonymous ID used for events with no user or anonymous identity.</summary>
     public const string SystemAnonymousId = "ai_system";
+
+    // Clears all process-wide SDK state so each test starts clean; empty until the SDK holds state.
+    internal static void ResetForTests()
+    {
+    }
 }
