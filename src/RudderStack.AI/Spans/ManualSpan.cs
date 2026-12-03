@@ -75,9 +75,11 @@ internal sealed class ManualSpan : ISpan
     private void Merge(IReadOnlyDictionary<string, object?>? values)
     {
         if (values is null) return;
+        // The app's enumerator runs outside the lock: it may touch this span from another thread.
+        var copy = values.ToList();
         lock (gate)
         {
-            foreach (var (key, value) in values) attributes[key] = value;
+            foreach (var (key, value) in copy) attributes[key] = value;
         }
     }
 

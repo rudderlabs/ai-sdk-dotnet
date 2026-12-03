@@ -68,6 +68,70 @@ public sealed class SpansTests : IDisposable
     }
 
     [Fact]
+    public void TruncateToFit_TwentyThousandShortStrings_IsFast()
+    {
+        var values = Enumerable.Range(0, 20_000).Select(i => (object?)new Dictionary<string, object?> { ["stringValue"] = "row-" + i }).ToList();
+        var otlp = new Dictionary<string, object?> { ["values"] = values };
+        var room = JsonSerializer.SerializeToUtf8Bytes(otlp).Length + 1_000;
+        values.Add(new Dictionary<string, object?> { ["stringValue"] = new string('x', 5_000) });
+        var clock = Stopwatch.StartNew();
+
+        var (truncated, fits) = SpanMessage.TruncateToFit(otlp, () => JsonSerializer.SerializeToUtf8Bytes(otlp).Length, room);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
+        Assert.True(truncated);
+        Assert.True(fits);
+    }
+
+    [Fact]
+    public void TruncateToFit_CutsLongestFirst()
+    {
+        static Dictionary<string, object?> Str(int n) => new() { ["stringValue"] = new string('a', n) };
+        var a = Str(1000);
+        var b = Str(2000);
+        var otlp = new Dictionary<string, object?> { ["values"] = new List<object?> { a, b } };
+
+        var (truncated, fits) = SpanMessage.TruncateToFit(otlp, () => JsonSerializer.SerializeToUtf8Bytes(otlp).Length, 1500);
+
+        Assert.True(truncated && fits);
+        Assert.Equal(new string('a', 1000), a["stringValue"]);
+        Assert.EndsWith("...[truncated]", (string)b["stringValue"]!);
+    }
+
+    [Fact]
+    public async Task SetAttributes_EnumeratorTouchingTheSameSpan_DoesNotDeadlock()
+    {
+        Captured.Configure(o => o.EmitSpans = true);
+        var span = Start("t");
+        var values = new TouchingAttributes(() => Task.Run(() => span.SetAttributes(new Dictionary<string, object?> { ["other"] = 1 }), TestContext.Current.CancellationToken).Wait(TestContext.Current.CancellationToken));
+
+        var run = Task.Run(() => span.SetAttributes(values), TestContext.Current.CancellationToken);
+
+        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)));
+        span.End();
+    }
+
+    private sealed class TouchingAttributes(Action touch) : IReadOnlyDictionary<string, object?>
+    {
+        private readonly Dictionary<string, object?> inner = new() { ["k"] = "v" };
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            touch();
+            return inner.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public int Count => inner.Count;
+        public IEnumerable<string> Keys => inner.Keys;
+        public IEnumerable<object?> Values => inner.Values;
+        public object? this[string key] => inner[key];
+        public bool ContainsKey(string key) => inner.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) => inner.TryGetValue(key, out value);
+    }
+
+    [Fact]
     public void Spans_Off_NoEvents()
     {
         var recorder = Captured.Configure();

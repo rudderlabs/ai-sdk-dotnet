@@ -36,27 +36,32 @@ internal static class BackgroundRunner
             return null;
         }
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool full;
         lock (Gate)
         {
-            if (Queue.Count >= MaxQueued)
+            full = Queue.Count >= MaxQueued;
+            if (!full)
             {
-                Warnings.Once(
-                    "classify-dropped",
-                    $"classification and evaluation queue full ({MaxQueued} waiting); interactions are left unlabelled",
-                    DropWarningEvery);
-                return null;
+                Queue.Enqueue(async () =>
+                {
+                    try
+                    {
+                        await job().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        done.TrySetResult();
+                    }
+                });
             }
-            Queue.Enqueue(async () =>
-            {
-                try
-                {
-                    await job().ConfigureAwait(false);
-                }
-                finally
-                {
-                    done.TrySetResult();
-                }
-            });
+        }
+        if (full)
+        {
+            Warnings.Once(
+                "classify-dropped",
+                $"classification and evaluation queue full ({MaxQueued} waiting); interactions are left unlabelled",
+                DropWarningEvery);
+            return null;
         }
         FlushCoordinator.TrackPending(done.Task);
         Pump();

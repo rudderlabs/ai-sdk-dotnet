@@ -258,31 +258,26 @@ internal static class SpanMessage
         var holders = new List<Dictionary<string, object?>>();
         CollectStrings(otlp, holders);
         var suffixBytes = Encoding.UTF8.GetByteCount(Truncation);
-        for (var i = 0; i < 1000 && size > max; i++)
+        // Longest first, earliest in traversal order on a tie; strings at the floor can never be cut, so they never enter.
+        var queue = new PriorityQueue<(Dictionary<string, object?> Holder, int Bytes), (int NegBytes, int Index)>();
+        for (var h = 0; h < holders.Count; h++)
         {
-            Dictionary<string, object?>? longest = null;
-            var longestBytes = -1;
-            foreach (var holder in holders)
-            {
-                var bytes = Encoding.UTF8.GetByteCount((string)holder["stringValue"]!);
-                if (bytes > longestBytes)
-                {
-                    longest = holder;
-                    longestBytes = bytes;
-                }
-            }
-            if (longest is null || longestBytes <= MinValueBytes) break;
+            var bytes = Encoding.UTF8.GetByteCount((string)holders[h]["stringValue"]!);
+            if (bytes > MinValueBytes) queue.Enqueue((holders[h], bytes), (-bytes, h));
+        }
+        var order = new Dictionary<Dictionary<string, object?>, int>(ReferenceEqualityComparer.Instance);
+        for (var h = 0; h < holders.Count; h++) order[holders[h]] = h;
+        for (var i = 0; i < 1000 && size > max && queue.Count > 0; i++)
+        {
+            var (longest, longestBytes) = queue.Dequeue();
             var target = Math.Max(MinValueBytes, longestBytes - (size - max) - suffixBytes);
             var shortened = CutUtf8((string)longest["stringValue"]!, target) + Truncation;
-            if (Encoding.UTF8.GetByteCount(shortened) >= longestBytes)
-            {
-                // At the floor already: stop considering it so the loop makes progress.
-                holders.Remove(longest);
-                continue;
-            }
+            var shortenedBytes = Encoding.UTF8.GetByteCount(shortened);
+            if (shortenedBytes >= longestBytes) continue; // At the floor already: dropped so the loop makes progress.
             longest["stringValue"] = shortened;
             truncated = true;
             size = measure();
+            if (shortenedBytes > MinValueBytes) queue.Enqueue((longest, shortenedBytes), (-shortenedBytes, order[longest]));
         }
         return (truncated, size <= max);
     }
