@@ -41,7 +41,14 @@ public static partial class RudderStackAI
             var next = previous.Clone();
             configure(next);
             var validated = OptionsValidator.Validate(next);
+            // Like Node (config.ts: `if ('prices' in options) registerPrices(...)`), prices merge into the registered
+            // ones only when this call sets them, so a later Configure never revives prices ClearPrices removed. Unlike
+            // Node, they are validated before anything changes.
+            var prices = !ReferenceEquals(next.Prices, previous.Prices) && validated.Prices is { } table
+                ? PriceRegistry.Entries(table, nameof(AIOptions.Prices))
+                : null;
             Volatile.Write(ref options, validated);
+            if (prices is not null) PriceRegistry.Publish(prices);
 
             if (!Equals(previous.OnError, validated.OnError)) ErrorReporter.Rearm();
             else if (!ReferenceEquals(previous.Classifier, validated.Classifier)) ErrorReporter.Rearm(ErrorKind.UserCallback);
@@ -62,5 +69,6 @@ public static partial class RudderStackAI
         Warnings.ResetForTests();
         DebugLog.ResetForTests();
         Ambient.ResetForTests();
+        PriceRegistry.ResetForTests();
     }
 }

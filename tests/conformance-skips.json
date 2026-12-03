@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "fixture": "classify-errors-v0.1.json",
+    "case": "MaxTurnsExceededError",
+    "reason": "no .NET counterpart: the OpenAI Agents SDK turn-limit exception has no .NET equivalent (Go skips it too)"
+  },
+  {
+    "fixture": "classify-errors-v0.1.json",
+    "case": "LengthFinishReasonError",
+    "reason": "no .NET counterpart: the OpenAI SDK parse helpers' length-finish exception has no .NET equivalent (Go skips it too)"
+  },
+  {
+    "fixture": "classify-errors-v0.1.json",
+    "case": "ContentFilterFinishReasonError",
+    "reason": "no .NET counterpart: the OpenAI SDK parse helpers' content-filter exception has no .NET equivalent (Go skips it too)"
+  }
+]
