@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>RudderStack.AI</PackageId>
+    <RootNamespace>RudderStack.AI</RootNamespace>
+    <Description>RudderStack AI events for .NET: interactions, tasks, tracking helpers and privacy controls.</Description>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="packageIcon.png" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

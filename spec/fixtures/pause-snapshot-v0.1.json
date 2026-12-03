@@ -1,0 +1,41 @@
+{
+  "description": "Since v0.4. Provider/response ID pairs in pause snapshots use UTF-16 code-unit order in every SDK, and survive JSON restoration.",
+  "calls": [
+    [
+      "z",
+      ""
+    ],
+    [
+      "z",
+      "😀"
+    ],
+    [
+      "a",
+      "same"
+    ]
+  ],
+  "seen_response_ids": [
+    [
+      "a",
+      "same"
+    ],
+    [
+      "z",
+      "😀"
+    ],
+    [
+      "z",
+      ""
+    ]
+  ],
+  "sdk_span_snapshot": {
+    "sdk_trace_id": "1234567890abcdef1234567890abcdef",
+    "pending_calls": [
+      {
+        "span_id": "0000000000000001",
+        "call_event_pending": true
+      }
+    ],
+    "expected_replayed_spans": 0
+  }
+}

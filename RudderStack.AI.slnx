@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RudderStack.AI/RudderStack.AI.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RudderStack.AI.Tests/RudderStack.AI.Tests.csproj" />
+  </Folder>
+</Solution>
