@@ -47,12 +47,14 @@ public sealed class ToolEventRulesTests : IDisposable
     public void Interaction_ReentrantRecordToolCall_DeclaredEventSentOnce()
     {
         Interaction? interaction = null;
+        var runs = 0;
         var recorder = Rules(new()
         {
             ["lookup"] = new("looked_up")
             {
                 Properties = (_, _) =>
                 {
+                    runs++;
                     interaction!.RecordToolCall(new ToolCall { Id = "t1", Name = "lookup", Error = false });
                     interaction.RecordToolResult(new ToolResult { Id = "t1", Error = false });
                     return new Dictionary<string, object?> { ["k"] = "v" };
@@ -64,8 +66,78 @@ public sealed class ToolEventRulesTests : IDisposable
         interaction.RecordToolCall(new ToolCall { Id = "t1", Name = "lookup", Error = false });
         interaction.End();
 
+        Assert.Equal(1, runs);
         Assert.Equal("v", (string?)Assert.Single(recorder.Named("looked_up"))["k"]);
         Assert.Equal(1, (long)recorder.Response()["tool_call_count"]!);
+    }
+
+    [Fact]
+    public async Task Interaction_ReentrantRecordToolCallFromAnotherThread_DeclaredEventSentOnce()
+    {
+        Interaction? interaction = null;
+        var runs = 0;
+        var recorder = Rules(new()
+        {
+            ["lookup"] = new("looked_up")
+            {
+                Properties = (_, _) =>
+                {
+                    Interlocked.Increment(ref runs);
+                    RecordFromAnotherThread(interaction!);
+                    return new Dictionary<string, object?> { ["k"] = "v" };
+                },
+            },
+        });
+        interaction = Start();
+
+        await Task.Run(() => interaction.RecordToolCall(new ToolCall { Id = "t1", Name = "lookup", Error = false }), TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        interaction.End();
+
+        Assert.Equal(1, runs);
+        Assert.Equal("v", (string?)Assert.Single(recorder.Named("looked_up"))["k"]);
+        Assert.Equal(1, (long)recorder.Response()["tool_call_count"]!);
+    }
+
+    [Fact]
+    public async Task End_WhileAnotherThreadDrains_FlushWaitsForEveryEvent()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var recorder = Rules(new()
+        {
+            ["lookup"] = new("looked_up")
+            {
+                When = (_, _) =>
+                {
+                    entered.Set();
+                    release.Wait();
+                    return true;
+                },
+            },
+        });
+        var interaction = Start();
+        var token = TestContext.Current.CancellationToken;
+
+        var drainer = Task.Run(() => interaction.RecordToolCall(new ToolCall { Id = "t1", Name = "lookup", Error = false }), token);
+        Task<bool> flush;
+        try
+        {
+            entered.Wait(token);
+            await Task.Run(() => interaction.End(), token);
+            flush = RudderStackAI.FlushAsync(ct: token);
+            // Still waiting on the blocked drainer, which holds the tool event and the answer.
+            Assert.NotSame(flush, await Task.WhenAny(flush, Task.Delay(TimeSpan.FromMilliseconds(300), token)));
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(await flush);
+        Assert.Single(recorder.Named("looked_up"));
+        Assert.Equal(1, (long)recorder.Response()["tool_call_count"]!);
+        await drainer;
     }
 
     [Fact]
@@ -121,9 +193,10 @@ public sealed class ToolEventRulesTests : IDisposable
         Assert.False(groups["b"].ContainsKey("error_types"));
     }
 
-    // Spec (FIXTURE-FORMAT.md): duration_ms sums the measured calls; measured_count says how many of call_count were.
+    // Node and the spec (FIXTURE-FORMAT.md): duration_ms sums the measured calls, measured_count says how many of
+    // call_count were, max_duration_ms is the longest; a group with none measured has neither.
     [Fact]
-    public void ToolBreakdown_DurationOnlyWhenAllMeasured()
+    public void ToolBreakdown_DurationSumsMeasuredCalls()
     {
         var recorder = Captured.Configure(o => o.ToolBreakdown = true);
         var interaction = Start();
@@ -283,6 +356,35 @@ public sealed class ToolEventRulesTests : IDisposable
         Assert.Equal("success", (string?)e["tool_status"]);
         Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(big).LongLength, (long)e["result_size_bytes"]!);
     }
+
+    [Fact]
+    public void ValueSize_NestedPastMaxDepth_UnknownNotStackOverflow()
+    {
+        object? deep = "x";
+        for (var n = 0; n < 100_000; n++) deep = new List<object?> { deep };
+        object? shallow = "x";
+        for (var n = 0; n < 32; n++) shallow = new List<object?> { shallow };
+        long? deepSize = -1, shallowSize = -1;
+
+        // A thread with the default stack: without the depth cap this overflows it and kills the process.
+        var thread = new Thread(() =>
+        {
+            deepSize = ValueSize.Of(deep);
+            shallowSize = ValueSize.Of(shallow);
+        });
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
+        Assert.Null(deepSize);
+        Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(shallow).LongLength, shallowSize);
+    }
+
+    // From another thread: Monitor is reentrant, so only another thread shows a lock held around app code.
+    private static void RecordFromAnotherThread(Interaction interaction) => Task.Run(() =>
+    {
+        interaction.RecordToolCall(new ToolCall { Id = "t1", Name = "lookup", Error = false });
+        interaction.RecordToolResult(new ToolResult { Id = "t1", Error = false });
+    }).Wait();
 
     private Recorder Rules(Dictionary<string, ToolEventRule> rules) => Captured.Configure(o =>
     {

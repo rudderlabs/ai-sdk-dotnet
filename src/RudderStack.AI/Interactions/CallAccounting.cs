@@ -122,7 +122,7 @@ internal sealed class CallAccounting
 {
     // Response keys this interaction saw; a null value is a key from an earlier segment (counted, no record).
     private readonly Dictionary<string, RecordedCall?> seen = new(StringComparer.Ordinal);
-    private readonly List<string> seenOrder = [];
+    private readonly LinkedList<string> seenOrder = new();
 
     internal List<RecordedCall> Calls { get; } = [];
 
@@ -156,13 +156,71 @@ internal sealed class CallAccounting
 
     internal static string ResponseKey(string? provider, string responseId) => (provider ?? "") + '\u0001' + responseId;
 
-    /// <summary>True when <paramref name="key"/> was seen; <paramref name="earlier"/> is null for an earlier segment's key.</summary>
-    internal bool TrySeen(string key, out RecordedCall? earlier) => seen.TryGetValue(key, out earlier);
+    /// <summary>
+    /// The call a report joins: the one counted under its response key (<c>Counted</c>; null when an earlier segment
+    /// counted it), else the other source's unmatched twin. <paramref name="agentName"/> is the report's own.
+    /// </summary>
+    internal (RecordedCall? Call, bool Counted) Match(string? responseKey, RecordedCall report, string? agentName) =>
+        responseKey is not null && seen.TryGetValue(responseKey, out var earlier)
+            ? (earlier, true)
+            : (Twin(report.Provider, report.RawModel, agentName, report.ResponseId, report.FromSpan, report.StartedAt, report.EndedAt), false);
 
-    internal bool HasResponse(string? provider, string responseId) => seen.ContainsKey(ResponseKey(provider, responseId));
+    /// <summary>Whether <paramref name="call"/> is the other source's report of the same call, not merged yet.</summary>
+    internal static bool IsTwin(RecordedCall call, bool fromSpan) => call.FromSpan != fromSpan && !call.Matched;
+
+    /// <summary>Whether a repeat of <paramref name="earlier"/> adds metadata it lacks or changes its flags.</summary>
+    internal static bool Enriches(RecordedCall earlier, RecordedCall report) =>
+        (report.AgentName is not null && earlier.AgentName is null) ||
+        (report.CallPurpose is not null && earlier.CallPurpose is null) ||
+        (report.FallbackUsed is { } f && f != earlier.FallbackUsed) ||
+        (report.Byok is { } b && b != earlier.Byok);
+
+    /// <summary>
+    /// Joins a report with the call it matched (Node <c>#recordCall</c>): fills the report's metadata from it (a twin
+    /// keeps its own flags, a repeat takes the new ones) and decides the credits basis and whether the hook prices it.
+    /// </summary>
+    internal static CallJoin Join(RecordedCall? retained, RecordedCall report, decimal? credits)
+    {
+        var twin = retained is not null && IsTwin(retained, report.FromSpan);
+        report.AgentName = retained?.AgentName ?? report.AgentName;
+        report.CallPurpose = retained?.CallPurpose ?? report.CallPurpose;
+        report.FallbackUsed = twin ? retained!.FallbackUsed ?? report.FallbackUsed : report.FallbackUsed ?? retained?.FallbackUsed;
+        report.Byok = twin ? retained!.Byok ?? report.Byok : report.Byok ?? retained?.Byok;
+        var replacesTwin = twin && report.UsageKnown && report.ErrorType is null &&
+            (!report.FromSpan || (!retained!.UsageKnown && retained.ErrorType is null));
+        var repeat = retained is not null && !twin;
+        var basis = replacesTwin ? report : retained ?? report;
+        if (repeat && basis.ErrorType == "cancelled") credits = null;
+        var creditsExplicit = credits is not null;
+        if (credits is null && basis.ErrorType is not null && retained?.CreditsExplicit == true)
+        {
+            credits = retained.Credits;
+            if (repeat) creditsExplicit = true;
+        }
+        var runHook = credits is null && (replacesTwin || retained?.CreditsExplicit != true) && basis.ErrorType is null && basis.UsageKnown &&
+            (repeat || report.ErrorType is null);
+        return new CallJoin(repeat, replacesTwin, credits, creditsExplicit, runHook);
+    }
+
+    /// <summary>A repeat (or a report counted meanwhile) fills what <paramref name="earlier"/> lacks; <paramref name="priced"/> when the hook ran.</summary>
+    internal static void Enrich(RecordedCall earlier, RecordedCall report, bool repeat, bool priced)
+    {
+        earlier.AgentName ??= report.AgentName;
+        earlier.CallPurpose ??= report.CallPurpose;
+        if (!repeat)
+        {
+            earlier.FallbackUsed = report.FallbackUsed ?? earlier.FallbackUsed;
+            earlier.Byok = report.Byok ?? earlier.Byok;
+        }
+        if (!earlier.CreditsExplicit)
+        {
+            earlier.Credits = repeat || priced ? report.Credits : earlier.Credits ?? report.Credits;
+            earlier.CreditsExplicit = report.CreditsExplicit;
+        }
+    }
 
     /// <summary>The other source's unmatched report of the same call: same provider, compatible model and agent, overlapping window.</summary>
-    internal RecordedCall? Twin(string? provider, string? model, string? agentName, string? responseId, bool fromSpan, DateTimeOffset startedAt, DateTimeOffset endedAt)
+    private RecordedCall? Twin(string? provider, string? model, string? agentName, string? responseId, bool fromSpan, DateTimeOffset startedAt, DateTimeOffset endedAt)
     {
         RecordedCall? best = null;
         var bestDistance = double.MaxValue;
@@ -249,7 +307,7 @@ internal sealed class CallAccounting
             return null;
         }
         var errorType = Last?.ErrorType ?? (Last is null ? null : FinishError(Last));
-        return errorType is not null && errorType != "app_error" ? (InteractionState.StatusFor(errorType), errorType) : null;
+        return errorType is not null && errorType != "app_error" ? (ErrorClassifier.StatusFor(errorType), errorType) : null;
     }
 
     /// <summary>The error type a call's finish reason gives the answer; an accepted cap gives none.</summary>
@@ -340,22 +398,15 @@ internal sealed class CallAccounting
 
     private void AdmitSeen(string key, RecordedCall call, int max)
     {
-        // Keys from completed segments yield to the current segment's, oldest first.
-        if (seen.Count >= max)
+        // Keys from completed segments yield to the current segment's; they are the oldest, so at the front.
+        while (seen.Count >= max && seenOrder.First is { } oldest && seen[oldest.Value] is null)
         {
-            foreach (var old in seenOrder.ToList())
-            {
-                if (seen.Count < max) break;
-                if (seen[old] is null)
-                {
-                    seen.Remove(old);
-                    seenOrder.Remove(old);
-                }
-            }
+            seen.Remove(oldest.Value);
+            seenOrder.RemoveFirst();
         }
         if (seen.Count < max || seen.ContainsKey(key))
         {
-            if (!seen.ContainsKey(key)) seenOrder.Add(key);
+            if (!seen.ContainsKey(key)) seenOrder.AddLast(key);
             seen[key] = call;
         }
     }
@@ -491,23 +542,16 @@ internal sealed class CallAccounting
     }
 }
 
+/// <summary>How a report joins the call it matched: a repeat or a twin that replaces it, and its credits.</summary>
+internal readonly record struct CallJoin(bool Repeat, bool ReplacesTwin, decimal? Credits, bool CreditsExplicit, bool RunHook);
+
 /// <summary>A status hint (Node <c>#outcome</c>): what <c>End</c> reports unless a call is recorded after it.</summary>
 internal readonly record struct OutcomeHint(string Status, string? ErrorType, string? PauseReason, int Calls);
 
 /// <summary>Sums that never overflow: token counts saturate, costs are unknown when they would overflow.</summary>
 internal static class Totals
 {
-    internal static long Add(long a, long b)
-    {
-        try
-        {
-            return checked(a + b);
-        }
-        catch (OverflowException)
-        {
-            return a > 0 ? long.MaxValue : 0;
-        }
-    }
+    internal static long Add(long a, long b) => b > 0 && a > long.MaxValue - b ? long.MaxValue : a + b;
 
     internal static decimal? Sum(IEnumerable<decimal?> values)
     {

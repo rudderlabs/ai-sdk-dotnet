@@ -20,7 +20,17 @@ public static partial class RudderStackAI
     public static Interaction StartInteraction(InteractionOptions? options = null)
     {
         options ??= new InteractionOptions();
-        var interaction = new Interaction(options);
+        Interaction interaction;
+        try
+        {
+            interaction = new Interaction(options);
+        }
+        catch (Exception ex)
+        {
+            // The app's work still runs; this interaction sends nothing.
+            ErrorReporter.Report(ErrorKind.Internal, "StartInteraction", ex);
+            return Interaction.Fallback();
+        }
         if (options.EmitPrompt && interaction.Trigger == "user")
         {
             interaction.EmitPrompt(options.PromptText, options.InputMethod, options.AttachmentCount, options.AttachmentTypes);
@@ -46,22 +56,21 @@ public static partial class RudderStackAI
     public static async Task<T> RunInteractionAsync<T>(InteractionOptions? options, Func<Interaction, Task<T>> fn)
     {
         ArgumentNullException.ThrowIfNull(fn);
-        using (UseContext(ContextOf(options)))
+        // The options fill in from the enclosing context; inside, the interaction's own scope is current.
+        Interaction interaction;
+        using (UseContext(ContextOf(options))) interaction = StartInteraction(options);
+        T result;
+        try
         {
-            var interaction = StartInteraction(options);
-            T result;
-            try
-            {
-                result = await interaction.RunAsync(() => fn(interaction)).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                interaction.EndWithError(ex);
-                throw;
-            }
-            interaction.EndAfterRun();
-            return result;
+            result = await interaction.RunAsync(() => fn(interaction)).ConfigureAwait(false);
         }
+        catch (Exception ex)
+        {
+            interaction.EndWithError(ex);
+            throw;
+        }
+        interaction.EndAfterRun();
+        return result;
     }
 
     /// <summary>
@@ -101,18 +110,15 @@ public static partial class RudderStackAI
         Interaction interaction;
         IAsyncEnumerable<T> source;
         // No yield inside the scopes: a value set in an iterator does not survive its yield.
-        using (UseContext(ContextOf(options)))
+        using (UseContext(ContextOf(options))) interaction = StartInteraction(options);
+        try
         {
-            interaction = StartInteraction(options);
-            try
-            {
-                using (interaction.Activate()) source = fn(interaction);
-            }
-            catch (Exception ex)
-            {
-                interaction.EndWithError(ex);
-                throw;
-            }
+            using (interaction.Activate()) source = fn(interaction);
+        }
+        catch (Exception ex)
+        {
+            interaction.EndWithError(ex);
+            throw;
         }
         await foreach (var item in interaction.Bind(source).WithCancellation(token).ConfigureAwait(false)) yield return item;
     }

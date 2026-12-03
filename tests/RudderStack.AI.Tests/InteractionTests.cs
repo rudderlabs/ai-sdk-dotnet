@@ -373,6 +373,235 @@ public sealed class InteractionTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task CurrentContext_InsideInteraction_IsItsOwnScope()
+    {
+        Captured.Configure();
+        using (RudderStackAI.UseContext(new AIContextValues { Feature = "outer" }))
+        {
+            var ambient = RudderStackAI.CurrentContext;
+            Interaction? run = null;
+            var inRun = await RudderStackAI.RunInteractionAsync(new() { CookieHeader = UserCookie }, i =>
+            {
+                run = i;
+                return Task.FromResult(RudderStackAI.CurrentContext);
+            });
+            AssertScope(run!, inRun);
+            Assert.Equal("outer", inRun!.Feature); // filled in from the enclosing context when it was created
+            Assert.Same(ambient, RudderStackAI.CurrentContext);
+
+            var started = RudderStackAI.StartInteraction(new() { CookieHeader = UserCookie, Feature = "own" });
+            var inStarted = await started.RunAsync(() => Task.FromResult(RudderStackAI.CurrentContext));
+            started.End();
+            AssertScope(started, inStarted);
+            Assert.Equal("own", inStarted!.Feature);
+            Assert.Same(ambient, RudderStackAI.CurrentContext);
+
+            var bound = RudderStackAI.StartInteraction(new() { CookieHeader = UserCookie });
+            var inStream = new List<AIContextValues?>();
+            await foreach (var item in bound.Bind(Contexts())) inStream.Add(item);
+            AssertScope(bound, Assert.Single(inStream));
+            Assert.Same(ambient, RudderStackAI.CurrentContext);
+        }
+
+        static async IAsyncEnumerable<AIContextValues?> Contexts()
+        {
+            await Task.Yield();
+            yield return RudderStackAI.CurrentContext;
+        }
+
+        static void AssertScope(Interaction interaction, AIContextValues? scope)
+        {
+            Assert.NotNull(scope);
+            Assert.Equal(interaction.ConversationId, scope.ConversationId);
+            Assert.Equal("usér_42 ✓", scope.UserId);
+            Assert.False(scope.IdentityFromCookies);
+        }
+    }
+
+    [Fact]
+    public void MaxOpenInteractions_OverCap_UntrackedUntilOneEnds()
+    {
+        var errors = new List<ErrorInfo>();
+        var recorder = Captured.Configure(o =>
+        {
+            o.Limits = new Limits(MaxOpenInteractions: 2);
+            o.OnError = (_, info) => errors.Add(info);
+        });
+        var first = RudderStackAI.StartInteraction(new() { UserId = "u", Trigger = "system" });
+        RudderStackAI.StartInteraction(new() { UserId = "u", Trigger = "system" });
+
+        var over = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var overToo = RudderStackAI.StartInteraction(new() { UserId = "u", Trigger = "system" });
+        Assert.False(over.RecordCall(new LlmCall { Provider = "openai", Model = "m" }));
+        over.End();
+        overToo.End();
+        Assert.Empty(recorder.Tracks);
+        Assert.Equal("maxOpenInteractions", Assert.Single(errors, e => e.Kind == ErrorKind.LimitReached).Where);
+
+        first.End();
+        var freed = RudderStackAI.StartInteraction(new() { UserId = "u", Trigger = "system" });
+        Assert.True(freed.RecordCall(new LlmCall { Provider = "openai", Model = "m" }));
+        freed.End();
+
+        Assert.Equal([first.Id, freed.Id], recorder.Named("ai_response_received").Select(p => (string?)p["interaction_id"]));
+    }
+
+    [Fact]
+    public async Task StartInteraction_InternalFailure_UntrackedAndWorkStillRuns()
+    {
+        var errors = new List<ErrorInfo>();
+        var recorder = Captured.Configure(o => o.OnError = (_, info) => errors.Add(info));
+        RudderStackAI.Clock = new FailingClock();
+
+        var ran = await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, interaction =>
+        {
+            Assert.Same(interaction, RudderStackAI.CurrentInteraction);
+            Assert.False(interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m" }));
+            return Task.FromResult(true);
+        });
+        RudderStackAI.Clock = TimeProvider.System;
+
+        Assert.True(ran);
+        Assert.Empty(recorder.Tracks);
+        Assert.Equal("StartInteraction", Assert.Single(errors, e => e.Kind == ErrorKind.Internal).Where);
+    }
+
+    [Fact]
+    public async Task Interaction_CallbackReentryFromAnotherThread_NoDeadlock()
+    {
+        Interaction? interaction = null;
+        var recorder = Captured.Configure(o => o.Credits = _ =>
+        {
+            RecordToolFromAnotherThread(interaction!, "t1");
+            return 2;
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        await Task.Run(() => interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", InputTokens = 1 }))
+            .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        interaction.End();
+
+        var p = recorder.Response();
+        Assert.Equal(1, (long)p["tool_call_count"]!);
+        Assert.Equal(2, (double)p["total_credits"]!);
+    }
+
+    [Fact]
+    public async Task ToolResult_ConverterRecordsFromAnotherThread_NoDeadlock()
+    {
+        var recorder = Captured.Configure(o => o.EventRules = new Dictionary<string, ToolEventRule> { ["fetch"] = "fetched" });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var result = new Reentrant(interaction);
+
+        await Task.Run(() =>
+        {
+            interaction.RecordToolCall(new ToolCall { Id = "t1", Name = "fetch" });
+            interaction.RecordToolResult(new ToolResult { Id = "t1", Error = false, Result = result });
+        }, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        interaction.End();
+
+        Assert.Equal(2, (long)recorder.Response()["tool_call_count"]!);
+        Assert.Equal("success", (string?)Assert.Single(recorder.Named("fetched"))["tool_status"]);
+    }
+
+    [Fact]
+    public void RecordCall_ResponseId_DedupedPerProviderAcrossPause()
+    {
+        var recorder = Captured.Configure();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        Assert.True(interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", ResponseId = "r1" }));
+        Assert.False(interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", ResponseId = "r1" }));
+        Assert.True(interaction.RecordCall(new LlmCall { Provider = "anthropic", Model = "m", ResponseId = "r1" }));
+        interaction.End(new EndOptions { Status = "paused" });
+        Assert.False(interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", ResponseId = "r1" }));
+        Assert.True(interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", ResponseId = "r2" }));
+        interaction.End();
+
+        Assert.Equal([2L, 1L], recorder.Named("ai_response_received").Select(p => (long)p["llm_call_count"]!));
+    }
+
+    [Fact]
+    public void RecordCall_ReasoningTokens_CappedAtOutputTokens()
+    {
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", OutputTokens = 10, ReasoningTokens = 50 });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", OutputTokens = 10, ReasoningTokens = 4 });
+        interaction.End();
+
+        Assert.Equal(14, (long)recorder.Response()["total_reasoning_tokens"]!);
+        Assert.Equal([10L, 4L], recorder.Named("ai_llm_response_received").Select(p => (long)p["reasoning_tokens"]!));
+    }
+
+    [Fact]
+    public void RecordCall_CallIndex_CountsAggregatedCallsAcrossPause()
+    {
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m" });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", CallCount = 2 });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m" });
+        interaction.End(new EndOptions { Status = "paused" });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m" });
+        interaction.End();
+
+        Assert.Equal([1L, 2L, 4L, 5L], recorder.Named("ai_llm_response_received").Select(p => (long)p["call_index"]!));
+    }
+
+    [Fact]
+    public void RecordCall_WrapperAndSpanTwins_OneCallWithWrapperUsage()
+    {
+        var recorder = Captured.Configure();
+        var start = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000);
+        var span = new LlmCall { Provider = "openai", Model = "m", InputTokens = 100, OutputTokens = 50, StartedAt = start, EndedAt = start.AddSeconds(2), Integration = "tracing" };
+        var wrapper = new LlmCall { Provider = "openai", Model = "m", InputTokens = 10, OutputTokens = 5, StartedAt = start, EndedAt = start.AddSeconds(2) };
+
+        Assert.Equal([true, true], Answer(span, wrapper));
+        Assert.Equal([true, false], Answer(wrapper, span));
+
+        var answers = recorder.Named("ai_response_received");
+        Assert.All(answers, p =>
+        {
+            Assert.Equal(1, (long)p["llm_call_count"]!);
+            Assert.Equal(10, (long)p["total_input_tokens"]!);
+            Assert.Equal(5, (long)p["total_output_tokens"]!);
+        });
+
+        static bool[] Answer(LlmCall first, LlmCall second)
+        {
+            var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+            bool[] recorded = [interaction.RecordCall(first), interaction.RecordCall(second)];
+            interaction.End();
+            return recorded;
+        }
+    }
+
+    [Fact]
+    public void ResponseStatus_FollowsTheLastCall()
+    {
+        var recorder = Captured.Configure();
+
+        Answer(new LlmCall { Provider = "openai", Model = "m", ErrorType = "timeout" }, new LlmCall { Provider = "openai", Model = "m" });
+        Answer(new LlmCall { Provider = "openai", Model = "m" }, new LlmCall { Provider = "openai", Model = "m", ErrorType = "rate_limit" });
+        Answer(new LlmCall { Provider = "openai", Model = "m" }, new LlmCall { Provider = "openai", Model = "m", FinishReason = "length" });
+
+        var answers = recorder.Named("ai_response_received");
+        Assert.Equal(["success", "error", "incomplete"], answers.Select(p => (string?)p["response_status"]));
+        Assert.Equal([null, "rate_limit", "length"], answers.Select(p => (string?)p["error_type"]));
+
+        static void Answer(LlmCall first, LlmCall last)
+        {
+            var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+            interaction.RecordCall(first);
+            interaction.RecordCall(last);
+            interaction.End();
+        }
+    }
+
     // --- carried from earlier tasks
 
     [Fact]
@@ -498,17 +727,18 @@ public sealed class InteractionTests : IDisposable
         Assert.Null(track["context"]!["nan"]);
     }
 
-    // TrackAction (a later task) resolves identity like this: the interaction's own setting sits between the call and the config.
+    // TrackAction (a later task) resolves identity like this: inside an interaction the ambient scope's
+    // IdentityFromCookies = false sits between the call's own setting and the config.
     [Fact]
     public async Task TrackAction_InsideInteraction_IdentityFromCookiesFollowsInteraction()
     {
         Captured.Configure();
 
         var inside = await RudderStackAI.RunInteractionAsync(
-            new() { IdentityFromCookies = false },
+            new(),
             _ => Task.FromResult(IdentityResolver.Resolve(new IdentityInputs { CookieHeader = UserCookie }, RudderStackAI.CurrentContext)));
         var explicitOn = await RudderStackAI.RunInteractionAsync(
-            new() { IdentityFromCookies = false },
+            new(),
             _ => Task.FromResult(IdentityResolver.Resolve(new IdentityInputs { CookieHeader = UserCookie, IdentityFromCookies = true }, RudderStackAI.CurrentContext)));
 
         Assert.Null(inside.UserId);
@@ -516,6 +746,35 @@ public sealed class InteractionTests : IDisposable
     }
 
     private static object UserMessage(string text) => new { role = "user", parts = new[] { new { type = "text", content = text } } };
+
+    // From another thread: Monitor is reentrant, so only another thread shows a lock held around app code.
+    private static void RecordToolFromAnotherThread(Interaction interaction, string id) =>
+        Task.Run(() => interaction.RecordToolCall(new ToolCall { Id = id, Name = "lookup" })).Wait();
+
+    [JsonConverter(typeof(ReentrantConverter))]
+    private sealed class Reentrant(Interaction interaction)
+    {
+        public Interaction Interaction { get; } = interaction;
+    }
+
+    private sealed class ReentrantConverter : JsonConverter<Reentrant>
+    {
+        public override Reentrant Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, Reentrant value, JsonSerializerOptions options)
+        {
+            RecordToolFromAnotherThread(value.Interaction, "t2");
+            writer.WriteStringValue("r");
+        }
+    }
+
+    private sealed class FailingClock : TimeProvider
+    {
+        private int failures = 1;
+
+        public override DateTimeOffset GetUtcNow() =>
+            Interlocked.Exchange(ref failures, 0) == 1 ? throw new InvalidOperationException("clock failed") : base.GetUtcNow();
+    }
 
     [JsonConverter(typeof(CountedConverter))]
     private sealed class Counted

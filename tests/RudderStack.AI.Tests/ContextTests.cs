@@ -193,19 +193,19 @@ public sealed class ContextTests : IDisposable
 
     // --- App context (message context)
 
-    public static TheoryData<string, bool> CutKinds() => new()
+    public static TheoryData<string, bool, string> CutKinds() => new()
     {
-        { "cycle", false },
-        { "cycle", true },
-        { "throwing_getter", false },
-        { "throwing_getter", true },
-        { "throwing_converter", false },
-        { "throwing_converter", true },
+        { "cycle", false, """{"keep":"x"}""" },
+        { "cycle", true, "{}" },
+        { "throwing_getter", false, """{"keep":"x","sessionId":{"Secret":null}}""" },
+        { "throwing_getter", true, """{"sessionId":{"Secret":null}}""" },
+        { "throwing_converter", false, """{"keep":"x","sessionId":null}""" },
+        { "throwing_converter", true, """{"sessionId":null}""" },
     };
 
     [Theory]
     [MemberData(nameof(CutKinds))]
-    public void AppContext_CutSessionIdKey_StillHidesCookieSession(string kind, bool onlySession)
+    public void AppContext_CutSessionIdKey_StillHidesCookieSession(string kind, bool onlySession, string expected)
     {
         var app = new Dictionary<string, object?>();
         if (!onlySession) app["keep"] = "x";
@@ -225,9 +225,7 @@ public sealed class ContextTests : IDisposable
             var sent = MessageContext.Build(context.Context, identity.SessionId);
 
             // The app's key hides the cookie session even when its value was cut (a cycle) or partly unreadable (a throw).
-            Assert.NotNull(sent);
-            Assert.Null((sent["sessionId"] as JsonValue)?.GetValue<long>());
-            Assert.Equal(!onlySession, sent.ContainsKey("keep"));
+            Assert.Equal(expected, sent?.ToJsonString());
         }
     }
 
