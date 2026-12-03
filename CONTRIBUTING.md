@@ -23,10 +23,23 @@ examples/                              runnable console examples
 
 ## Everyday commands
 
-| Command                              | What it does                         |
-| ------------------------------------ | ------------------------------------ |
-| `dotnet build -c Release`            | Builds every project                 |
-| `dotnet test --solution RudderStack.AI.slnx` | Runs every test project      |
+| Command | What it does |
+| --- | --- |
+| `dotnet build -c Release` | Builds every project |
+| `dotnet test --solution RudderStack.AI.slnx` | Runs every test project |
+| `dotnet format RudderStack.AI.slnx --verify-no-changes` | Checks formatting and code style (CI lint); drop `--verify-no-changes` to fix |
+| `dotnet test --solution RudderStack.AI.slnx -p:ProviderVersions=floor` (or `latest`) | Runs the tests with every provider range pinned to its floor or to the latest version tested; discard the `packages.lock.json` changes it makes |
+
+Line coverage of the packages, as CI measures it (CI fails below 90%; the report is in `coverage/`):
+
+```sh
+dotnet tool restore
+dotnet build RudderStack.AI.slnx
+dotnet dotnet-coverage collect --settings tests/coverage.settings.xml \
+  --include-files 'tests/*/bin/Debug/*/RudderStack.AI*.dll' \
+  --output-format cobertura --output coverage/coverage.cobertura.xml \
+  "dotnet test --solution RudderStack.AI.slnx --no-build"
+```
 
 ## Testing rules
 
@@ -37,7 +50,10 @@ examples/                              runnable console examples
 
 ## Dependencies
 
-Test, build and CI dependencies are pinned to exact versions, and GitHub Actions by full commit SHA with a version comment. Provider and transport dependencies of the packages ship as ranges with a tested floor. Versions live in `Directory.Packages.props`; `packages.lock.json` files are committed and CI restores with `--locked-mode`.
+Test, build and CI dependencies are pinned to exact versions (`[x.y.z]` in `Directory.Packages.props`, tools in `.config/dotnet-tools.json`), and GitHub Actions by full commit SHA with a version comment. Provider and transport dependencies of the packages (`RudderAnalytics`, `OpenAI`, `Microsoft.Extensions.AI.Abstractions`) ship as ranges with a tested floor. Versions live in `Directory.Packages.props`; `packages.lock.json` files are committed and CI restores with `--locked-mode`.
+
+- Apps inherit a range's floor as their minimum. CI's `floors` job fails a PR that raises one unless the PR has the `floor-bump` label; add it, then re-run the job, when the raise is deliberate. The floor must have every client API the packages use.
+- On `main` and release PRs, CI's `deps` job runs the tests with every range pinned to its floor and to the latest version tested (`<Package>Latest` in `Directory.Packages.props`). Raise floors together: one provider's floor can force another's up. Re-run `-p:ProviderVersions=floor` after any bump.
 
 ## Commits and pull requests
 

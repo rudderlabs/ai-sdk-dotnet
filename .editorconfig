@@ -18,3 +18,25 @@ trim_trailing_whitespace = false
 csharp_style_namespace_declarations = file_scoped:warning
 dotnet_analyzer_diagnostic.severity = warning
 dotnet_diagnostic.CA1707.severity = none
+
+# Style the code follows; CI's lint job enforces it with `dotnet format --verify-no-changes`.
+csharp_style_var_for_built_in_types = true
+csharp_style_var_when_type_is_apparent = true
+csharp_style_var_elsewhere = true
+csharp_prefer_braces = when_multiline
+csharp_style_expression_bodied_methods = true
+csharp_style_expression_bodied_constructors = true
+csharp_style_expression_bodied_operators = true
+csharp_style_expression_bodied_local_functions = true
+dotnet_style_prefer_conditional_expression_over_assignment = false
+dotnet_style_prefer_conditional_expression_over_return = false
+csharp_style_prefer_pattern_matching = false
+# One public namespace per package; folders only group files.
+dotnet_style_namespace_match_folder = false
+# Unused return values (`list.Remove(x)`, `builder.Append(...)`) need no `_ =` discard.
+dotnet_diagnostic.IDE0058.severity = none
+# JSON in string literals is test data; no `/*lang=json*/` markers.
+dotnet_diagnostic.JSON002.severity = none
+# A default (`_` or `default:`) arm covers the enum values a switch doesn't list.
+dotnet_diagnostic.IDE0010.severity = none
+dotnet_diagnostic.IDE0072.severity = none

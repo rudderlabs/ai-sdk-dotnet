@@ -4,13 +4,13 @@
     "net8.0": {
       "Microsoft.Extensions.TimeProvider.Testing": {
         "type": "Direct",
-        "requested": "[11.0.1, )",
+        "requested": "[11.0.1, 11.0.1]",
         "resolved": "11.0.1",
         "contentHash": "2lLxpcMnu31ZrNwJ3ypqNKlavMvkJ8LhSn9YMgSTxfuyXxJGCvDHdGEyAtlc9NrXVLDA7lcIDqv0T+RnWc4nsg=="
       },
       "Microsoft.NET.Test.Sdk": {
         "type": "Direct",
-        "requested": "[18.12.0, )",
+        "requested": "[18.12.0, 18.12.0]",
         "resolved": "18.12.0",
         "contentHash": "MdVkskM2ZCKSlNts5DIbz9MZidX7SwcXKBoBqY4XT91b30hAwC8PkjWbdGKRak6BKAD1BQqaZnh/SD0AJGoDCQ==",
         "dependencies": {
@@ -30,13 +30,13 @@
       },
       "xunit.runner.visualstudio": {
         "type": "Direct",
-        "requested": "[4.0.1, )",
+        "requested": "[4.0.1, 4.0.1]",
         "resolved": "4.0.1",
         "contentHash": "8CoAaZkniVekR1ycJyxn+hOz+6ZQCDPcoIsIs6ujd4WyFcBMlxGNU15Qb8Uxd4iO4UmOuETb0M6vzBbwX/mfLA=="
       },
       "xunit.v3": {
         "type": "Direct",
-        "requested": "[4.0.3, )",
+        "requested": "[4.0.3, 4.0.3]",
         "resolved": "4.0.3",
         "contentHash": "GxBopTuV5aU7NS0iE1P6I6YCQscIAP0iIyyZqZhs1c8Ry3cdiOouEtQQpX8cA7E1gEnKGRMNA+7NlhBy13AEyg==",
         "dependencies": {
@@ -234,14 +234,14 @@
       "rudderstack.ai.testkit": {
         "type": "Project",
         "dependencies": {
-          "JsonSchema.Net": "[8.0.5, )",
+          "JsonSchema.Net": "[8.0.5, 8.0.5]",
           "RudderAnalytics": "[2.0.3, 3.0.0)",
           "RudderStack.AI": "[0.0.0, )"
         }
       },
       "JsonSchema.Net": {
         "type": "CentralTransitive",
-        "requested": "[8.0.5, )",
+        "requested": "[8.0.5, 8.0.5]",
         "resolved": "8.0.5",
         "contentHash": "QoEqdoAUgAkbzuFAiHySjGuh8lJs8L8DxkEDGJLEebtlZ6+EbEr0wmYlidErSS2ASNFOModueb83DLNIRLqshg==",
         "dependencies": {

@@ -1,0 +1,125 @@
+name: Publish to NuGet
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish, e.g. v0.2.0'
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  DOTNET_NOLOGO: 'true'
+
+jobs:
+  build:
+    name: Test and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # The net8.0 test apps run on .NET 8 when the runner has it, else on the global.json SDK's runtime.
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.TAG }}
+
+      # No dependency cache in a publishing workflow: a poisoned cache could ship in the packages.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Check the tag matches the version
+        run: |
+          version="$(dotnet msbuild src/RudderStack.AI/RudderStack.AI.csproj -getProperty:Version)"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "::error::tag ${TAG} does not match the version ${version} in Directory.Build.props"
+            exit 1
+          fi
+
+      - name: Restore
+        run: dotnet restore RudderStack.AI.slnx --locked-mode
+
+      - name: Test
+        run: dotnet test --solution RudderStack.AI.slnx --no-restore
+
+      # EnablePackageValidation (Directory.Build.props) validates each package as it is packed.
+      - name: Pack
+        run: dotnet pack RudderStack.AI.slnx -c Release --no-restore -o artifacts
+
+      - name: Check each package's dependency ranges
+        run: python3 .github/scripts/check_packages.py nupkgs artifacts
+
+      - name: Build a consumer against the packed packages
+        run: dotnet build tests/PackageConsumer -p:RestorePackagesPath="${RUNNER_TEMP}/consumer-packages"
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Push to nuget.org
+    needs: build
+    # NuGet trusted publishing (OIDC) runs on a GitHub-hosted runner, as npm and PyPI do.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/RudderStack.AI
+    permissions:
+      id-token: write # NuGet trusted publishing: an OIDC token for a short-lived API key; no stored key
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: artifacts
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      # The key lasts an hour, so it is requested right before the push.
+      - name: Get a short-lived NuGet API key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # Every package and its symbols (.snupkg). --skip-duplicate makes a re-run skip versions already
+      # on nuget.org; a version with a pre-release suffix is a NuGet prerelease, never the latest stable.
+      - name: Push
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${NUGET_API_KEY}" --source https://api.nuget.org/v3/index.json --skip-duplicate

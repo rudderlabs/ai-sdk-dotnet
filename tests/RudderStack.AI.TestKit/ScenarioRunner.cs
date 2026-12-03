@@ -25,7 +25,10 @@ public sealed class ScenarioRunner(OpRegistry ops)
         var context = new StepContext(fixture, c, llm, ops);
 
         var config = json.TryGetProperty("config", out var cfg) && cfg.ValueKind == JsonValueKind.Object ? cfg : EmptyConfig;
-        if (ops.ConfigApplier is { } apply) await apply(context, config).ConfigureAwait(false);
+        if (ops.ConfigApplier is { } apply)
+        {
+            await apply(context, config).ConfigureAwait(false);
+        }
         else if (config.EnumerateObject().Any())
         {
             throw new InvalidOperationException(

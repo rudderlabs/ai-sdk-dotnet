@@ -1,0 +1,306 @@
+name: CI
+
+on:
+  push:
+    branches: ['main']
+  # No base-branch filter: stacked PRs target other feature branches and still need CI.
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  DOTNET_NOLOGO: 'true'
+  MIN_COVERAGE: 90
+  ACTIONLINT_VERSION: '1.7.12'
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  lint:
+    name: Format, code style and workflow lint
+    runs-on: arc-amd64
+    timeout-minutes: 15
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore
+        run: dotnet restore RudderStack.AI.slnx --locked-mode
+
+      - name: Check formatting and code style
+        run: dotnet format RudderStack.AI.slnx --verify-no-changes --no-restore
+
+      - name: Install actionlint
+        run: |
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl -fsSL -o "${archive}" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}" actionlint
+
+      - name: Lint workflows
+        run: '"${RUNNER_TEMP}/actionlint" -color'
+
+  test:
+    name: Unit tests (.NET ${{ matrix.dotnet }})
+    runs-on: arc-amd64
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        # PRs test the latest runtime; release PRs, main and manual runs test every supported one.
+        dotnet: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')) && '["8.0", "10.0"]' || '["10.0"]') }}
+    env:
+      DOTNET: ${{ matrix.dotnet }}
+      # The net8.0 test apps run on the .NET 10 runtime on the 10.0 leg; Minor is the default.
+      DOTNET_ROLL_FORWARD: ${{ matrix.dotnet == '10.0' && 'Major' || 'Minor' }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The SDK from global.json, plus the .NET 8 runtime (in its SDK) on the 8.0 leg.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          dotnet-version: ${{ matrix.dotnet == '8.0' && '8.0.x' || '' }}
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore
+        run: |
+          dotnet restore RudderStack.AI.slnx --locked-mode
+          dotnet tool restore
+
+      - name: Build
+        run: dotnet build RudderStack.AI.slnx --no-restore
+
+      # Instruments the shipped assemblies in each test project's output before the run (static, so
+      # x64 and arm64 count the same lines); tests/coverage.settings.xml leaves test assemblies out.
+      - name: Run unit tests with coverage
+        run: >-
+          dotnet dotnet-coverage collect --settings tests/coverage.settings.xml
+          --include-files 'tests/*/bin/Debug/*/RudderStack.AI*.dll'
+          --output-format cobertura --output coverage/coverage.cobertura.xml
+          "dotnet test --solution RudderStack.AI.slnx --no-build"
+
+      - name: Check coverage threshold
+        run: |
+          root="$(grep -m1 '<coverage ' coverage/coverage.cobertura.xml || true)"
+          covered="$(grep -o 'lines-covered="[0-9]*"' <<< "${root}" | tr -dc '0-9' || true)"
+          valid="$(grep -o 'lines-valid="[0-9]*"' <<< "${root}" | tr -dc '0-9' || true)"
+          if [ -z "${valid}" ] || [ "${valid}" -eq 0 ]; then
+            echo "::error::no coverage data in coverage/coverage.cobertura.xml"
+            exit 1
+          fi
+          total="$(awk -v c="${covered}" -v v="${valid}" 'BEGIN { printf "%.2f", 100 * c / v }')"
+          printf '### Coverage (.NET %s)\n| Metric | Covered |\n| --- | --- |\n| lines | %s%% (%s of %s) |\n' \
+            "${DOTNET}" "${total}" "${covered}" "${valid}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Total line coverage: ${total}% (minimum ${MIN_COVERAGE}%)"
+          awk -v t="${total}" -v min="${MIN_COVERAGE}" 'BEGIN { exit !(t >= min) }'
+
+      - name: Upload coverage report
+        if: always() && matrix.dotnet == '10.0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 14
+
+  floors:
+    name: Provider floors
+    # PRs only: compares the PR with its base.
+    if: github.event_name == 'pull_request'
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
+      pull-requests: read # the PR's current labels
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The PR merged into its base, plus the base as its first parent.
+          fetch-depth: 2
+
+      # The check evaluates Directory.Packages.props with MSBuild; it restores nothing.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Test the check
+        run: python3 .github/scripts/test_check_packages.py
+
+      - name: Check the provider floors in Directory.Packages.props
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          raised="$(python3 .github/scripts/check_packages.py floors HEAD^1 HEAD)"
+          if [ -z "${raised}" ]; then
+            echo "No provider floor rises."
+            exit 0
+          fi
+          echo "${raised}"
+          # The labels now, not the event's: re-running this job after adding the label passes.
+          pr="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H 'Accept: application/vnd.github+json' \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")"
+          if python3 -c 'import json, sys; sys.exit(0 if any(l["name"] == "floor-bump" for l in json.load(sys.stdin)["labels"]) else 1)' <<< "${pr}"; then
+            echo "::notice::The floor-bump label allows these raised floors."
+            exit 0
+          fi
+          echo "::error::Apps inherit these floors as minimums. Keep the old floors, or add the floor-bump label and re-run this job if the raise is deliberate (CONTRIBUTING.md, Dependencies)."
+          exit 1
+
+  deps:
+    name: Providers at ${{ matrix.versions }} versions
+    # Release PRs, main and manual runs only.
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
+    runs-on: arc-amd64
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    strategy:
+      fail-fast: false
+      matrix:
+        versions: ['floor', 'latest']
+    env:
+      # Read by Directory.Packages.props in every dotnet command (environment variables are MSBuild properties).
+      ProviderVersions: ${{ matrix.versions }}
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Not --locked-mode: the pinned providers change every project's graph.
+      - name: Restore with ${{ matrix.versions }} provider versions
+        run: dotnet restore RudderStack.AI.slnx
+
+      - name: Show resolved provider versions
+        run: |
+          dotnet list RudderStack.AI.slnx package --include-transitive --no-restore |
+            grep -E "^Project|> (RudderAnalytics|OpenAI|Microsoft\.Extensions\.AI\.Abstractions) "
+
+      - name: Run unit tests
+        run: dotnet test --solution RudderStack.AI.slnx --no-restore
+
+  pack:
+    name: Pack and package checks
+    runs-on: arc-amd64
+    timeout-minutes: 15
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore
+        run: dotnet restore RudderStack.AI.slnx --locked-mode
+
+      # EnablePackageValidation (Directory.Build.props) validates each package as it is packed.
+      - name: Pack
+        run: dotnet pack RudderStack.AI.slnx -c Release --no-restore -o artifacts
+
+      - name: Check each package's dependency ranges
+        run: python3 .github/scripts/check_packages.py nupkgs artifacts
+
+      # Apps get only the packages: a public type that exposes or needs an internal member fails here.
+      - name: Build a consumer against the packed packages
+        run: dotnet build tests/PackageConsumer -p:RestorePackagesPath="${RUNNER_TEMP}/consumer-packages"
+
+  vulnerable:
+    name: Vulnerable packages
+    runs-on: arc-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore
+        run: dotnet restore RudderStack.AI.slnx --locked-mode
+
+      - name: List vulnerable packages, transitive included
+        run: |
+          dotnet list RudderStack.AI.slnx package --vulnerable --include-transitive --no-restore | tee vulnerable.txt
+          if grep -q 'has the following vulnerable packages' vulnerable.txt; then
+            echo "::error::Vulnerable packages found (listed above)."
+            exit 1
+          fi

@@ -4,7 +4,7 @@
     "net8.0": {
       "JsonSchema.Net": {
         "type": "Direct",
-        "requested": "[8.0.5, )",
+        "requested": "[8.0.5, 8.0.5]",
         "resolved": "8.0.5",
         "contentHash": "QoEqdoAUgAkbzuFAiHySjGuh8lJs8L8DxkEDGJLEebtlZ6+EbEr0wmYlidErSS2ASNFOModueb83DLNIRLqshg==",
         "dependencies": {
