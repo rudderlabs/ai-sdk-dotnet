@@ -44,6 +44,13 @@ public sealed partial class RedactionTests : IDisposable
 
         Assert.Equal(expected, RudderStackAI.MaskText(input));
         Assert.Equal(new RedactResult(expected, Withheld: expected is null, TimedOut: false), Redactor.Apply(input, RudderStackAI.Options));
+        if (Environment.GetEnvironmentVariable(InvariantChild) is { Length: > 0 } marker)
+        {
+            // Run by Redaction_InvariantGlobalization_StillMasksOriginalView: the runtime has no NFKC, the SDK's table folds.
+            Assert.Equal("\uFF46", "\uFF46".Normalize(NormalizationForm.FormKC));
+            Assert.False(UnicodeFold.RuntimeHasNfkc);
+            File.AppendAllText(marker, name + "\n");
+        }
     }
 
     [Fact]
@@ -276,25 +283,14 @@ public sealed partial class RedactionTests : IDisposable
     public async Task Redaction_InvariantGlobalization_StillMasksOriginalView()
     {
         const string Text = "mail " + Email + ", " + FullwidthEmail + ", 4111\u200b1111 1111 1111, card \u00E94111 1111 1111 1111";
-        if (Environment.GetEnvironmentVariable(InvariantChild) == "1")
-        {
-            // Run by the parent below with DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1: NFKC is a no-op there.
-            Assert.Equal("\uFF46", "\uFF46".Normalize(NormalizationForm.FormKC));
-            var real = RudderStackAI.MaskText(Text);
-            UnicodeFold.Normalizer = s => s;
-            Assert.Equal(RudderStackAI.MaskText(Text), real);
-            Assert.StartsWith("mail [email], ", real, StringComparison.Ordinal);
-            return;
-        }
 
-        // Whatever the fold returns, nothing the text's own view masks is sent: no folding (as under invariant
-        // globalization), or tables that drop or garble every non-ASCII character. The last one hides the second card
-        // from the folded view.
+        // Whatever the fold returns, nothing the text's own view masks is sent: no folding, or tables that drop or
+        // garble every non-ASCII character. The last one hides the second card from the folded view.
         CaptureErrors();
         foreach (var fold in new Func<string, string>[] { s => s, _ => "", _ => "\uFFFD@x", s => s + "\u200b4111" })
         {
             UnicodeFold.Normalizer = fold;
-            var own = new List<Span>();
+            var own = new List<MaskSpan>();
             Assert.True(MaskView.Own(Text).TrySpans(RedactionRules.BuiltIn, own));
             var all = Spans(RedactionRules.BuiltIn, Text)!;
             var covered = Covered(all);
@@ -308,8 +304,20 @@ public sealed partial class RedactionTests : IDisposable
         Assert.Equal("mail [email], " + FullwidthEmail + ", [card], card \u00E9[card]", RudderStackAI.MaskText(Text));
         Assert.Empty(errors);
 
-        var (exit, output) = await RunInvariantChildAsync();
-        Assert.True(exit == 0 && output.Contains("Total: 1, Errors: 0, Failed: 0", StringComparison.Ordinal), $"invariant-globalization run exited {exit}:\n{output}");
+        // Under invariant globalization string.Normalize returns its input; the fold still applies NFKC, from the SDK's
+        // own table. Every fixture case runs there in a child test process, which lists each case it passed.
+        var applicable = FixtureLoader.Load(FixtureFile).Cases.Where(c => Applicability.Check(FixtureFile, c, new OpRegistry()) is null).Select(c => c.Name);
+        var marker = Path.GetTempFileName();
+        try
+        {
+            var (exit, output) = await RunInvariantChildAsync(marker);
+            Assert.True(exit == 0, $"invariant-globalization run exited {exit}:\n{output}");
+            Assert.Equal(applicable.Order(), File.ReadAllLines(marker).Order());
+        }
+        finally
+        {
+            File.Delete(marker);
+        }
     }
 
     [Fact]
@@ -384,7 +392,7 @@ public sealed partial class RedactionTests : IDisposable
             foreach (var v in Variants(input))
             {
                 count++;
-                var own = new List<Span>();
+                var own = new List<MaskSpan>();
                 var plain = Redactor.MaskPlain(RedactionRules.BuiltIn, v);
                 var all = Spans(RedactionRules.BuiltIn, v);
                 var masked = Redactor.MaskWith(RedactionRules.BuiltIn, v);
@@ -484,12 +492,12 @@ public sealed partial class RedactionTests : IDisposable
     }
 
     // Every replacement of both views, merged, in text positions; null when a pattern timed out.
-    private static List<Span>? Spans(IReadOnlyList<RedactionRule> rules, string text)
+    private static List<MaskSpan>? Spans(IReadOnlyList<RedactionRule> rules, string text)
     {
-        var own = new List<Span>();
+        var own = new List<MaskSpan>();
         if (!MaskView.Own(text).TrySpans(rules, own)) return null;
         if (UnicodeFold.FoldedView(text) is not { } view) return own;
-        var folded = new List<Span>();
+        var folded = new List<MaskSpan>();
         if (!view.TrySpans(rules, folded)) return null;
         return folded.Count == 0 ? own : Redactor.Merge(own, folded);
     }
@@ -497,7 +505,7 @@ public sealed partial class RedactionTests : IDisposable
     // A timeout proves nothing either way: it depends on the machine's load (Go mask_reference_test.go).
     private static bool Inconclusive(params string?[] outputs) => outputs.Contains(RedactionRules.TimedOut);
 
-    private static HashSet<int> Covered(IEnumerable<Span> spans)
+    private static HashSet<int> Covered(IEnumerable<MaskSpan> spans)
     {
         var set = new HashSet<int>();
         foreach (var s in spans)
@@ -570,8 +578,9 @@ public sealed partial class RedactionTests : IDisposable
         return corpus = texts;
     }
 
-    // Runs the invariant-globalization test again in a child test process with DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1.
-    private static async Task<(int Exit, string Output)> RunInvariantChildAsync()
+    // Runs the fixture theory in a child test process with DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1; each case it passes
+    // appends its name to `marker`.
+    private static async Task<(int Exit, string Output)> RunInvariantChildAsync(string marker)
     {
         var host = Environment.ProcessPath!;
         var start = new ProcessStartInfo(host) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -583,9 +592,9 @@ public sealed partial class RedactionTests : IDisposable
         // xUnit's own in-process runner: the test binary runs it when started without Microsoft.Testing.Platform.
         start.ArgumentList.Add("-noColor");
         start.ArgumentList.Add("-method");
-        start.ArgumentList.Add($"{typeof(RedactionTests).FullName}.{nameof(Redaction_InvariantGlobalization_StillMasksOriginalView)}");
+        start.ArgumentList.Add($"{typeof(RedactionTests).FullName}.{nameof(Redaction_Fixture)}");
         start.Environment["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"] = "1";
-        start.Environment[InvariantChild] = "1";
+        start.Environment[InvariantChild] = marker;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
         using var child = Process.Start(start)!;

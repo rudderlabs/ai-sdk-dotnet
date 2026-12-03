@@ -11,7 +11,7 @@ namespace RudderStack.AI;
 internal readonly record struct RedactResult(string? Text, bool Withheld, bool TimedOut);
 
 /// <summary>A replaced range <c>[Start, End)</c> of the text and its token.</summary>
-internal readonly record struct Span(int Start, int End, string Token);
+internal readonly record struct MaskSpan(int Start, int End, string Token);
 
 /// <summary>
 /// Masks opt-in text: the built-in rules, then the redact hook (Node.js <c>redact.ts</c>). The rules run over the text
@@ -102,10 +102,10 @@ internal static class Redactor
             folded = null;
         }
         if (folded is null) return MaskPlain(rules, text);
-        var foldSpans = new List<Span>();
+        var foldSpans = new List<MaskSpan>();
         if (!folded.TrySpans(rules, foldSpans)) return null;
         if (foldSpans.Count == 0) return MaskPlain(rules, text);
-        var ownSpans = new List<Span>();
+        var ownSpans = new List<MaskSpan>();
         if (!MaskView.Own(text).TrySpans(rules, ownSpans)) return null;
         return ApplySpans(text, Merge(ownSpans, foldSpans));
     }
@@ -177,16 +177,16 @@ internal static class Redactor
     /// Unites the text's own spans with its folded view's: overlapping spans become one, which takes the token of the
     /// part that starts first (ties: the one that ends last, then the text's own view).
     /// </summary>
-    internal static List<Span> Merge(List<Span> own, List<Span> folded)
+    internal static List<MaskSpan> Merge(List<MaskSpan> own, List<MaskSpan> folded)
     {
-        var parts = new List<(Span Span, int Order)>(own.Count + folded.Count);
+        var parts = new List<(MaskSpan Span, int Order)>(own.Count + folded.Count);
         foreach (var s in own) parts.Add((s, parts.Count));
         foreach (var s in folded) parts.Add((s, parts.Count));
         parts.Sort((x, y) =>
             x.Span.Start != y.Span.Start ? x.Span.Start.CompareTo(y.Span.Start)
             : x.Span.End != y.Span.End ? y.Span.End.CompareTo(x.Span.End)
             : x.Order.CompareTo(y.Order));
-        var merged = new List<Span>(parts.Count);
+        var merged = new List<MaskSpan>(parts.Count);
         foreach (var (span, _) in parts)
         {
             if (merged.Count == 0 || span.Start >= merged[^1].End) merged.Add(span);
@@ -196,7 +196,7 @@ internal static class Redactor
     }
 
     /// <summary>The text with each span, in order and without overlaps, replaced by its token.</summary>
-    internal static string ApplySpans(string text, IReadOnlyList<Span> spans)
+    internal static string ApplySpans(string text, IReadOnlyList<MaskSpan> spans)
     {
         var b = new StringBuilder(text.Length);
         var pos = 0;

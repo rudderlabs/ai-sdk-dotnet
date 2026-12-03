@@ -62,7 +62,7 @@ internal sealed class MaskView
     /// still present to <paramref name="spans"/>, in text positions: from the start of its first unit's source to the end
     /// of its last unit's. False when a pattern timed out (reported).
     /// </summary>
-    internal bool TrySpans(IReadOnlyList<RedactionRule> rules, List<Span> spans)
+    internal bool TrySpans(IReadOnlyList<RedactionRule> rules, List<MaskSpan> spans)
     {
         var tokens = new List<string>(); // replacement id n is tokens[n - 1]
         var cuts = new List<(int Start, int End)>();
@@ -97,7 +97,7 @@ internal sealed class MaskView
         var seen = new HashSet<int>();
         for (var i = 0; i < v.count; i++)
         {
-            if (v.tok[i] != 0 && seen.Add(v.tok[i])) spans.Add(new Span(v.start[i], v.end[i], tokens[v.tok[i] - 1]));
+            if (v.tok[i] != 0 && seen.Add(v.tok[i])) spans.Add(new MaskSpan(v.start[i], v.end[i], tokens[v.tok[i] - 1]));
         }
         return true;
     }

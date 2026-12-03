@@ -6,9 +6,9 @@ namespace RudderStack.AI;
 
 /// <summary>
 /// The folded view of a text: format characters dropped, every other code point replaced by its own NFKC form (one at a
-/// time, so nothing composes across characters). NFKC comes from the runtime's tables: a character newer than them folds
-/// to itself, and so does every character under invariant globalization, where <see cref="string.Normalize()"/> returns
-/// its input. The text's own view is masked either way.
+/// time, so nothing composes across characters). NFKC comes from the runtime's ICU, where a character newer than its
+/// tables folds to itself; under invariant globalization, where <see cref="string.Normalize()"/> returns its input, it
+/// comes from the SDK's own <see cref="NfkcTable"/>.
 /// </summary>
 internal static class UnicodeFold
 {
@@ -65,8 +65,14 @@ internal static class UnicodeFold
 
     internal static int CacheCount => Volatile.Read(ref cached);
 
+    /// <summary>Whether the runtime has NFKC: under invariant globalization <see cref="string.Normalize()"/> returns its input.</summary>
+    internal static bool RuntimeHasNfkc { get; } = RuntimeNormalizer("\uFF11") == "1";
+
+    /// <summary>NFKC of one code point's text: the runtime's, or <see cref="NfkcTable"/>'s when the runtime has none.</summary>
+    internal static string DefaultNormalizer(string codePoint) => RuntimeHasNfkc ? RuntimeNormalizer(codePoint) : NfkcTable.Normalize(codePoint);
+
     /// <summary>The runtime's NFKC. A code point it rejects (U+FFFE) folds to itself, as in Node.js.</summary>
-    internal static string DefaultNormalizer(string codePoint)
+    internal static string RuntimeNormalizer(string codePoint)
     {
         try
         {
