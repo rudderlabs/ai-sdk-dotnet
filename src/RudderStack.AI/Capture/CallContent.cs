@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -17,6 +18,11 @@ internal static class CallContent
 {
     /// <summary>Code points kept per string, so masking never withholds a long message.</summary>
     internal const int MaxCodePoints = 32_000;
+
+    // Tool-call arguments sit below the field and the call, as in Node.js, so they keep MaxDepth - 2 levels.
+    private const int ArgumentsDepth = 2;
+
+    private static readonly object Skipped = new();
 
     /// <summary>The content, or null when no field has any; a field that cannot be built is left out alone.</summary>
     internal static CallContentFields? Capture(object? inputMessages, string? outputText, object? outputToolCalls, CaptureReport? report = null)
@@ -82,9 +88,9 @@ internal static class CallContent
             var call = new JsonObject { ["name"] = name };
             if (t.TryGetPropertyValue("arguments", out var arguments))
             {
-                call["arguments"] = AsString(arguments) is { } json && Parse(json) is { } parsed && ValueCapture.TryCapture(parsed, budget, out var node, report)
-                    ? node
-                    : arguments?.DeepClone();
+                // JSON text is sent parsed ("null" as null), cut to the levels arguments keep; other text as is.
+                if (AsString(arguments) is not { } text || !TryParseJson(text, out var parsed)) call["arguments"] = arguments?.DeepClone();
+                else if (ValueCapture.TryCapture(parsed, budget, out var node, report, ArgumentsDepth)) call["arguments"] = node;
             }
             calls.Add(call);
         }
@@ -93,15 +99,65 @@ internal static class CallContent
         return calls;
     }
 
-    private static JsonNode? Parse(string json)
+    /// <summary>
+    /// JSON text read as <c>JSON.parse</c> reads it, into plain values; false when it is not one JSON value. Any depth
+    /// parses (a reader stays linear in depth, unlike <see cref="JsonDocument"/>); containers past
+    /// <see cref="ValueCapture.MaxDepth"/> levels are skipped, as a capture leaves them out anyway.
+    /// </summary>
+    internal static bool TryParseJson(string text, out object? value)
     {
+        value = null;
         try
         {
-            return JsonNode.Parse(json);
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = int.MaxValue });
+            if (!reader.Read()) return false;
+            value = Read(ref reader);
+            return !reader.Read();
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            return null;
+            // Not JSON, or a string no .NET string can hold (a lone surrogate escape).
+            value = null;
+            return false;
+        }
+    }
+
+    private static object? Read(ref Utf8JsonReader reader)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.StartArray or JsonTokenType.StartObject when reader.CurrentDepth >= ValueCapture.MaxDepth:
+                reader.Skip();
+                return Skipped;
+            case JsonTokenType.StartArray:
+                var list = new List<object?>();
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                {
+                    if (Read(ref reader) is var item && !ReferenceEquals(item, Skipped)) list.Add(item);
+                }
+                return list;
+            case JsonTokenType.StartObject:
+                // A repeated key keeps its first place and its last value, as in JavaScript.
+                var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    var key = reader.GetString()!;
+                    reader.Read();
+                    if (Read(ref reader) is var item && !ReferenceEquals(item, Skipped)) map[key] = item;
+                }
+                return map;
+            case JsonTokenType.String:
+                return reader.GetString();
+            case JsonTokenType.Number:
+                if (reader.TryGetInt64(out var l)) return l;
+                if (reader.TryGetUInt64(out var u)) return u;
+                return reader.TryGetDouble(out var d) ? d : null;
+            case JsonTokenType.True:
+                return true;
+            case JsonTokenType.False:
+                return false;
+            default:
+                return null;
         }
     }
 

@@ -75,14 +75,15 @@ internal static partial class ValueCapture
     /// Content capture of one value: <paramref name="budget"/> bounds the values kept, and inline binary is removed (bytes
     /// and streams dropped, <c>data:</c> URIs cut to <c>data:&lt;media type&gt;</c>, media objects lose <c>data</c>,
     /// <c>bytes</c>, <c>base64</c> and <c>b64_json</c>). False when the value itself is left out. App serializers run at
-    /// most once per object per <paramref name="report"/> (a new report when null).
+    /// most once per object per <paramref name="report"/> (a new report when null). <paramref name="depth"/> is the level
+    /// the value sits at inside a captured field (0 for the field itself), so it keeps only the levels left below it.
     /// </summary>
-    internal static bool TryCapture(object? value, CaptureBudget budget, out JsonNode? node, CaptureReport? report = null)
+    internal static bool TryCapture(object? value, CaptureBudget budget, out JsonNode? node, CaptureReport? report = null, int depth = 0)
     {
         ArgumentNullException.ThrowIfNull(budget);
         try
         {
-            var result = new Walker(report ?? new CaptureReport(), budget, content: true).Walk(value, 0);
+            var result = new Walker(report ?? new CaptureReport(), budget, content: true).Walk(value, depth);
             node = result.Node;
             return result.Outcome == Outcome.Kept;
         }
@@ -96,15 +97,16 @@ internal static partial class ValueCapture
 
     /// <summary>
     /// A map the app passes (context, custom properties): each entry whose key <paramref name="keep"/> accepts, read only
-    /// then, walked with the map as level 1. Only cycles and depth apply: no node budget, no binary stripping.
+    /// then, walked with the map as level 1. Only cycles and depth apply: no node budget, no binary stripping. App
+    /// serializers run at most once per object per <paramref name="report"/> (a new report when null), as in content.
     /// </summary>
-    internal static JsonObject AppMap(IEnumerable<KeyValuePair<string, object?>>? map, Func<string, bool>? keep = null)
+    internal static JsonObject AppMap(IEnumerable<KeyValuePair<string, object?>>? map, Func<string, bool>? keep = null, CaptureReport? report = null)
     {
         var result = new JsonObject();
         if (map is null) return result;
         try
         {
-            var walker = new Walker(new CaptureReport(), new CaptureBudget(AppMapWorkLimit), content: false);
+            var walker = new Walker(report ?? new CaptureReport(), new CaptureBudget(AppMapWorkLimit), content: false);
             walker.Enter(map);
             foreach (var (key, value) in map)
             {
@@ -216,9 +218,10 @@ internal static partial class ValueCapture
                 case char c: return Kept(Text(new string(c, 1)));
                 case sbyte or byte or short or ushort or int or uint or long: return Kept(JsonValue.Create(Convert.ToInt64(value, CultureInfo.InvariantCulture)));
                 case ulong u: return Kept(JsonValue.Create(u));
-                case float f: return Kept(Number(f));
+                // float and Half keep their own shortest text, as System.Text.Json writes them; widening adds digits.
+                case float f: return Kept(float.IsFinite(f) ? JsonValue.Create(f) : null);
                 case double d: return Kept(Number(d));
-                case Half h: return Kept(Number((double)h));
+                case Half h: return Kept(Half.IsFinite(h) ? JsonValue.Create(double.Parse(h.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture)) : null);
                 case decimal m: return Kept(Exact(m));
                 case BigInteger big: return Kept(Exact(big));
                 case Int128 i: return Kept(Exact(i));

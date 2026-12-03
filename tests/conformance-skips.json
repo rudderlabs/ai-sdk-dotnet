@@ -11,7 +11,7 @@
   { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "interaction_unknown_key", "reason": "typed options: invalid objects do not compile" },
   { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "interaction_non_boolean_spans_flag", "reason": "typed options: invalid objects do not compile" },
   { "fixture": "capture-policy-v0.1.json", "section": "invalid_at_call_site", "case": "task_unknown_key", "reason": "typed options: invalid objects do not compile" },
-  { "fixture": "capture-policy-v0.1.json", "section": "spans.cases", "case": "*", "reason": "span content export (content keys and masking) arrives with manual spans in Task 13" },
+  { "fixture": "capture-policy-v0.1.json", "section": "spans.cases", "case": "*", "reason": "span content export with masking belongs to the OpenTelemetry tracing exporter, which this plan does not build" },
   { "fixture": "capture-budget-v0.1.json", "section": "result_size_cases", "case": "*", "reason": "tool result sizes arrive with tool calls in Task 9" },
   { "fixture": "serializer-capture-v0.1.json", "case": "*", "reason": "awaiting .NET serializer descriptors in spec (Task 18)" }
 ]

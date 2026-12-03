@@ -131,6 +131,10 @@ public sealed class ValueCaptureTests : IDisposable
             ["decimal"] = 0.25m,
             ["precise_decimal"] = 1.2345678901234567890123m,
             ["nan"] = double.NaN,
+            ["float"] = 0.7f,
+            ["float_95"] = 0.95f,
+            ["half"] = (Half)0.1,
+            ["float_inf"] = float.PositiveInfinity,
             ["day"] = DayOfWeek.Monday,
             ["id"] = Guid.Empty,
             ["named"] = new Named { Value = 1, Hidden = 2 },
@@ -142,7 +146,7 @@ public sealed class ValueCaptureTests : IDisposable
         var captured = ValueCapture.Capture(value, new CaptureBudget());
 
         Assert.Equal(
-            """{"utc":"2026-12-03T10:04:05.678Z","offset":"2026-12-03T10:04:05.678Z","small_big":42,"huge_big":"123456789012345678901234567890","decimal":0.25,"precise_decimal":"1.2345678901234567890123","nan":null,"day":1,"id":"00000000-0000-0000-0000-000000000000","named":{"named_value":1},"list":[1,null,null],"keys":{"7":"seven"}}""",
+            """{"utc":"2026-12-03T10:04:05.678Z","offset":"2026-12-03T10:04:05.678Z","small_big":42,"huge_big":"123456789012345678901234567890","decimal":0.25,"precise_decimal":"1.2345678901234567890123","nan":null,"float":0.7,"float_95":0.95,"half":0.1,"float_inf":null,"day":1,"id":"00000000-0000-0000-0000-000000000000","named":{"named_value":1},"list":[1,null,null],"keys":{"7":"seven"}}""",
             captured!.ToJsonString());
     }
 
@@ -203,6 +207,25 @@ public sealed class ValueCaptureTests : IDisposable
 
         Assert.Equal(2, CountingConverter.Writes);
         Assert.Equal(2, getter.Reads);
+    }
+
+    [Fact]
+    public void ValueCapture_AppMapsOfOneReport_RunSerializersOnce()
+    {
+        var counted = new Counted();
+        var getter = new CountedGetter();
+        var report = new CaptureReport();
+
+        // One report's context and custom properties holding the same values, then its content.
+        var context = ValueCapture.AppMap(new Dictionary<string, object?> { ["c"] = counted, ["g"] = getter }, report: report);
+        var properties = ValueCapture.AppMap(new Dictionary<string, object?> { ["c2"] = counted, ["g2"] = getter }, report: report);
+        var content = ValueCapture.Capture(new object?[] { counted, getter }, new CaptureBudget(), report);
+
+        Assert.Equal("""{"c":"counted","g":{"Value":"v"}}""", context.ToJsonString());
+        Assert.Equal("""{"c2":"counted","g2":{"Value":"v"}}""", properties.ToJsonString());
+        Assert.Equal("""["counted",{"Value":"v"}]""", content!.ToJsonString());
+        Assert.Equal(1, CountingConverter.Writes);
+        Assert.Equal(1, getter.Reads);
     }
 
     [Fact]
@@ -304,6 +327,41 @@ public sealed class ValueCaptureTests : IDisposable
         Assert.Equal(
             """[{"name":"lookup","arguments":{"order":"A-1"}},{"name":"raw","arguments":"not json"},{"name":"none"}]""",
             content.OutputToolCalls!.ToJsonString());
+    }
+
+    [Fact]
+    public void CallContent_ToolArguments_KeepNodeDepthAndParseLikeJson()
+    {
+        // Far past JsonDocument's default 64 levels: the text still parses, then keeps what arguments keep.
+        const int nested = 10_000;
+        object graph = new List<object?>();
+        for (var i = 1; i < 100; i++) graph = new List<object?> { graph };
+        var calls = new List<object?>
+        {
+            new Dictionary<string, object?> { ["name"] = "text", ["arguments"] = new string('[', nested) + new string(']', nested) },
+            new Dictionary<string, object?> { ["name"] = "graph", ["arguments"] = graph },
+            new Dictionary<string, object?> { ["name"] = "null", ["arguments"] = "null" },
+            new Dictionary<string, object?> { ["name"] = "scalar", ["arguments"] = " 42 " },
+            new Dictionary<string, object?> { ["name"] = "repeated", ["arguments"] = """{"a":1,"b":2,"a":3}""" },
+            new Dictionary<string, object?> { ["name"] = "trailing", ["arguments"] = "{} x" },
+        };
+
+        var content = CallContent.Capture(null, null, calls)!.OutputToolCalls!;
+
+        // Node.js seeds the walk with the field and the call: 2 of the 64 levels are spent above the arguments.
+        Assert.Equal(ValueCapture.MaxDepth - 2, Levels(content[0]!["arguments"]));
+        Assert.Equal(ValueCapture.MaxDepth - 2, Levels(content[1]!["arguments"]));
+        Assert.Equal("""{"name":"null","arguments":null}""", content[2]!.ToJsonString());
+        Assert.Equal("""{"name":"scalar","arguments":42}""", content[3]!.ToJsonString());
+        Assert.Equal("""{"name":"repeated","arguments":{"a":3,"b":2}}""", content[4]!.ToJsonString());
+        Assert.Equal("""{"name":"trailing","arguments":"{} x"}""", content[5]!.ToJsonString());
+    }
+
+    private static int Levels(JsonNode? node)
+    {
+        var levels = 0;
+        for (; node is JsonArray a; node = a.Count > 0 ? a[0] : null) levels++;
+        return levels;
     }
 
     // --- fixture builders
