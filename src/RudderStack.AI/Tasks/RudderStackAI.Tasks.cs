@@ -83,7 +83,15 @@ public static partial class RudderStackAI
         {
             Ambient.Context.Value = outer;
             // Never replaces the task's result or error: the flush reports its own failures.
-            if (flush) await FlushCoordinator.FlushAsync(options.FlushTimeout ?? TaskFlushTimeout, CancellationToken.None, "RunTaskAsync").ConfigureAwait(false);
+            // Scoped like Node: this task's own background work and the client it used, not every client.
+            if (flush)
+            {
+                await FlushCoordinator.FlushScopedAsync(
+                    options.FlushTimeout ?? TaskFlushTimeout,
+                    "RunTaskAsync",
+                    task?.BackgroundWork ?? Task.CompletedTask,
+                    task?.ResolveClient() ?? Options.Analytics).ConfigureAwait(false);
+            }
         }
     }
 
@@ -141,6 +149,15 @@ public static partial class RudderStackAI
                         "JoinInteraction: parentSpanId must be 16 lowercase hex characters, not all zero; ignored",
                         JoinWarnEvery);
                 }
+            }
+            // The parent resolution can take a while: the target may have ended or paused meanwhile (Node re-checks).
+            if (found.Paused || found.Ended)
+            {
+                Warnings.Once(
+                    "join:unknown",
+                    "JoinInteraction: no open, unpaused interaction has this ID in this process; the code runs in the current context",
+                    JoinWarnEvery);
+                return NoJoin.Instance;
             }
             return new JoinScope(found, parent);
         }
@@ -200,15 +217,14 @@ public static partial class RudderStackAI
     // A join installs the interaction's own scope and itself as current, but is not an activation (Node runJoined).
     private sealed class JoinScope : IDisposable
     {
-        private readonly (Interaction? Interaction, AIContextValues? Context, SdkSpan? Span, object? Join) previous;
+        private readonly (Interaction? Interaction, AIContextValues? Context, SdkSpan? Span) previous;
         private int disposed;
 
         internal JoinScope(Interaction interaction, SdkSpan? parent)
         {
-            previous = (Ambient.Interaction.Value, Ambient.Context.Value, Ambient.Span.Value, Ambient.Join.Value);
+            previous = (Ambient.Interaction.Value, Ambient.Context.Value, Ambient.Span.Value);
             Ambient.Interaction.Value = interaction;
             Ambient.Context.Value = interaction.GetOwnScope();
-            Ambient.Join.Value = interaction;
             if (parent is not null) Ambient.Span.Value = parent;
         }
 
@@ -218,7 +234,6 @@ public static partial class RudderStackAI
             Ambient.Interaction.Value = previous.Interaction;
             Ambient.Context.Value = previous.Context;
             Ambient.Span.Value = previous.Span;
-            Ambient.Join.Value = previous.Join;
         }
     }
 }

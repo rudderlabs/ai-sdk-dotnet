@@ -13,7 +13,7 @@ internal static class InteractionRegistry
     private static readonly object Gate = new();
     // Each open interaction with the order it was admitted (or resumed) in, for the join by a reused ID.
     private static readonly Dictionary<Interaction, long> Open = new(ReferenceEqualityComparer.Instance);
-    private static readonly Dictionary<string, WeakReference<Interaction>> Paused = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (WeakReference<Interaction> Ref, long Order)> Paused = new(StringComparer.Ordinal);
     private static DateTimeOffset nextSweep = DateTimeOffset.MinValue;
     private static long admitted;
 
@@ -37,8 +37,9 @@ internal static class InteractionRegistry
     {
         lock (Gate)
         {
-            if (token is null || !Paused.Remove(token, out var weak) || !weak.TryGetTarget(out _)) return false;
-            Open[restored] = ++admitted;
+            if (token is null || !Paused.Remove(token, out var paused) || !paused.Ref.TryGetTarget(out _)) return false;
+            Open[restored] = paused.Order; // keeps the paused object's admission order
+
             return true;
         }
     }
@@ -60,9 +61,9 @@ internal static class InteractionRegistry
     {
         lock (Gate)
         {
-            Open.Remove(interaction);
+            if (!Open.Remove(interaction, out var order)) order = ++admitted;
             if (Paused.Count >= RudderStackAI.Options.Limits.MaxOpenInteractions) PrunePaused();
-            Paused[token] = new WeakReference<Interaction>(interaction);
+            Paused[token] = (new WeakReference<Interaction>(interaction), order);
         }
     }
 
@@ -71,14 +72,15 @@ internal static class InteractionRegistry
     {
         lock (Gate)
         {
-            if (token is not null) Paused.Remove(token);
-            Open[interaction] = ++admitted;
+            // Reopening keeps the original lookup position (Node interaction-registry).
+            var order = token is not null && Paused.Remove(token, out var paused) ? paused.Order : ++admitted;
+            Open[interaction] = order;
         }
     }
 
     private static void PrunePaused()
     {
-        foreach (var dead in Paused.Where(p => !p.Value.TryGetTarget(out _)).Select(p => p.Key).ToList()) Paused.Remove(dead);
+        foreach (var dead in Paused.Where(p => !p.Value.Ref.TryGetTarget(out _)).Select(p => p.Key).ToList()) Paused.Remove(dead);
     }
 
     /// <summary>Admits a new interaction; false (reported once) when the open ones are at the cap.</summary>
@@ -116,7 +118,7 @@ internal static class InteractionRegistry
         lock (Gate)
         {
             Open.Remove(interaction);
-            if (token is not null && Paused.TryGetValue(token, out var weak) && weak.TryGetTarget(out var target) && ReferenceEquals(target, interaction))
+            if (token is not null && Paused.TryGetValue(token, out var held) && held.Ref.TryGetTarget(out var target) && ReferenceEquals(target, interaction))
             {
                 Paused.Remove(token);
             }

@@ -109,8 +109,10 @@ public sealed partial class Interaction
         try
         {
             var options = RudderStackAI.Options;
-            if (Classify && options.Classifier is { } classifier) _ = ClassifierRunner.Schedule(this, turn, classifier);
-            if (options.Evaluator is { } evaluator) _ = EvaluatorRunner.Schedule(this, turn, evaluator);
+            var queued = new List<Task>(2);
+            if (Classify && options.Classifier is { } classifier && ClassifierRunner.Schedule(this, turn, classifier) is { } classified) queued.Add(classified);
+            if (options.Evaluator is { } evaluator && EvaluatorRunner.Schedule(this, turn, evaluator) is { } evaluated) queued.Add(evaluated);
+            if (queued.Count > 0) Volatile.Write(ref background, Task.WhenAll(queued));
         }
         catch (Exception ex)
         {

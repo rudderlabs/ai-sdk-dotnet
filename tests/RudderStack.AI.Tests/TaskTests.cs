@@ -177,16 +177,46 @@ public sealed class TaskTests : IDisposable
     }
 
     [Fact]
-    public async Task RunTask_TopLevel_FlushSharesTwoSecondBudget()
+    public async Task RunTask_TopLevel_UnrelatedPendingWorkAndClientsDoNotBlockIt()
     {
         var clock = new FakeTimeProvider();
         RudderStackAI.Clock = clock;
         var client = new TestClient();
         Configure(o => o.Analytics = client);
-        // Classification still running when the task ends: it spends the shared 2 s, so no client is flushed.
+        // Another request's work still running, and a client the task never used: neither is waited on or flushed.
         FlushCoordinator.TrackPending(new TaskCompletionSource().Task);
+        var unrelated = new TestClient();
+        FlushCoordinator.Remember(unrelated);
 
-        var run = RudderStackAI.RunTaskAsync("job", new(), _ => Task.FromResult(42));
+        var result = await RudderStackAI.RunTaskAsync("job", new(), _ => Task.FromResult(42)).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal(42, result);
+        Assert.Equal(1, client.Flushes);
+        Assert.Equal(0, unrelated.Flushes);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task RunTask_TopLevel_OwnSlowClassificationSpendsTheTwoSecondBudget()
+    {
+        var clock = new FakeTimeProvider();
+        RudderStackAI.Clock = clock;
+        var client = new TestClient();
+        var release = new TaskCompletionSource<ClassifyResult?>();
+        Configure(o =>
+        {
+            o.Analytics = client;
+            o.Classifier = new ClassifierOptions { Classify = (_, _) => release.Task, Intents = ["order_status"] };
+        });
+
+        var run = RudderStackAI.RunTaskAsync(
+            "job",
+            new() { Classify = true },
+            task =>
+            {
+                task.End(new EndOptions { ResponseText = "done" });
+                return Task.FromResult(42);
+            });
         await Task.Delay(100, Ct);
         Assert.False(run.IsCompleted);
         clock.Advance(TimeSpan.FromMilliseconds(1999));
@@ -199,6 +229,7 @@ public sealed class TaskTests : IDisposable
         var (error, info) = Assert.Single(errors);
         Assert.Equal(new ErrorInfo(ErrorKind.FlushTimeout, "RunTaskAsync", null), info);
         Assert.Equal(ErrorKind.FlushTimeout, Assert.IsType<RudderStackAIException>(error).Kind);
+        release.TrySetResult(null);
     }
 
     [Fact]

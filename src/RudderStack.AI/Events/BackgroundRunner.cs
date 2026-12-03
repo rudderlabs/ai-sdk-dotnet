@@ -68,7 +68,6 @@ internal static class BackgroundRunner
         Ambient.Interaction.Value = null;
         Ambient.Activation.Value = null;
         Ambient.Report.Value = null;
-        Ambient.Join.Value = null;
         Ambient.Span.Value = null;
         Ambient.Untracked.Value = true;
     }

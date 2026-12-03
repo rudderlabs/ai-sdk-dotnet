@@ -123,6 +123,22 @@ public sealed class JoinTests : IDisposable
     }
 
     [Fact]
+    public void Join_ResumedInteraction_KeepsItsOriginalAdmissionOrder()
+    {
+        Captured.Configure();
+        var first = RudderStackAI.StartInteraction(new() { UserId = "u", InteractionId = "dup" });
+        var second = RudderStackAI.StartInteraction(new() { UserId = "u", InteractionId = "dup" });
+        Assert.NotNull(first.Pause());
+        first.Resume();
+
+        // Resuming does not make the older interaction the most recent.
+        using (RudderStackAI.JoinInteraction("dup")) Assert.Same(second, RudderStackAI.CurrentInteraction);
+        second.End();
+        using (RudderStackAI.JoinInteraction("dup")) Assert.Same(first, RudderStackAI.CurrentInteraction);
+        first.End();
+    }
+
+    [Fact]
     public async Task Join_Scope_CarriesIdentityAndClientAfterEnd()
     {
         var own = new Recorder();
@@ -168,7 +184,7 @@ public sealed class JoinTests : IDisposable
     }
 
     [Fact]
-    public async Task Join_UnknownPausedOrEndedId_WarnsOncePerMinuteAndChangesNothing()
+    public void Join_UnknownPausedOrEndedId_WarnsOncePerMinuteAndChangesNothing()
     {
         var clock = new FakeTimeProvider();
         RudderStackAI.Clock = clock;
@@ -191,7 +207,6 @@ public sealed class JoinTests : IDisposable
             Assert.Equal(2, JoinWarnings);
         }
         current.End();
-        await Task.CompletedTask;
     }
 
     [Theory]

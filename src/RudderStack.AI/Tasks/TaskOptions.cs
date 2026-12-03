@@ -52,7 +52,7 @@ public sealed record TaskOptions
     /// <summary>The interaction that started the task; the current interaction when unset and not <see cref="Detached"/>.</summary>
     public string? ParentInteractionId { get; init; }
 
-    /// <summary>Do not chain to the current interaction: no parent, no inherited conversation, no <c>trigger_source</c> default.</summary>
+    /// <summary>Do not chain to the current interaction: no parent, no inherited conversation, no <c>trigger_source</c> default. Wins over an explicit <see cref="ParentInteractionId"/>: the task then has no parent.</summary>
     public bool Detached { get; init; }
 
     /// <summary>The agent or feature release that answers (<c>agent_version</c>).</summary>
