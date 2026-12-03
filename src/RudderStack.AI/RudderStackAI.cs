@@ -71,5 +71,6 @@ public static partial class RudderStackAI
         Ambient.ResetForTests();
         PriceRegistry.ResetForTests();
         Emitter.ResetForTests();
+        UnicodeFold.ResetForTests();
     }
 }
