@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace RudderStack.AI.TestKit;
 
 /// <summary>An error built from a fixture error object (<c>classify-errors-v0.1.json</c>), carrying its fields as evidence.</summary>
-public sealed class FixtureException : Exception
+public sealed class FixtureException : Exception, IErrorEvidence
 {
     private FixtureException(JsonElement e, FixtureException? cause)
         : base(StringOf(e, "message") ?? "", cause)
@@ -41,6 +41,10 @@ public sealed class FixtureException : Exception
 
     /// <summary>A retry wrapper's last attempt (<c>lastError</c>), not chained as the inner exception.</summary>
     public FixtureException? LastError { get; }
+
+    Exception? IErrorEvidence.Cause => Cause;
+
+    Exception? IErrorEvidence.LastError => LastError;
 
     /// <summary>Builds the error, and recursively its <c>cause</c> and <c>lastError</c>; <c>message</c> becomes <see cref="Exception.Message"/> (empty when absent).</summary>
     public static FixtureException FromJson(JsonElement error) =>
