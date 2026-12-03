@@ -19,8 +19,9 @@ public sealed record PauseOptions
 /// <summary>
 /// A paused run as JSON: store <see cref="ToJson"/> with the run's own state and pass the parsed snapshot as
 /// <see cref="InteractionOptions.Resume"/> to continue the same interaction later, in any process. The keys match the
-/// event properties and are the same in every RudderStack AI SDK. A snapshot carries no prompt or response text and no
-/// tool arguments or results.
+/// event properties and are the same in every RudderStack AI SDK. A snapshot holds no raw text; with model-call
+/// capture on it can hold masked content of calls not sent yet, and the output of your tool event rules. Store it like
+/// event payloads.
 /// </summary>
 public sealed class PausedInteraction
 {
