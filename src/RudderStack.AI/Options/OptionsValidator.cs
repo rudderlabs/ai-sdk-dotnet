@@ -18,6 +18,8 @@ internal static class OptionsValidator
         options.EventRules = EventRulesOf(candidate.EventRules);
         options.AzureDeploymentModels = AzureDeploymentModelsOf(candidate.AzureDeploymentModels);
         options.Prices = PricesOf(candidate.Prices);
+        options.Classifier = ClassifierOf(candidate.Classifier);
+        options.Evaluator = EvaluatorOf(candidate.Evaluator);
         return options;
     }
 
@@ -99,6 +101,34 @@ internal static class OptionsValidator
             }
         }
         return prices.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private static ClassifierOptions? ClassifierOf(ClassifierOptions? classifier)
+    {
+        if (classifier is null) return null;
+        if (classifier.Classify is null) throw Invalid(nameof(AIOptions.Classifier), "Classifier.Classify must be set.");
+        if (classifier.Timeout is { } timeout && timeout <= TimeSpan.Zero)
+        {
+            throw OutOfRange(nameof(AIOptions.Classifier), "Classifier.Timeout must be a positive TimeSpan.");
+        }
+        // Copies, so later changes to the app's lists have no effect.
+        return classifier with { Intents = NamesOf(classifier.Intents, "Intents"), Outcomes = NamesOf(classifier.Outcomes, "Outcomes") };
+    }
+
+    private static string[]? NamesOf(IReadOnlyList<string>? names, string option)
+    {
+        if (names is null) return null;
+        if (names.Count == 0 || names.Any(string.IsNullOrEmpty))
+        {
+            throw Invalid(nameof(AIOptions.Classifier), $"Classifier.{option} must be a non-empty list of non-empty strings.");
+        }
+        return [.. names];
+    }
+
+    private static EvaluatorOptions? EvaluatorOf(EvaluatorOptions? evaluator)
+    {
+        if (evaluator is not null && evaluator.Evaluate is null) throw Invalid(nameof(AIOptions.Evaluator), "Evaluator.Evaluate must be set.");
+        return evaluator;
     }
 
     // ParamName is the option, not a method parameter. Never pass the value: ArgumentOutOfRangeException would echo it.

@@ -51,7 +51,7 @@ public static partial class RudderStackAI
             if (prices is not null) PriceRegistry.Publish(prices);
 
             if (!Equals(previous.OnError, validated.OnError)) ErrorReporter.Rearm();
-            else if (!ReferenceEquals(previous.Classifier, validated.Classifier)) ErrorReporter.Rearm(ErrorKind.UserCallback);
+            else if (!ReferenceEquals(previous.Classifier, next.Classifier)) ErrorReporter.Rearm(ErrorKind.UserCallback);
             if (!ReferenceEquals(previous.Analytics, validated.Analytics))
             {
                 Warnings.Rearm(Warnings.NoClient);
@@ -73,5 +73,6 @@ public static partial class RudderStackAI
         Emitter.ResetForTests();
         UnicodeFold.ResetForTests();
         InteractionRegistry.ResetForTests();
+        BackgroundRunner.ResetForTests();
     }
 }

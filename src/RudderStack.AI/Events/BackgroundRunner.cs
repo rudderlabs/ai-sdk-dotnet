@@ -1,0 +1,139 @@
+namespace RudderStack.AI;
+
+/// <summary>
+/// Runs the classifier's and evaluator's work after an answer: at most 16 jobs at once and 1000 waiting (Node
+/// <c>enqueue</c>), each outside every interaction and untracked. Never blocks or throws; every job is registered with
+/// <see cref="FlushCoordinator.TrackPending"/> and its failures are reported, so no task faults unobserved.
+/// </summary>
+internal static class BackgroundRunner
+{
+    internal const int MaxInFlight = 16;
+    internal const int MaxQueued = 1000;
+    internal static readonly TimeSpan DropWarningEvery = TimeSpan.FromSeconds(60);
+
+    private static readonly object Gate = new();
+    private static readonly Queue<Func<Task>> Queue = new();
+    private static int inFlight;
+    private static int shuttingDown;
+
+    /// <summary>
+    /// Set once <c>ShutdownAsync</c> starts (Task 11 sets it): no new work is queued afterwards. Work already queued or
+    /// running finishes.
+    /// </summary>
+    internal static bool ShuttingDown
+    {
+        get => Volatile.Read(ref shuttingDown) != 0;
+        set => Volatile.Write(ref shuttingDown, value ? 1 : 0);
+    }
+
+    /// <summary>Queues <paramref name="job"/>; null when it was dropped (shutting down, or the queue is full).</summary>
+    internal static Task? Enqueue(Func<Task> job)
+    {
+        if (ShuttingDown)
+        {
+            DebugLog.Write("shutting down; background work dropped");
+            return null;
+        }
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (Gate)
+        {
+            if (Queue.Count >= MaxQueued)
+            {
+                Warnings.Once(
+                    "classify-dropped",
+                    $"classification and evaluation queue full ({MaxQueued} waiting); interactions are left unlabelled",
+                    DropWarningEvery);
+                return null;
+            }
+            Queue.Enqueue(async () =>
+            {
+                try
+                {
+                    await job().ConfigureAwait(false);
+                }
+                finally
+                {
+                    done.TrySetResult();
+                }
+            });
+        }
+        FlushCoordinator.TrackPending(done.Task);
+        Pump();
+        return done.Task;
+    }
+
+    /// <summary>Clears the interaction and span slots of this flow and marks it untracked: no wrapper or event sees the SDK's own work.</summary>
+    internal static void Isolate()
+    {
+        Ambient.Interaction.Value = null;
+        Ambient.Activation.Value = null;
+        Ambient.Report.Value = null;
+        Ambient.Join.Value = null;
+        Ambient.Span.Value = null;
+        Ambient.Untracked.Value = true;
+    }
+
+    /// <summary>Waits for <paramref name="work"/> at most <paramref name="timeout"/> on the SDK clock; the work's token is cancelled then.</summary>
+    /// <exception cref="TimeoutException">Time ran out. The abandoned work's later failure is observed.</exception>
+    internal static async Task<T> WithTimeout<T>(Func<CancellationToken, Task<T>> work, TimeSpan timeout)
+    {
+        using var stop = new CancellationTokenSource();
+        var task = work(stop.Token);
+        var expired = Task.Delay(timeout, RudderStackAI.Clock, stop.Token);
+        if (await Task.WhenAny(task, expired).ConfigureAwait(false) == task)
+        {
+            await stop.CancelAsync().ConfigureAwait(false); // stops the timer
+            return await task.ConfigureAwait(false);
+        }
+        await stop.CancelAsync().ConfigureAwait(false);
+        _ = task.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        throw new TimeoutException($"timed out after {(long)timeout.TotalMilliseconds} ms");
+    }
+
+    internal static void ResetForTests()
+    {
+        lock (Gate)
+        {
+            Queue.Clear();
+            inFlight = 0;
+        }
+        ShuttingDown = false;
+    }
+
+    private static void Pump()
+    {
+        while (true)
+        {
+            Func<Task> job;
+            lock (Gate)
+            {
+                if (inFlight >= MaxInFlight || !Queue.TryDequeue(out job!)) return;
+                inFlight++;
+            }
+            _ = Task.Run(() => Run(job));
+        }
+    }
+
+    // Never faults: the job reports its own failures, and this swallows the rest.
+    private static async Task Run(Func<Task> job)
+    {
+        try
+        {
+            Isolate();
+            await job().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "background work", ex);
+        }
+        finally
+        {
+            lock (Gate) inFlight--;
+            Pump();
+        }
+    }
+}
