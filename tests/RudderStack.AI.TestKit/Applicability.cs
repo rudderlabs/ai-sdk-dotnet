@@ -86,19 +86,18 @@ public static class Applicability
             : null;
     }
 
-    // Depth first in document order; nested `steps` and `during` lists are checked like the top level.
+    // Depth first in document order; nested `steps`, `during` and `children` lists are checked like the top level.
     private static Skip? StepSkip(JsonElement steps, OpRegistry ops)
     {
         if (steps.ValueKind != JsonValueKind.Array) return null;
         foreach (var step in steps.EnumerateArray())
         {
-            if (step.ValueKind != JsonValueKind.Object || !step.TryGetProperty("op", out var opValue)) continue;
-            var op = opValue.GetString() ?? "";
+            if (step.ValueKind != JsonValueKind.Object || StepContext.StepName(step) is not { Length: > 0 } op) continue;
             if (!ops.Has(op)) return new Skip($"op {op} has no .NET handler");
             foreach (var field in step.EnumerateObject())
             {
                 if (!ops.Supports(op, field.Name)) return new Skip($"op {op} field {field.Name} has no .NET support");
-                if (field.Name is "steps" or "during" && StepSkip(field.Value, ops) is { } nested) return nested;
+                if (field.Name is "steps" or "during" or "children" && StepSkip(field.Value, ops) is { } nested) return nested;
             }
         }
         return null;

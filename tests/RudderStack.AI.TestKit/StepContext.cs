@@ -45,12 +45,18 @@ public sealed class StepContext
         lock (events) events.Add(track);
     }
 
+    /// <summary>A step's op: its <c>op</c>, else its <c>kind</c> (the span fixtures name steps by kind); empty when it has neither.</summary>
+    internal static string StepName(JsonElement step) =>
+        (step.TryGetProperty("op", out var op) ? op : step.TryGetProperty("kind", out var kind) ? kind : default) is { ValueKind: JsonValueKind.String } name
+            ? name.GetString()!
+            : "";
+
     /// <summary>Runs a JSON array of steps in order through the registered handlers.</summary>
     public async Task RunStepsAsync(JsonElement steps)
     {
         foreach (var step in steps.EnumerateArray())
         {
-            var op = step.GetProperty("op").GetString() ?? "";
+            var op = StepName(step);
             var handler = ops.HandlerOf(op)
                 ?? throw new InvalidOperationException($"op {op} has no .NET handler (check Applicability before running)");
             await handler(this, step).ConfigureAwait(false);

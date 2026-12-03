@@ -8,7 +8,7 @@ namespace RudderStack.AI.TestKit;
 /// and the case <c>config</c>. Events go to a <see cref="Recorder"/> and reach <see cref="StepContext.Events"/> after
 /// each step.
 /// </summary>
-public static class CoreOps
+public static partial class CoreOps
 {
     private const string RecorderKey = "core.recorder";
     private const string SentKey = "core.sent";
@@ -27,6 +27,7 @@ public static class CoreOps
     {
         ArgumentNullException.ThrowIfNull(ops);
         ops.UseConfigApplier(ApplyConfig);
+        RegisterSpans(ops);
         ops.Register("interaction", ["options", "steps", "expect_error"], InteractionStep);
         ops.Register("context", ["values", "steps"], ContextStep);
         ops.Register(
@@ -172,6 +173,12 @@ public static class CoreOps
                     case "identity_from_cookies":
                         o.IdentityFromCookies = p.Value.GetBoolean();
                         break;
+                    case "clock":
+                        UseClock(ctx, p.Value);
+                        break;
+                    case "ids":
+                        UseIds(p.Value);
+                        break;
                     case "redact":
                         o.Redact = p.Value.GetBoolean();
                         break;
@@ -238,7 +245,7 @@ public static class CoreOps
     {
         var known = new HashSet<string>(StringComparer.Ordinal)
         {
-            "user_id", "anonymous_id", "conversation_id", "feature", "intent", "trace_id", "input_method", "prompt_text", "trigger",
+            "user_id", "anonymous_id", "conversation_id", "interaction_id", "feature", "intent", "trace_id", "input_method", "prompt_text", "trigger",
             "account_id", "on_behalf_of", "trigger_source", "task_name", "parent_interaction_id", "tool_breakdown", "cookies",
             "identity_from_cookies", "classify", "surface", "trigger_event_id", "attachment_count", "attachment_types",
             "agent_version", "variant", "capture_content",
@@ -253,6 +260,7 @@ public static class CoreOps
             UserId = Text(o, "user_id"),
             AnonymousId = Text(o, "anonymous_id"),
             ConversationId = Text(o, "conversation_id"),
+            InteractionId = Text(o, "interaction_id"),
             Feature = Text(o, "feature"),
             Intent = Text(o, "intent"),
             TraceId = Text(o, "trace_id"),
