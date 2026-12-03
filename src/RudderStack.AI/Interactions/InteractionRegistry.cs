@@ -11,9 +11,11 @@ internal static class InteractionRegistry
 {
     private static readonly TimeSpan SweepEvery = TimeSpan.FromSeconds(1);
     private static readonly object Gate = new();
-    private static readonly HashSet<Interaction> Open = new(ReferenceEqualityComparer.Instance);
-    private static readonly Dictionary<string, WeakReference<Interaction>> Paused = new(StringComparer.Ordinal);
+    // Each open interaction with the order it was admitted (or resumed) in, for the join by a reused ID.
+    private static readonly Dictionary<Interaction, long> Open = new(ReferenceEqualityComparer.Instance);
+    private static readonly Dictionary<string, (WeakReference<Interaction> Ref, long Order)> Paused = new(StringComparer.Ordinal);
     private static DateTimeOffset nextSweep = DateTimeOffset.MinValue;
+    private static long admitted;
 
     /// <summary>How long a pause waits for pricing in flight on another thread (a test seam; 5 s in production).</summary>
     internal static TimeSpan PricingWait { get; set; } = TimeSpan.FromSeconds(5);
@@ -35,10 +37,23 @@ internal static class InteractionRegistry
     {
         lock (Gate)
         {
-            if (token is null || !Paused.Remove(token, out var weak) || !weak.TryGetTarget(out _)) return false;
-            Open.Add(restored);
+            if (token is null || !Paused.Remove(token, out var paused) || !paused.Ref.TryGetTarget(out _)) return false;
+            Open[restored] = paused.Order; // keeps the paused object's admission order
+
             return true;
         }
+    }
+
+    /// <summary>The open (not paused, not ended) interaction with this ID; the most recently admitted when the ID was reused.</summary>
+    internal static Interaction? FindOpen(string id)
+    {
+        lock (Gate) return Open.Where(o => o.Key.Id == id).OrderByDescending(o => o.Value).Select(o => o.Key).FirstOrDefault();
+    }
+
+    /// <summary>The open interactions, not the paused ones.</summary>
+    internal static List<Interaction> OpenInteractions()
+    {
+        lock (Gate) return [.. Open.Keys];
     }
 
     /// <summary>A paused interaction leaves the open set but keeps its slot, weakly.</summary>
@@ -46,9 +61,9 @@ internal static class InteractionRegistry
     {
         lock (Gate)
         {
-            Open.Remove(interaction);
+            if (!Open.Remove(interaction, out var order)) order = ++admitted;
             if (Paused.Count >= RudderStackAI.Options.Limits.MaxOpenInteractions) PrunePaused();
-            Paused[token] = new WeakReference<Interaction>(interaction);
+            Paused[token] = (new WeakReference<Interaction>(interaction), order);
         }
     }
 
@@ -57,14 +72,15 @@ internal static class InteractionRegistry
     {
         lock (Gate)
         {
-            if (token is not null) Paused.Remove(token);
-            Open.Add(interaction);
+            // Reopening keeps the original lookup position (Node interaction-registry).
+            var order = token is not null && Paused.Remove(token, out var paused) ? paused.Order : ++admitted;
+            Open[interaction] = order;
         }
     }
 
     private static void PrunePaused()
     {
-        foreach (var dead in Paused.Where(p => !p.Value.TryGetTarget(out _)).Select(p => p.Key).ToList()) Paused.Remove(dead);
+        foreach (var dead in Paused.Where(p => !p.Value.Ref.TryGetTarget(out _)).Select(p => p.Key).ToList()) Paused.Remove(dead);
     }
 
     /// <summary>Admits a new interaction; false (reported once) when the open ones are at the cap.</summary>
@@ -91,7 +107,7 @@ internal static class InteractionRegistry
         {
             if (Open.Count + Paused.Count >= max) PrunePaused();
             if (Open.Count + Paused.Count >= max) return false;
-            Open.Add(interaction);
+            Open[interaction] = ++admitted;
             return true;
         }
     }
@@ -102,7 +118,7 @@ internal static class InteractionRegistry
         lock (Gate)
         {
             Open.Remove(interaction);
-            if (token is not null && Paused.TryGetValue(token, out var weak) && weak.TryGetTarget(out var target) && ReferenceEquals(target, interaction))
+            if (token is not null && Paused.TryGetValue(token, out var held) && held.Ref.TryGetTarget(out var target) && ReferenceEquals(target, interaction))
             {
                 Paused.Remove(token);
             }
@@ -119,7 +135,7 @@ internal static class InteractionRegistry
         {
             if (!force && now < nextSweep) return;
             nextSweep = now + SweepEvery;
-            open = [.. Open];
+            open = [.. Open.Keys];
         }
         // Outside the registry lock: reading an interaction's state takes its own lock.
         var cutoff = now - RudderStackAI.Options.Limits.Ttl;
@@ -141,6 +157,7 @@ internal static class InteractionRegistry
         lock (Gate)
         {
             Open.Clear();
+            admitted = 0;
             Paused.Clear();
             PricingWait = TimeSpan.FromSeconds(5);
             nextSweep = DateTimeOffset.MinValue;

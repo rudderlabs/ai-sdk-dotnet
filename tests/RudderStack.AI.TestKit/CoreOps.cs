@@ -92,6 +92,7 @@ public static partial class CoreOps
         ops.Register("clear_prices", [], Sync((_, _) => RudderStackAI.ClearPrices()));
         RegisterPause(ops);
         RegisterEvents(ops);
+        RegisterTasks(ops);
     }
 
     /// <summary>A <c>capture_content</c> value (a boolean or a snake_case policy object) as the typed policy.</summary>

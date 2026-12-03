@@ -18,8 +18,6 @@ internal static class Ambient
     /// <summary>The interaction whose stream report runs on this flow (its <c>End</c> must not wait for itself).</summary>
     internal static readonly AsyncLocal<Interaction?> Report = new();
 
-    /// <summary>The scope a <c>JoinInteraction</c> opened.</summary>
-    internal static readonly AsyncLocal<object?> Join = new();
 
     /// <summary>The current SDK span.</summary>
     internal static readonly AsyncLocal<SdkSpan?> Span = new();
@@ -34,7 +32,6 @@ internal static class Ambient
         Interaction.Value = null;
         Activation.Value = null;
         Report.Value = null;
-        Join.Value = null;
         Span.Value = null;
         Untracked.Value = false;
     }

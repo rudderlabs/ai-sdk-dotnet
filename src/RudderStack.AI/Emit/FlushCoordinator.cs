@@ -75,18 +75,40 @@ internal static class FlushCoordinator
     /// Waits for pending work, then flushes every remembered client and the configured one on the thread pool, all
     /// within one deadline. Never throws. <paramref name="report"/> false (the exit flush) reports nothing.
     /// </summary>
-    internal static async Task<bool> FlushAsync(TimeSpan? timeout, CancellationToken ct, string where = "flush", bool report = true)
+    internal static Task<bool> FlushAsync(TimeSpan? timeout, CancellationToken ct, string where = "flush", bool report = true) =>
+        FlushCore(timeout, where, report, PendingFinished, Live, ct);
+
+    /// <summary>
+    /// A task's flush (Node <c>aiTask</c>): waits only for <paramref name="own"/> (its interaction's background work), then
+    /// flushes only <paramref name="client"/>, all within one deadline. Never throws.
+    /// </summary>
+    internal static Task<bool> FlushScopedAsync(TimeSpan? timeout, string where, Task own, IRudderAnalyticsClient? client) =>
+        FlushCore(
+            timeout,
+            where,
+            true,
+            async expired => await Task.WhenAny(own, expired).ConfigureAwait(false) == own,
+            () => client is null ? [] : [client],
+            CancellationToken.None);
+
+    private static async Task<bool> FlushCore(
+        TimeSpan? timeout,
+        string where,
+        bool report,
+        Func<Task, Task<bool>> wait,
+        Func<List<IRudderAnalyticsClient>> clients,
+        CancellationToken ct)
     {
         var limit = timeout is { } t && t >= TimeSpan.Zero ? t : DefaultTimeout;
         var failures = new Failures(where, report);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            Unflushed = false;
+            if (clients == Live) Unflushed = false;
             var expired = Task.Delay(limit < MaxDelay ? limit : MaxDelay, RudderStackAI.Clock, stop.Token);
-            var finished = await PendingFinished(expired).ConfigureAwait(false);
-            if (RudderStackAI.Options.Analytics is { } configured) Remember(configured);
-            var flushed = await Task.WhenAll(Live().Select(c => FlushClient(c, expired, failures))).ConfigureAwait(false);
+            var finished = await wait(expired).ConfigureAwait(false);
+            if (clients == Live && RudderStackAI.Options.Analytics is { } configured) Remember(configured);
+            var flushed = await Task.WhenAll(clients().Select(c => FlushClient(c, expired, failures))).ConfigureAwait(false);
             var done = finished && flushed.All(f => f);
             if (!done && report && !ct.IsCancellationRequested)
             {

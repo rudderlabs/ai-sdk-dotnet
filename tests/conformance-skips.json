@@ -38,5 +38,6 @@
   { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude resumed subagent result on an older dated id", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" },
   { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude dated row without a streamed call keeps its id", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" },
   { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude restored usage is read from the main model's own dated row", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" },
-  { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude restored usage with a subagent result on a newer dated id", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" }
+  { "fixture": "audit-normalisation-v0.1.json", "section": "calls", "case": "claude restored usage with a subagent result on a newer dated id", "reason": "adapter: claude-agent-sdk; no Claude Agent SDK adapter in .NET (Go skips them too)" },
+  { "fixture": "explicit-context-v0.1.json", "case": "framework-child-run-inside-a-join-counts-for-the-joined-interaction", "reason": "no framework integrations in .NET" }
 ]
