@@ -57,8 +57,22 @@ internal static class Cookies
             return decoded;
         }
 
-        var anonymousId = Text(Read(AnonymousIdName));
-        var userId = Text(Read(UserIdName));
+        // A string STJ cannot read (a lone surrogate escape) is unreadable: only that cookie is skipped.
+        string? ReadText(string name)
+        {
+            try
+            {
+                return Text(Read(name));
+            }
+            catch (InvalidOperationException)
+            {
+                DebugLog.Write($"unreadable {name} cookie (ignored)");
+                return null;
+            }
+        }
+
+        var anonymousId = ReadText(AnonymousIdName);
+        var userId = ReadText(UserIdName);
         var session = Read(SessionName);
         long? sessionId = session is { ValueKind: JsonValueKind.Object } s && !Ended(s) && SafeId(Property(s, "id")) is { } id
             ? id
@@ -200,13 +214,20 @@ internal static class Cookies
             ? d
             : null;
 
-    // JSON.parse keeps the last of repeated keys.
+    // JSON.parse keeps the last of repeated keys. A key STJ cannot read (a lone surrogate escape) is never the one sought.
     private static JsonElement? Property(JsonElement obj, string name)
     {
         JsonElement? found = null;
         foreach (var p in obj.EnumerateObject())
         {
-            if (p.NameEquals(name)) found = p.Value;
+            try
+            {
+                if (p.NameEquals(name)) found = p.Value;
+            }
+            catch (InvalidOperationException)
+            {
+                // Skipped.
+            }
         }
         return found;
     }

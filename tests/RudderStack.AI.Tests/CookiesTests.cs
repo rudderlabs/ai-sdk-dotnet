@@ -104,6 +104,30 @@ public sealed class CookiesTests : IDisposable
     }
 
     [Fact]
+    public void Cookies_LoneSurrogateJson_SkipsOnlyThatCookie()
+    {
+        var errors = new List<ErrorInfo>();
+        RudderStackAI.Configure(o => o.OnError = (_, i) => errors.Add(i));
+        const string loneSurrogateString = "%22%5CuD800%22"; // "\uD800"
+        const string sessionWithLoneSurrogateKey = "%7B%22%5CuD800%22%3A1%2C%22id%22%3A1760342499999%7D"; // {"\uD800":1,"id":1760342499999}
+
+        var userUnreadable = IdentityResolver.Resolve(
+            new IdentityInputs { CookieHeader = $"rl_anonymous_id={AnonymousCookie}; rl_user_id={loneSurrogateString}; rl_session={sessionWithLoneSurrogateKey}" },
+            null);
+        Assert.Equal(AnonymousId, userUnreadable.AnonymousId);
+        Assert.Null(userUnreadable.UserId);
+        Assert.Equal(SessionId, userUnreadable.SessionId);
+
+        var anonymousUnreadable = IdentityResolver.Resolve(
+            new IdentityInputs { CookieHeader = $"rl_anonymous_id={loneSurrogateString}; rl_user_id={UserCookie}" }, null);
+        Assert.Null(anonymousUnreadable.AnonymousId);
+        Assert.Equal(CookieUserId, anonymousUnreadable.UserId);
+
+        Assert.Empty(errors);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
     public void Cookies_RudderStackOnly_DropsTheAppsOwnCookies()
     {
         var kept = Cookies.RudderStackOnly(
