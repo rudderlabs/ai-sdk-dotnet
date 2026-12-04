@@ -9,6 +9,9 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     private readonly List<ChatResponseUpdate> updates = [];
     private int finished;
 
+    // Set while the provider call runs: a RudderStack wrapper further in is then a pass-through, not a second recorder.
+    private static readonly AsyncLocal<bool> InFlight = new();
+
     internal Interaction Interaction { get; } = interaction;
 
     /// <summary>The interaction was made for this call (none was current): the call ends it.</summary>
@@ -27,7 +30,38 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     internal bool FinalSeen { get; private set; }
 
     /// <summary>Runs the provider call with this call's span current, so spans it starts are the span's children.</summary>
-    internal IDisposable Enter() => SpanEmitter.Enter(Span);
+    internal IDisposable Enter() => new Flight(SpanEmitter.Enter(Span));
+
+    /// <summary>A RudderStack wrapper is already recording the call in flight on this flow.</summary>
+    internal static bool Tracked => InFlight.Value;
+
+    /// <summary>What the raw OpenAI chunks and response said that <c>IChatClient</c> maps away.</summary>
+    internal RawFacts Raw { get; } = new();
+
+    private sealed class Flight : IDisposable
+    {
+        private readonly IDisposable span;
+        private readonly bool previous;
+
+        internal Flight(IDisposable span)
+        {
+            this.span = span;
+            previous = InFlight.Value;
+            InFlight.Value = true;
+        }
+
+        public void Dispose()
+        {
+            InFlight.Value = previous;
+            span.Dispose();
+        }
+    }
+
+    /// <summary>Frees the buffered updates once the call is recorded.</summary>
+    internal void Release()
+    {
+        lock (gate) updates.Clear();
+    }
 
     internal bool TryFinish() => Interlocked.Exchange(ref finished, 1) == 0;
 
@@ -42,7 +76,10 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
             var content = update.Contents.Any(c => c is TextContent { Text.Length: > 0 } or TextReasoningContent or FunctionCallContent);
             lock (gate)
             {
+                // A refusal delta is a first token too.
+                content |= Raw.Add(update.RawRepresentation);
                 updates.Add(update);
+                StreamedUpdates = true;
                 if (update.FinishReason is not null) FinalSeen = true;
                 if (!content || FirstTokenAt is not null) return;
                 FirstTokenAt = now;
@@ -65,7 +102,13 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     {
         var usage = response?.Usage;
         var calls = FunctionCalls(response);
-        _ = ChatMapping.ForcedToolName(chatOptions);
+        var streamed = StreamedUpdates;
+        lock (gate)
+        {
+            // A response that was not streamed: its raw completion is read here (streamed updates were read as they came).
+            if (!streamed) Raw.Add(response?.RawRepresentation);
+        }
+        calls.AddRange(ExtraCalls(calls));
         var text = response?.Text;
         return new LlmCall
         {
@@ -80,7 +123,9 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
             // Unreported usage, a failed call and a cancelled stream stay unpriced; tokens seen so far are kept.
             UsageUnknown = usage is null || errorType is not null,
             ResponseId = response?.ResponseId,
-            FinishReason = response?.FinishReason?.Value,
+            CostUsd = Raw.Cost,
+            // A refused answer that was not streamed ends with finish_reason refusal (the wire says stop).
+            FinishReason = Raw.Error is not null ? null : Raw.Refusal && !streamed ? "refusal" : response?.FinishReason?.Value,
             ErrorType = errorType,
             CallPurpose = settings.CallPurpose,
             FallbackUsed = settings.FallbackUsed,
@@ -98,7 +143,9 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     internal void RecordTools(ChatResponse? response)
     {
         var forced = ChatMapping.ForcedToolName(chatOptions);
-        foreach (var call in FunctionCalls(response))
+        var calls = FunctionCalls(response);
+        calls.AddRange(ExtraCalls(calls));
+        foreach (var call in calls)
         {
             Interaction.RecordToolCall(new ToolCall
             {
@@ -113,6 +160,12 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
             Interaction.RecordToolResult(new ToolResult { Id = result.CallId, Result = result.Result, Error = result.Exception is null ? null : true });
         }
     }
+
+    private bool StreamedUpdates { get; set; }
+
+    // The tool calls of choices after the first that the response does not carry (n > 1).
+    private List<FunctionCallContent> ExtraCalls(List<FunctionCallContent> known) =>
+        [.. Raw.ExtraToolCalls().Where(c => !known.Exists(k => k.CallId == c.CallId && k.Name == c.Name))];
 
     private static List<FunctionCallContent> FunctionCalls(ChatResponse? response) =>
         response is null ? [] : [.. response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>()];

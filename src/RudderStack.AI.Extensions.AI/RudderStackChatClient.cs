@@ -13,9 +13,6 @@ public sealed class RudderStackChatClient : DelegatingChatClient
 {
     internal const string Integration = "microsoft-extensions-ai";
 
-    // Failures a wrapper recorded, so a second wrapper around the same client does not count them again (Node markRecorded).
-    private static readonly ConditionalWeakTable<Exception, object> Recorded = [];
-
     private readonly RudderStackChatClientOptions settings;
 
     /// <summary>Wraps <paramref name="innerClient"/>.</summary>
@@ -125,13 +122,19 @@ public sealed class RudderStackChatClient : DelegatingChatClient
         {
             ErrorReporter.Report(ErrorKind.Internal, "chat stream", ex);
         }
-        Complete(call, response, error, cancelled: error is null && !completed, token);
+        // The OpenAI client hands an SSE error event on as an update instead of throwing: the stream broke, whatever the app saw.
+        var streamError = error is null && call.Raw.Error is { } raw
+            ? ErrorClassifier.Classify(null, code: raw.Type, message: raw.Message).ErrorType
+            : null;
+        Complete(call, response, error, cancelled: error is null && !completed, streamError: streamError, cancellationToken: token);
+        call.Release();
     }
 
     // Starts tracking a call; null leaves it untracked (the SDK's own calls, or a setup that failed).
     private CallState? Begin(IList<ChatMessage> messages, ChatOptions? chatOptions)
     {
-        if (Ambient.Untracked.Value) return null;
+        // A wrapper further out is already recording this call (wrapped twice): this one passes it through.
+        if (Ambient.Untracked.Value || CallState.Tracked) return null;
         Interaction? interaction = null;
         var ephemeral = false;
         try
@@ -162,10 +165,11 @@ public sealed class RudderStackChatClient : DelegatingChatClient
 
     // Records the call once (the stream's end and the interaction's end can race), ends an interaction made for it.
     private static void Complete(
-        CallState call, ChatResponse? response, Exception? error = null, bool cancelled = false, CancellationToken cancellationToken = default)
+        CallState call, ChatResponse? response, Exception? error = null, bool cancelled = false, string? streamError = null,
+        CancellationToken cancellationToken = default)
     {
         if (!call.TryFinish()) return;
-        string? errorType = null;
+        var errorType = streamError;
         try
         {
             if (error is not null)
@@ -175,12 +179,10 @@ public sealed class RudderStackChatClient : DelegatingChatClient
                     ? cancellationToken.IsCancellationRequested ? "cancelled" : "timeout"
                     : ErrorClassifier.Classify(error).ErrorType;
             }
-            else if (cancelled)
+            else if (cancelled && errorType is null)
             {
                 errorType = "cancelled";
             }
-            // Wrapped twice: the failure the inner wrapper recorded is not recorded again.
-            if (error is not null && !Recorded.TryAdd(error, call)) return;
             var llmCall = call.Build(response, errorType);
             var spanId = SpanEmitter.FinishWrapper(call.Span, call.Interaction, llmCall, error);
             if (call.Interaction.RecordCall(llmCall with { SpanId = spanId })) call.RecordTools(response);

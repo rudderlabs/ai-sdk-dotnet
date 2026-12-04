@@ -50,6 +50,7 @@ internal static class ChatMapping
         FunctionCallContent call => new JsonObject { ["type"] = "tool_call", ["id"] = call.CallId, ["name"] = call.Name, ["arguments"] = Node(call.Arguments) },
         FunctionResultContent result => new JsonObject { ["type"] = "tool_call_response", ["id"] = result.CallId, ["response"] = Node(result.Result) },
         UriContent uri => new JsonObject { ["type"] = "uri", ["modality"] = Modality(uri.MediaType), ["uri"] = uri.Uri.ToString() },
+        HostedFileContent file => new JsonObject { ["type"] = "file", ["modality"] = Modality(file.MediaType), ["file_id"] = file.FileId },
         DataContent data => new JsonObject { ["type"] = "blob", ["modality"] = Modality(data.MediaType), ["mime_type"] = data.MediaType },
         _ => null,
     };
