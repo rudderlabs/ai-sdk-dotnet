@@ -38,6 +38,8 @@ internal sealed class SseTeeStream : Stream
     private string? eventName;
     private List<string>? data;
     private int scanned;
+    // The last line ended with a bare CR: an LF first in the next bytes belongs to it (CRLF split across reads).
+    private bool afterCr;
     private bool sourceDone;
     private bool broken;
     private int ended;
@@ -199,23 +201,48 @@ internal sealed class SseTeeStream : Stream
     // Takes one complete line from what is waiting and routes it; false when no complete line is waiting.
     private bool ProcessLine()
     {
+        if (afterCr && line.Length > 0)
+        {
+            afterCr = false;
+            // The LF of a CRLF split across reads: passed on, not a line of its own.
+            if (line.GetBuffer()[0] == (byte)'\n')
+            {
+                Route(Take(1));
+                scanned = 0;
+                return true;
+            }
+        }
         var waiting = line.GetBuffer().AsSpan(0, (int)line.Length);
         // Only the bytes added since the last scan: a long line is not rescanned after every read.
-        var found = waiting[scanned..].IndexOf((byte)'\n');
+        var found = waiting[scanned..].IndexOfAny((byte)'\r', (byte)'\n');
         if (found < 0)
         {
             scanned = waiting.Length;
             return false;
         }
         var end = scanned + found;
+        var length = end + 1;
+        if (waiting[end] == (byte)'\r')
+        {
+            // A line ends at CR, LF or CRLF.
+            if (length < waiting.Length && waiting[length] == (byte)'\n') length++;
+            else if (length == waiting.Length) afterCr = true;
+        }
         scanned = 0;
-        var complete = waiting[..(end + 1)].ToArray();
-        var remaining = waiting[(end + 1)..].ToArray();
-        line.SetLength(0);
-        line.Write(remaining);
+        var complete = Take(length);
         Route(complete);
         Parse(complete);
         return true;
+    }
+
+    private byte[] Take(int count)
+    {
+        var waiting = line.GetBuffer().AsSpan(0, (int)line.Length);
+        var taken = waiting[..count].ToArray();
+        var remaining = waiting[count..].ToArray();
+        line.SetLength(0);
+        line.Write(remaining);
+        return taken;
     }
 
     // Without a filter a line goes straight to the app; with one, its event is held until its blank line decides.

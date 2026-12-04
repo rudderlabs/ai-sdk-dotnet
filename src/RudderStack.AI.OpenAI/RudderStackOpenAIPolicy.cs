@@ -130,7 +130,7 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
             ForcedTool = StructuredOutput.ForcedToolName(root),
             StartedAt = startedAt,
             InputMessages = content ? (chat ? InputMessages.Chat(root) : InputMessages.Responses(root)) : null,
-            KeptMessages = KeepsText ? (chat ? root.P("messages") : root.P("input")) : null,
+            KeptMessages = KeepsText ? (chat ? root.P("messages") : root.P("input") is { ValueKind: JsonValueKind.String } text ? text.GetString() : root.P("input")) : null,
             WantsContent = content,
             WantsText = content || interaction.Capture.AnswerText,
         };
@@ -294,7 +294,18 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
                 return;
             }
             call.CloseStream?.Invoke();
-            var body = await Buffer(response, async, message.CancellationToken).ConfigureAwait(false);
+            BinaryData body;
+            try
+            {
+                body = await Buffer(response, async, message.CancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The body could not be read: the call fails with that error, which the app sees too.
+                Failed(call, message, ex);
+                rethrown = true;
+                throw;
+            }
             using var document = JsonDocument.Parse(body);
             _ = call.IsChat
                 ? OpenAIExtract.RecordChat(call, document.RootElement, Gateway.Of(response))

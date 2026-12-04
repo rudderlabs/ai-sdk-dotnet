@@ -68,13 +68,21 @@ public sealed class RudderStackChatClient : DelegatingChatClient
         }
 
         // An interaction that ends while the stream is open counts the call as cancelled unless it had finished.
-        call.Interaction.OnBeforeEnd(() => CompleteStream(call, error: null, completed: call.FinalSeen, cancellationToken));
+        var removeHook = call.Interaction.OnBeforeEnd(() => CompleteStream(call, error: null, completed: call.FinalSeen, cancellationToken));
         IAsyncEnumerator<ChatResponseUpdate>? enumerator = null;
         Exception? failure = null;
         var completed = false;
         try
         {
-            using (call.Enter()) enumerator = base.GetStreamingResponseAsync(list, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            try
+            {
+                using (call.Enter()) enumerator = base.GetStreamingResponseAsync(list, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                throw;
+            }
             while (true)
             {
                 bool more;
@@ -95,19 +103,34 @@ public sealed class RudderStackChatClient : DelegatingChatClient
         }
         finally
         {
-            if (enumerator is not null)
+            try
             {
-                try
+                if (enumerator is not null)
                 {
-                    await enumerator.DisposeAsync().ConfigureAwait(false);
-                }
-                catch (Exception ex) when (failure is not null)
-                {
-                    // A cleanup failure must not replace the error from reading the stream.
-                    DebugLog.Write("error closing the chat stream", ex);
+                    try
+                    {
+                        await enumerator.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (failure is not null)
+                    {
+                        // A cleanup failure must not replace the error from reading the stream.
+                        DebugLog.Write("error closing the chat stream", ex);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Nothing failed before: the disposal failure is the call's error, and still reaches the caller.
+                        failure = ex;
+#pragma warning disable CA2219 // The disposal failure must reach the caller; the call is still recorded by the outer finally.
+                        throw;
+#pragma warning restore CA2219
+                    }
                 }
             }
-            CompleteStream(call, failure, completed || call.FinalSeen, cancellationToken);
+            finally
+            {
+                removeHook();
+                CompleteStream(call, failure, completed || call.FinalSeen, cancellationToken);
+            }
         }
     }
 
@@ -168,7 +191,11 @@ public sealed class RudderStackChatClient : DelegatingChatClient
         CallState call, ChatResponse? response, Exception? error = null, bool cancelled = false, string? streamError = null,
         CancellationToken cancellationToken = default)
     {
-        if (!call.TryFinish()) return;
+        if (!call.TryFinish())
+        {
+            call.AwaitRecorded();
+            return;
+        }
         var errorType = streamError;
         try
         {
@@ -190,6 +217,10 @@ public sealed class RudderStackChatClient : DelegatingChatClient
         catch (Exception ex)
         {
             ErrorReporter.Report(ErrorKind.Internal, "chat client", ex);
+        }
+        finally
+        {
+            call.Recorded();
         }
         if (!call.Ephemeral) return;
         if (errorType is null) call.Interaction.End();
