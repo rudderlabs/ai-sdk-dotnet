@@ -184,10 +184,10 @@ RudderStackAI.Configure(o =>
 
 The RudderAnalytics client queues events and sends them in the background. Flush before the process stops, or the tail is lost.
 
-- Supported path: call `await RudderStackAI.ShutdownAsync()` from `IHostApplicationLifetime.ApplicationStopping`. It ends open interactions as `incomplete` with `end_reason: shutdown`, waits for classifications and evaluations, then flushes every client the SDK used. Paused interactions stay paused. It never disposes your client, never throws and is safe to call twice.
+- Supported path: call `await RudderStackAI.ShutdownAsync()` from `IHostApplicationLifetime.ApplicationStopped`, after the host drains in-flight requests (from `ApplicationStopping`, a request still running is recorded as `incomplete` with no model calls). It ends open interactions as `incomplete` with `end_reason: shutdown`, waits for classifications and evaluations, then flushes every client the SDK used. Paused interactions stay paused. It never disposes your client, never throws and is safe to call twice.
 
 ```csharp
-lifetime.ApplicationStopping.Register(
+lifetime.ApplicationStopped.Register(
     () => RudderStackAI.ShutdownAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult());
 ```
 
