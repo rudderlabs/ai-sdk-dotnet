@@ -2,14 +2,14 @@
 """Package checks for ci.yml and publish.yml. Run from the repository root.
 
 check_packages.py floors <base-ref> <head-ref>
-    Prints "<package> <old> -> <new>" for each provider whose tested floor (ProviderVersions=floor in
-    Directory.Packages.props) rises between two git refs.
+    Prints "<package> <old> -> <new>" for each provider whose floor (the lower bound of its range in
+    Directory.Packages.props) rises between two git refs. Apps inherit the floor as their minimum, so
     CI fails on any output unless the PR has the floor-bump label.
 
 check_packages.py nupkgs <dir>
     Checks every .nupkg in <dir>: exactly one per project in src/ and none else, all at one version, and each dependency
-    pinned to the exact version in Directory.Packages.props. A package of this repo is pinned
-    at exactly [<version>], and any other
+    as Global Constraints set it. A provider ships [<floor>, <upper>) with the floor from
+    Directory.Packages.props, a package of this repo is pinned at exactly [<version>], and any other
     dependency fails until it is added here.
 """
 
@@ -20,10 +20,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-# The provider dependencies accepted in published packages.
+# The dependencies the packages ship as ranges, with their exclusive upper bounds.
 PROVIDERS = {
-    "RudderAnalytics", "OpenAI", "ModelContextProtocol",
-    "Microsoft.Extensions.AI.Abstractions", "Microsoft.Extensions.AI",
+    "RudderAnalytics": "3.0.0",
+    "OpenAI": "3.0.0",
+    "ModelContextProtocol": "3.0.0",
+    "Microsoft.Extensions.AI.Abstractions": "12.0.0",
+    "Microsoft.Extensions.AI": "12.0.0",
 }
 OWN = "RudderStack.AI"
 
@@ -37,16 +40,15 @@ PRINT_PROJECT = """<Project>
 """
 
 
-def central_versions(props, provider_versions=None):
+def central_versions(props):
     """Maps each PackageVersion of a Directory.Packages.props text to its evaluated Version."""
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "Directory.Packages.props").write_text(props)
         (directory / "print.proj").write_text(PRINT_PROJECT)
         out = directory / "versions.txt"
-        matrix = ["-p:ProviderVersions=" + provider_versions] if provider_versions else []
         subprocess.run(
-            ["dotnet", "msbuild", str(directory / "print.proj"), "-t:Print", "-p:Out=" + str(out), "-nologo", "-v:q", *matrix],
+            ["dotnet", "msbuild", str(directory / "print.proj"), "-t:Print", "-p:Out=" + str(out), "-nologo", "-v:q"],
             check=True,
             stdout=subprocess.DEVNULL,
         )
@@ -78,7 +80,7 @@ def provider_floors(ref):
     if shown.returncode != 0:
         # A ref without the file has no floors to raise.
         return {}
-    return {name: floor(v) for name, v in central_versions(shown.stdout, "floor").items() if name in PROVIDERS}
+    return {name: floor(v) for name, v in central_versions(shown.stdout).items() if name in PROVIDERS}
 
 
 def raised_floors(base, head):
@@ -118,7 +120,7 @@ def nupkg_problems(directory, root="."):
                 if name not in central:
                     problems.append(f"{package_id}: {name} has no PackageVersion in Directory.Packages.props")
                     continue
-                want = f"[{floor(central[name])}]"
+                want = f"[{floor(central[name])}, {PROVIDERS[name]})"
             elif name == OWN or name.startswith(OWN + "."):
                 want = f"[{version}]"
             else:

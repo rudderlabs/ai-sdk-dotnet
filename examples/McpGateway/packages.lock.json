@@ -51,7 +51,7 @@
       "examples.shared": {
         "type": "Project",
         "dependencies": {
-          "RudderAnalytics": "[2.0.3, 2.0.3]",
+          "RudderAnalytics": "[2.0.3, 3.0.0)",
           "RudderStack.AI": "[0.17.0, )",
           "RudderStack.AI.TestKit": "[0.17.0, )"
         }
@@ -59,14 +59,14 @@
       "rudderstack.ai": {
         "type": "Project",
         "dependencies": {
-          "RudderAnalytics": "[2.0.3, 2.0.3]"
+          "RudderAnalytics": "[2.0.3, 3.0.0)"
         }
       },
       "rudderstack.ai.modelcontextprotocol": {
         "type": "Project",
         "dependencies": {
-          "ModelContextProtocol": "[2.4.1, 2.4.1]",
-          "RudderAnalytics": "[2.0.3, 2.0.3]",
+          "ModelContextProtocol": "[2.0.0, 3.0.0)",
+          "RudderAnalytics": "[2.0.3, 3.0.0)",
           "RudderStack.AI": "[0.17.0, )"
         }
       },
@@ -74,7 +74,7 @@
         "type": "Project",
         "dependencies": {
           "JsonSchema.Net": "[8.0.5, 8.0.5]",
-          "RudderAnalytics": "[2.0.3, 2.0.3]",
+          "RudderAnalytics": "[2.0.3, 3.0.0)",
           "RudderStack.AI": "[0.17.0, )"
         }
       },
@@ -89,7 +89,7 @@
       },
       "ModelContextProtocol": {
         "type": "CentralTransitive",
-        "requested": "[2.4.1, 2.4.1]",
+        "requested": "[2.0.0, 3.0.0)",
         "resolved": "2.4.1",
         "contentHash": "12asNu6jYqePI7hYq6JaH4NkUhaX4PCYRPEzCTI7wb70NR85wTSlsVqyJVZ1meXgRyrliricRro9p4+QN9srMQ==",
         "dependencies": {
@@ -98,7 +98,7 @@
       },
       "RudderAnalytics": {
         "type": "CentralTransitive",
-        "requested": "[2.0.3, 2.0.3]",
+        "requested": "[2.0.3, 3.0.0)",
         "resolved": "2.0.3",
         "contentHash": "UwFH85D9wGJfWIs19HtX4fuEGX45Z1u7nvykgS3eUwQI5VXpxU6KMqvRiu6su4GICH7+yH2h+QMKptJoHTPBVw==",
         "dependencies": {

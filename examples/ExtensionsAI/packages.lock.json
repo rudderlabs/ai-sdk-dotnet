@@ -199,31 +199,31 @@
       "examples.shared": {
         "type": "Project",
         "dependencies": {
-          "RudderAnalytics": "[2.0.3, 2.0.3]",
-          "RudderStack.AI": "[0.17.0, )",
-          "RudderStack.AI.TestKit": "[0.17.0, )"
+          "RudderAnalytics": "[2.0.3, 3.0.0)",
+          "RudderStack.AI": "[0.0.0, )",
+          "RudderStack.AI.TestKit": "[0.0.0, )"
         }
       },
       "rudderstack.ai": {
         "type": "Project",
         "dependencies": {
-          "RudderAnalytics": "[2.0.3, 2.0.3]"
+          "RudderAnalytics": "[2.0.3, 3.0.0)"
         }
       },
       "rudderstack.ai.extensions.ai": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.Extensions.AI": "[11.0.1, 11.0.1]",
-          "RudderAnalytics": "[2.0.3, 2.0.3]",
-          "RudderStack.AI": "[0.17.0, )"
+          "Microsoft.Extensions.AI": "[10.3.0, 12.0.0)",
+          "RudderAnalytics": "[2.0.3, 3.0.0)",
+          "RudderStack.AI": "[0.0.0, )"
         }
       },
       "rudderstack.ai.testkit": {
         "type": "Project",
         "dependencies": {
           "JsonSchema.Net": "[8.0.5, 8.0.5]",
-          "RudderAnalytics": "[2.0.3, 2.0.3]",
-          "RudderStack.AI": "[0.17.0, )"
+          "RudderAnalytics": "[2.0.3, 3.0.0)",
+          "RudderStack.AI": "[0.0.0, )"
         }
       },
       "JsonSchema.Net": {
@@ -237,7 +237,7 @@
       },
       "OpenAI": {
         "type": "CentralTransitive",
-        "requested": "[2.15.0, 2.15.0]",
+        "requested": "[2.6.0, 3.0.0)",
         "resolved": "2.15.0",
         "contentHash": "04Lvp/guze35OdYsEcQY58SmSCBWCEDCGkiLiTQXDJy5L3d20n7I/zg94ry9hQ5c4dMDF1ASqlxD/IIMy47gFg==",
         "dependencies": {
@@ -248,7 +248,7 @@
       },
       "RudderAnalytics": {
         "type": "CentralTransitive",
-        "requested": "[2.0.3, 2.0.3]",
+        "requested": "[2.0.3, 3.0.0)",
         "resolved": "2.0.3",
         "contentHash": "UwFH85D9wGJfWIs19HtX4fuEGX45Z1u7nvykgS3eUwQI5VXpxU6KMqvRiu6su4GICH7+yH2h+QMKptJoHTPBVw==",
         "dependencies": {
