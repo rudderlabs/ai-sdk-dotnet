@@ -8,7 +8,7 @@ namespace RudderStack.AI.ModelContextProtocol;
 
 internal sealed partial class McpTracking
 {
-    private readonly Dictionary<string, SubscriptionExpiry> subscriptions = new(StringComparer.Ordinal);
+    private readonly BoundedMap<SubscriptionExpiry> subscriptions = [];
     private sealed class SubscriptionExpiry
     {
         internal ITimer? Timer;
@@ -46,13 +46,15 @@ internal sealed partial class McpTracking
             }
             catch (Exception e) { CallbackError(e, "identify"); }
         }
-        id = id with { UserId = supplied.UserId ?? id.UserId, AccountId = supplied.AccountId ?? id.AccountId };
+        var rawAccount = supplied.AccountId ?? id.AccountId; var rawUser = supplied.UserId ?? id.UserId;
+        var owner = JsonSerializer.Serialize(new[] { rawAccount, rawUser, string.IsNullOrEmpty(rawUser) ? id.AnonymousId : null });
+        id = id with { UserId = McpValues.Opaque(supplied.UserId) ?? id.UserId, AccountId = McpValues.Opaque(supplied.AccountId) ?? id.AccountId };
         var p = new JsonObject { ["server_name"] = McpValues.Opaque(o.ServerName) ?? McpValues.Opaque(server.ServerOptions.ServerInfo?.Name) ?? "unknown" };
         McpValues.Put(p, "server_version", McpValues.Opaque(server.ServerOptions.ServerInfo?.Version));
         McpValues.Put(p, "account_id", McpValues.Opaque(id.AccountId));
         McpValues.Put(p, "mcp_session_id", McpValues.Opaque(supplied.SessionId));
         McpValues.Put(p, "client_name", McpValues.ClientText(supplied.ClientName));
-        return new() { Server = server, State = State(server), Options = o, Identity = id, Message = new JsonRpcRequest { Id = new RequestId(0), Method = "events" }, Params = [], Base = p, Scope = "", Owner = "", ClientKey = "" };
+        return new() { Server = server, State = State(server), Options = o, Identity = id, Message = new JsonRpcRequest { Id = new RequestId(0), Method = "events" }, Params = [], Base = p, Scope = "", Owner = owner, ClientKey = "" };
     }
     private static async Task ObserveIdentity(Task<McpIdentity?> task)
     {
@@ -62,17 +64,18 @@ internal sealed partial class McpTracking
     {
         try
         {
-            if (!Options.McpEvents || string.IsNullOrEmpty(change.SubscriptionId) || string.IsNullOrEmpty(change.EventName) || change.Action is not ("created" or "refreshed" or "unsubscribed" or "revoked" or "expired" or "callback_failed")) return;
+            var subscriptionId = McpValues.Opaque(change.SubscriptionId); var eventName = McpValues.Opaque(change.EventName);
+            if (!Options.McpEvents || subscriptionId is null || eventName is null || change.Action is not ("created" or "refreshed" or "unsubscribed" or "revoked" or "expired" or "callback_failed")) return;
             var r = EventsContext(server, change); var p = r.Base;
-            p["subscription_action"] = change.Action; p["subscription_id"] = change.SubscriptionId; p["event_name"] = change.EventName;
-            if (change.Arguments is { } args) p["argument_keys"] = McpValues.Names(args.Select(a => a.Key).OrderBy(k => k, McpValues.CodePointOrder));
-            McpValues.Put(p, "delivery_mode", change.DeliveryMode);
+            p["subscription_action"] = change.Action; p["subscription_id"] = subscriptionId; p["event_name"] = eventName;
+            if (change.Arguments is { } args) p["argument_keys"] = ArgumentKeys(args, null);
+            McpValues.Put(p, "delivery_mode", McpValues.Opaque(change.DeliveryMode, 64));
             if (change.TtlMs is >= 0) p["ttl_ms"] = change.TtlMs;
             if (change.ResumedFromCursor is { } resumed) p["resumed_from_cursor"] = resumed;
             if (change.HistoryTruncated is { } truncated) p["history_truncated"] = truncated;
-            if (change.Action == "callback_failed") McpValues.Put(p, "failure_reason", change.FailureReason);
+            McpValues.Put(p, "failure_reason", McpValues.Opaque(change.FailureReason, 64));
             Send(r, "mcp_event_subscription_changed", p);
-            var key = JsonSerializer.Serialize(new[] { McpValues.Text(p["server_name"]), change.SubscriptionId });
+            var key = JsonSerializer.Serialize(new[] { McpValues.Text(p["server_name"]), r.Owner, change.SubscriptionId });
             lock (gate)
             {
                 if (subscriptions.Remove(key, out var timer)) timer.Timer?.Dispose();
@@ -82,7 +85,7 @@ internal sealed partial class McpTracking
                     var expiry = new SubscriptionExpiry { Remaining = change.TtlMs.Value - step };
                     subscriptions[key] = expiry;
                     expiry.Timer = RudderStackAI.Clock.CreateTimer(_ => ExpireSubscription(key, expiry, server, change), null, TimeSpan.FromMilliseconds(step), Timeout.InfiniteTimeSpan);
-                    while (subscriptions.Count > MaxEntries) { var oldest = subscriptions.Keys.First(); subscriptions[oldest].Timer?.Dispose(); subscriptions.Remove(oldest); }
+                    while (subscriptions.Count > MaxEntries) { var oldest = subscriptions.Oldest; subscriptions[oldest].Timer?.Dispose(); subscriptions.Remove(oldest); }
                 }
             }
         }
@@ -92,10 +95,11 @@ internal sealed partial class McpTracking
     {
         try
         {
-            if (!Options.McpEvents || string.IsNullOrEmpty(delivery.SubscriptionId) || string.IsNullOrEmpty(delivery.EventId)) return;
+            var subscriptionId = McpValues.Opaque(delivery.SubscriptionId); var eventId = McpValues.Opaque(delivery.EventId);
+            if (!Options.McpEvents || subscriptionId is null || eventId is null) return;
             var r = EventsContext(server, delivery); var p = r.Base;
             var status = outcome?.DeliveryStatus ?? (outcome?.HttpStatus switch { >= 200 and < 300 => "acknowledged", 410 or 413 => "rejected", _ => "gave_up" });
-            p["subscription_id"] = delivery.SubscriptionId; p["event_name"] = string.IsNullOrEmpty(delivery.EventName) ? "unknown" : delivery.EventName; p["event_id"] = delivery.EventId; p["delivery_status"] = status;
+            p["subscription_id"] = subscriptionId; p["event_name"] = McpValues.Opaque(delivery.EventName) ?? "unknown"; p["event_id"] = eventId; p["delivery_status"] = status;
             if (outcome?.HttpStatus is { } http) p["http_status"] = http;
             if (outcome?.AttemptCount is >= 1) p["attempt_count"] = outcome.AttemptCount;
             if (status == "acknowledged" && delivery.OccurredAt is { } occurred) p["delivery_latency_ms"] = Math.Max(0, (RudderStackAI.Clock.GetUtcNow() - occurred).TotalMilliseconds);
