@@ -643,4 +643,37 @@ public sealed class ReviewRegressionTests : IDisposable
         Assert.Single(handlers)(null, EventArgs.Empty);
         Assert.Equal(1, client.Flushes);
     }
+
+    [Fact]
+    public async Task ExitFlush_AfterZeroTimeoutFlushWithNothingUnflushed_DoesNotFlushTheClient()
+    {
+        var handlers = new List<EventHandler>();
+        ExitFlush.Subscribe = handlers.Add;
+        var client = new TestClient();
+        RudderStackAI.Configure(o => o.Analytics = client);
+        Emitter.Emit(new TrackEnvelope("ai_user_action", new JsonObject { ["interaction_id"] = "i1" }, null, "u1", null, DateTimeOffset.UnixEpoch, "manual", null), default);
+        await RudderStackAI.FlushAsync(null, TestContext.Current.CancellationToken);
+        var flushes = client.Flushes;
+
+        await RudderStackAI.FlushAsync(TimeSpan.Zero, TestContext.Current.CancellationToken);
+        Assert.False(FlushCoordinator.Unflushed);
+
+        Assert.Single(handlers)(null, EventArgs.Empty);
+        Assert.Equal(flushes, client.Flushes);
+    }
+
+    [Fact]
+    public async Task UnfinishedFlush_WithASendDuringIt_LeavesExitFlushArmed()
+    {
+        RudderStackAI.Configure(o => o.Analytics = new TestClient());
+        var never = new TaskCompletionSource();
+        FlushCoordinator.TrackPending(never.Task);
+
+        var flush = RudderStackAI.FlushAsync(TimeSpan.Zero, TestContext.Current.CancellationToken);
+        Emitter.Emit(new TrackEnvelope("ai_user_action", new JsonObject { ["interaction_id"] = "i1" }, null, "u1", null, DateTimeOffset.UnixEpoch, "manual", null), default);
+        await flush;
+
+        Assert.True(FlushCoordinator.Unflushed);
+        never.SetResult();
+    }
 }
