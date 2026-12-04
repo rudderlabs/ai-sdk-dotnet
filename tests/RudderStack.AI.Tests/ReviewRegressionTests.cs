@@ -11,6 +11,36 @@ public sealed class ReviewRegressionTests : IDisposable
 
     public void Dispose() => RudderStackAI.ResetForTests();
 
+    [Fact]
+    public void LateDuplicateCall_DoesNotReplaceTheRetainedTurn()
+    {
+        Captured.Configure(o => o.Classifier = new ClassifierOptions { Classify = (_, _) => Task.FromResult<ClassifyResult?>(new ClassifyResult { Intent = "x", Outcome = Outcomes.Resolved }), Intents = ["x"] });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        Assert.True(interaction.RecordCall(new() { Model = "m", ResponseId = "a", OutputText = "answer A", InputMessages = "history A" }));
+        Assert.True(interaction.RecordCall(new() { Model = "m", ResponseId = "b", OutputText = "answer B", InputMessages = "history B" }));
+        Assert.False(interaction.RecordCall(new() { Model = "m", ResponseId = "a", OutputText = "answer A", InputMessages = "history A" }));
+
+        var (_, answer, messages) = interaction.KeptText;
+        Assert.Equal("answer B", answer);
+        Assert.Equal("history B", messages);
+    }
+
+    [Fact]
+    public void InteractionOptions_ToString_OmitsCookies()
+    {
+        var options = new InteractionOptions
+        {
+            UserId = "u-1",
+            Cookies = new Dictionary<string, string> { ["rl_session"] = "cookie-secret" },
+            CookieHeader = "rl_session=header-secret",
+        };
+        var text = options.ToString();
+        Assert.DoesNotContain("secret", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("rl_session", text, StringComparison.Ordinal);
+        Assert.Contains("u-1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", $"{options}", StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

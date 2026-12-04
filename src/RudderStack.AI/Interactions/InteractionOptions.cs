@@ -108,4 +108,10 @@ public sealed record InteractionOptions
 
     /// <summary>Send <c>ai_user_prompt_created</c> for a <c>user</c> interaction (default true).</summary>
     public bool EmitPrompt { get; init; } = true;
+
+    /// <summary>The options without the cookies or the <c>Cookie</c> header, which carry credentials.</summary>
+    /// <returns>The text.</returns>
+    public override string ToString() =>
+        $"InteractionOptions {{ UserId = {UserId}, AnonymousId = {AnonymousId}, ConversationId = {ConversationId}, InteractionId = {InteractionId}, " +
+        $"Feature = {Feature}, Surface = {Surface}, AccountId = {AccountId}, OnBehalfOf = {OnBehalfOf}, AgentVersion = {AgentVersion}, Variant = {Variant} }}";
 }

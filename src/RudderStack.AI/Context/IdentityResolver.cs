@@ -10,6 +10,9 @@ internal readonly record struct IdentityInputs
 
     /// <summary>Overrides <see cref="AIOptions.IdentityFromCookies"/>.</summary>
     internal bool? IdentityFromCookies { get; init; }
+
+    // Never the cookies or the Cookie header, which carry credentials.
+    public override string ToString() => $"IdentityInputs {{ UserId = {UserId}, AnonymousId = {AnonymousId} }}";
 }
 
 /// <summary>The identity an interaction or tracking call uses.</summary>

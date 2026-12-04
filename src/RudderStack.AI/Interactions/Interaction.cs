@@ -380,7 +380,10 @@ public sealed partial class Interaction
         if (call is null) return false;
         try
         {
-            return RecordCallCore(call);
+            var admitted = RecordCallCore(call);
+            // A rejected duplicate must not replace the turn the classifier and evaluator will see.
+            if (admitted) KeepText(call);
+            return admitted;
         }
         catch (Exception ex)
         {
@@ -389,7 +392,6 @@ public sealed partial class Interaction
         }
         finally
         {
-            KeepText(call);
             Drain();
         }
     }
