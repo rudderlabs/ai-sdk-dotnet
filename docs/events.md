@@ -297,7 +297,7 @@ One event per score, from your evaluator after a successful answer or from `Trac
 | `length`, `content_filter` | Derived from the last call's `finish_reason`. |
 | `max_turns`, `max_budget_usd`, others | Only when you pass them in `EndOptions.ErrorType` or `LlmCall.ErrorType`. |
 
-`RudderStackAI.ClassifyError(exception)` applies the mapping to any exception. It reads `HttpRequestException.StatusCode` and `System.ClientModel.ClientResultException.Status` with the provider's error body, walks inner exceptions, retry wrappers' last attempts and aggregate members (at most 100 errors), then cancellation and network errors. Exception types from other libraries are matched by name, so an unrelated `ValidationException` is read as `invalid_request`. A delegate or `Type` in captured content is left out silently, as in the Node SDK.
+`RudderStackAI.ClassifyError(exception)` applies the mapping to any exception. It reads `HttpRequestException.StatusCode` and `System.ClientModel.ClientResultException.Status` with the provider's error body, walks inner exceptions, retry wrappers' last attempts and aggregate members (at most 100 errors), then cancellation and network errors. Exception types from other libraries are matched by name, so an unrelated `ValidationException` is read as `invalid_request`. A delegate or `Type` in captured content is left out silently, without an `OnError` notification.
 
 ## context.wrapperLibrary
 
