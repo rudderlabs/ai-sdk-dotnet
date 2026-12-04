@@ -20,7 +20,7 @@ public sealed class ExampleHost : IDisposable
     private readonly Recorder? recorder;
     private readonly List<string> failures = [];
 
-    private ExampleHost(bool live, string[] args)
+    private ExampleHost(bool live, string[] args, bool needsOpenAI)
     {
         Live = live;
         Args = args;
@@ -31,8 +31,9 @@ public sealed class ExampleHost : IDisposable
             RudderAnalytics.Initialize(writeKey, new RudderConfig(dataPlaneUrl: dataPlane));
             Client = RudderAnalytics.Client;
             Http = new HttpClient();
-            Chat = new ChatApi(Http, Environment.GetEnvironmentVariable("OPENAI_BASE_URL") ?? "https://api.openai.com/v1",
-                Environment.GetEnvironmentVariable("OPENAI_MODEL") ?? "gpt-4.1-mini", Require("OPENAI_API_KEY"));
+            BaseUrl = Environment.GetEnvironmentVariable("OPENAI_BASE_URL") ?? "https://api.openai.com/v1";
+            ApiKey = needsOpenAI ? Require("OPENAI_API_KEY") : Environment.GetEnvironmentVariable("OPENAI_API_KEY") ?? "";
+            Chat = new ChatApi(Http, BaseUrl, Environment.GetEnvironmentVariable("OPENAI_MODEL") ?? "gpt-4.1-mini", ApiKey);
         }
         else
         {
@@ -40,7 +41,9 @@ public sealed class ExampleHost : IDisposable
             recorder = new Recorder();
             Client = recorder;
             Http = new HttpClient(mock, disposeHandler: false);
-            Chat = new ChatApi(Http, "http://mock.invalid/v1", "gpt-4.1-mini", "mock-key");
+            BaseUrl = "http://mock.invalid/v1";
+            ApiKey = "mock-key";
+            Chat = new ChatApi(Http, BaseUrl, "gpt-4.1-mini", "mock-key");
         }
     }
 
@@ -56,6 +59,12 @@ public sealed class ExampleHost : IDisposable
     /// <summary>The HTTP client for model calls (the mock in <c>--check</c>).</summary>
     public HttpClient Http { get; }
 
+    /// <summary>The OpenAI-compatible base URL: <c>OPENAI_BASE_URL</c> (default OpenAI) under <c>--live</c>, the mock in <c>--check</c>.</summary>
+    public string BaseUrl { get; }
+
+    /// <summary><c>OPENAI_API_KEY</c> under <c>--live</c>, a placeholder in <c>--check</c>.</summary>
+    public string ApiKey { get; }
+
     /// <summary>An OpenAI Chat Completions caller on <see cref="Http"/>.</summary>
     public ChatApi Chat { get; }
 
@@ -67,7 +76,9 @@ public sealed class ExampleHost : IDisposable
     public IReadOnlyList<RecordedTrack> EventsNamed(string name) => [.. Events.Where(e => e.Event == name)];
 
     /// <summary>Reads <c>--check</c> or <c>--live</c> (exactly one, <c>--check</c> when neither); exits 2 on a bad argument or missing variable.</summary>
-    public static ExampleHost Create(string[] args)
+    /// <param name="args">The command-line arguments.</param>
+    /// <param name="needsOpenAI">False when the example does not call OpenAI (Azure, Ollama, Anthropic): <c>OPENAI_API_KEY</c> is then not required.</param>
+    public static ExampleHost Create(string[] args, bool needsOpenAI = true)
     {
         var live = args.Contains("--live");
         if (live && args.Contains("--check"))
@@ -75,7 +86,7 @@ public sealed class ExampleHost : IDisposable
             Console.Error.WriteLine("Use --check or --live, not both.");
             Environment.Exit(2);
         }
-        return new ExampleHost(live, [.. args.Where(a => a is not ("--live" or "--check"))]);
+        return new ExampleHost(live, [.. args.Where(a => a is not ("--live" or "--check"))], needsOpenAI);
     }
 
     /// <summary>Queues Chat Completions replies for <c>--check</c>; ignored under <c>--live</c>.</summary>
@@ -87,6 +98,9 @@ public sealed class ExampleHost : IDisposable
             mock.Script("openai.chat", JsonSerializer.Deserialize<JsonElement>(new JsonObject { ["json"] = reply.DeepClone() }.ToJsonString()));
         }
     }
+
+    /// <summary>Queues raw mock replies (<c>json</c>, <c>sse</c>, <c>hang</c>, <c>status</c>; see FIXTURE-FORMAT.md) on <paramref name="route"/> for <c>--check</c>.</summary>
+    public void ScriptRoute(string route, params string[] repliesJson) => mock?.Script(route, [.. repliesJson.Select(r => JsonSerializer.Deserialize<JsonElement>(r))]);
 
     /// <summary>Requests the mock saw (<c>--check</c> only).</summary>
     public IReadOnlyList<RecordedRequest> Requests => mock?.Requests ?? [];
@@ -140,7 +154,8 @@ public sealed class ExampleHost : IDisposable
         mock?.Dispose();
     }
 
-    private static string Require(string name)
+    /// <summary>The value of an environment variable <c>--live</c> needs; exits 2 when it is missing.</summary>
+    public static string Require(string name)
     {
         var value = Environment.GetEnvironmentVariable(name);
         if (!string.IsNullOrEmpty(value)) return value;
