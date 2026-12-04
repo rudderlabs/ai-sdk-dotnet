@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using ModelContextProtocol.Protocol;
 using RudderStack.AI.TestKit;
 using Xunit;
 
@@ -42,22 +43,47 @@ public sealed class McpConformanceTests
         Equal(c["expected"], actual, name);
     }
     [Theory, MemberData(nameof(IdentityCases))]
-    public void Identity(string name, string json)
+    public Task Identity(string name, string json) => BoundaryTests.Stream(async (server, client, recorder, ct) =>
     {
-        var c = Parse(json); var actual = new JsonObject();
-        foreach (var pair in c["identity"]!.AsObject())
+        var c = Parse(json); var supplied = c["identity"]!.AsObject();
+        var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        tracking.Options.ClientSeenWindow = TimeSpan.Zero;
+        tracking.Options.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(new()
         {
-            if (pair.Key == "token_scopes")
+            UserId = McpValues.Text(supplied["user_id"]),
+            AnonymousId = McpValues.Text(supplied["anonymous_id"]),
+            AccountId = McpValues.Text(supplied["account_id"]),
+            OAuthClientId = McpValues.Text(supplied["oauth_client_id"]),
+            AuthMethod = McpValues.Text(supplied["auth_method"]),
+            Country = McpValues.Text(supplied["country"]),
+            TokenScopes = supplied["token_scopes"] is JsonArray scopes ? scopes.Select(McpValues.Text).OfType<string>().ToArray() : null,
+        });
+        await client.SendRequestAsync(new JsonRpcRequest
+        {
+            Id = new(100),
+            Method = "tools/call",
+            Params = new JsonObject
             {
-                if (pair.Value is JsonArray a) actual[pair.Key] = McpValues.Names(a.Select(McpValues.Text).OfType<string>().Select(s => s.Trim()).Where(s => s.Length > 0));
+                ["name"] = "echo",
+                ["arguments"] = new JsonObject(),
+                ["_meta"] = new JsonObject
+                {
+                    ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "fixture", ["version"] = "1.0.0" },
+                    ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                    ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject(),
+                },
             }
-            else
-            {
-                McpValues.Put(actual, pair.Key, McpValues.Opaque(McpValues.Text(pair.Value), pair.Key is "auth_method" or "country" ? 64 : 256));
-            }
+        }, ct);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var track = recorder.Tracks.Last(t => McpValues.Text(t["event"]) == "mcp_client_seen");
+        var actual = new JsonObject();
+        foreach (var pair in supplied)
+        {
+            var value = pair.Key switch { "user_id" => track["userId"], "anonymous_id" => c["expected"]?["anonymous_id"] is null ? null : track["anonymousId"], _ => track["properties"]?[pair.Key] };
+            if (value is not null) actual[pair.Key] = value.DeepClone();
         }
         Equal(c["expected"], actual, name);
-    }
+    }, protocol: "2026-07-28");
     [Theory, MemberData(nameof(SessionCases))]
     public void SessionId(string name, string json)
     {

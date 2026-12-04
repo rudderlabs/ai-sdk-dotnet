@@ -5,6 +5,8 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using RudderStack.AI.TestKit;
 using Xunit;
 
@@ -12,6 +14,25 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class HttpFallbackTests
 {
+    [Fact]
+    public async Task StatelessFeedbackResponseReachesOfficialClient()
+    {
+        var recorder = ServerTests.Recorder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory }); builder.Logging.ClearProviders();
+        ServerTests.Configure(builder.Services.AddMcpServer().WithHttpTransport(o => o.Stateless = true), recorder);
+        await using var app = builder.Build(); app.MapMcp("/mcp"); app.Urls.Add("http://127.0.0.1:0");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        await using var client = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = new Uri(app.Urls.Single() + "/mcp") }), ServerTests.ClientOptions(), cancellationToken: stop.Token);
+        await client.ListToolsAsync(cancellationToken: stop.Token);
+        var result = await client.CallToolAsync("submit_feedback", new Dictionary<string, object?> { ["category"] = "positive_feedback", ["feedback"] = "Works well" }, cancellationToken: stop.Token);
+        Assert.NotEqual(true, result.IsError);
+        Assert.Contains("Sent to the server owner", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+        Assert.True(await RudderStackAI.FlushAsync(ct: stop.Token));
+        Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_feedback_submitted");
+        await client.DisposeAsync(); await app.StopAsync(stop.Token);
+    }
+
     [Fact]
     public async Task StatelessHttpUsesSafeUserAgentAndHeaderSessionFallback()
     {
