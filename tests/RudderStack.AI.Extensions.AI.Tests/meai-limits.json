@@ -37,12 +37,6 @@
   },
   {
     "fixture": "conformance-v0.4.json",
-    "case": "openai_timeout",
-    "field": "response_status",
-    "reason": "The OpenAI .NET client's network timeout is a plain TaskCanceledException, which the core classifies as a cancellation: a deadline cannot be told from a cancel by the exception alone (the call itself is recorded as timeout)"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
     "case": "gateway_openrouter_reported_cost",
     "field": "cost_usd",
     "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"

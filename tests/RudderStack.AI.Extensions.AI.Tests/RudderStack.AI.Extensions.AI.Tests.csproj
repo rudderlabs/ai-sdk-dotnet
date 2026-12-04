@@ -9,7 +9,6 @@
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="Microsoft.Extensions.AI" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
-    <PackageReference Include="OpenAI" />
   </ItemGroup>
   <ItemGroup>
     <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->

@@ -17,8 +17,12 @@
   <ItemGroup>
     <InternalsVisibleTo Include="RudderStack.AI.Extensions.AI.Tests" />
   </ItemGroup>
-  <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <None Include="../RudderStack.AI/packageIcon.png" Pack="true" PackagePath="/" />
-  </ItemGroup>
+  <!-- The packed dependency on the core is exactly this version ([1.2.3], not >= 1.2.3): the two ship and bind together. -->
+  <Target Name="PinCoreVersion" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions>
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
 </Project>

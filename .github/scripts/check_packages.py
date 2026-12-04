@@ -25,6 +25,7 @@ PROVIDERS = {
     "RudderAnalytics": "3.0.0",
     "OpenAI": "3.0.0",
     "Microsoft.Extensions.AI.Abstractions": "12.0.0",
+    "Microsoft.Extensions.AI": "12.0.0",
 }
 OWN = "RudderStack.AI"
 
