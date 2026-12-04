@@ -100,7 +100,7 @@ A call reported twice, for example by a wrapper and by your own `RecordCall`, is
 
 ## Platform limits
 
-Every difference from the Node.js, Python and Go SDKs is a limit of the .NET platform or of a dependency, listed with its reason.
+Every difference from the Node.js, Python and Go SDKs, with its reason.
 
 | Difference | Reason |
 | --- | --- |
@@ -113,7 +113,7 @@ Every difference from the Node.js, Python and Go SDKs is a limit of the .NET pla
 | Serializer descriptors for .NET are not defined. | The shared spec has none for .NET yet; the serializer-capture conformance cases are skipped. |
 | Anthropic, Google Gen AI and Bedrock have no direct wrapper. | Not supported yet; use an `IChatClient` adapter (see the `AnthropicViaIChatClient` example) or [manual recording](#manual-recording). The conformance cases for these providers are skipped. |
 | No LangChain, OpenAI Agents, Claude Agent SDK or Vercel AI SDK integrations; no MCP server wrapper; no framework span integrations. | No integration package exists for them (Vercel is Node.js only). The matching conformance cases are skipped. |
-| No OpenTelemetry exporter. | The SDK builds wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only; OpenTelemetry span bridging is not part of it. The tracing, span-dedup and `spans` conformance cases are skipped. |
+| No OpenTelemetry exporter. | Not supported yet. The SDK sends wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only. The tracing, span-dedup and `spans` conformance cases are skipped. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
 | Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |
 | Third-party exception types are matched by name. | There is no shared provider error base type across .NET libraries. |
