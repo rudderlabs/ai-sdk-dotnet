@@ -564,4 +564,83 @@ public sealed class ReviewRegressionTests : IDisposable
             return disposal is null ? ValueTask.CompletedTask : ValueTask.FromException(disposal);
         }
     }
+
+    [Fact]
+    public async Task RunInteractionStream_IteratorRunsInStreamContext_AndCallerKeepsItsOwn()
+    {
+        var outer = new TestClient();
+        var inner = new TestClient();
+        RudderStackAI.Configure(o => o.Analytics = outer);
+        var ct = TestContext.Current.CancellationToken;
+
+        static async IAsyncEnumerable<int> Source([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                await Task.Yield();
+                RudderStackAI.TrackLimitReached(new() { LimitType = "credits" });
+                yield return i;
+            }
+        }
+
+        using (RudderStackAI.UseContext(new() { UserId = "outer-user" }))
+        {
+            var stream = RudderStackAI.RunInteractionStream(new() { UserId = "stream-user", Analytics = inner }, _ => Source(ct));
+            await foreach (var _ in stream.WithCancellation(ct))
+            {
+                Assert.Equal("outer-user", RudderStackAI.CurrentContext?.UserId);
+                Assert.Null(RudderStackAI.CurrentInteraction);
+            }
+            Assert.Equal("outer-user", RudderStackAI.CurrentContext?.UserId);
+        }
+
+        var limits = inner.Tracks.Where(t => t.Event == "ai_limit_reached").ToList();
+        Assert.Equal(2, limits.Count);
+        Assert.All(limits, t => Assert.Equal("stream-user", t.UserId));
+        Assert.DoesNotContain(outer.Tracks, t => t.Event == "ai_limit_reached");
+    }
+
+    [Fact]
+    public async Task InteractionBind_StreamReadAfterScopeEnds_UsesTheBindSiteContext()
+    {
+        var outer = new TestClient();
+        var inner = new TestClient();
+        RudderStackAI.Configure(o => o.Analytics = outer);
+        var ct = TestContext.Current.CancellationToken;
+
+        static async IAsyncEnumerable<int> Source()
+        {
+            await Task.Yield();
+            RudderStackAI.TrackLimitReached(new() { LimitType = "credits" });
+            yield return 1;
+        }
+
+        IAsyncEnumerable<int>? bound = null;
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "stream-user", Analytics = inner }, interaction =>
+        {
+            bound = interaction.Bind(Source());
+            return Task.CompletedTask;
+        });
+        await foreach (var _ in bound!.WithCancellation(ct)) { }
+
+        var (userId, _, _, _) = Assert.Single(inner.Tracks, t => t.Event == "ai_limit_reached");
+        Assert.Equal("stream-user", userId);
+        Assert.DoesNotContain(outer.Tracks, t => t.Event == "ai_limit_reached");
+    }
+
+    [Fact]
+    public async Task ExitFlush_AfterFlushWithZeroTimeout_StillFlushesTheClient()
+    {
+        var handlers = new List<EventHandler>();
+        ExitFlush.Subscribe = handlers.Add;
+        var client = new TestClient();
+        RudderStackAI.Configure(o => o.Analytics = client);
+        Emitter.Emit(new TrackEnvelope("ai_user_action", new JsonObject { ["interaction_id"] = "i1" }, null, "u1", null, DateTimeOffset.UnixEpoch, "manual", null), default);
+
+        await RudderStackAI.FlushAsync(TimeSpan.Zero, TestContext.Current.CancellationToken);
+        Assert.Equal(0, client.Flushes);
+
+        Assert.Single(handlers)(null, EventArgs.Empty);
+        Assert.Equal(1, client.Flushes);
+    }
 }

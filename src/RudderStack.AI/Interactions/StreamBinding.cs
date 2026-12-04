@@ -34,7 +34,7 @@ public sealed partial class Interaction
     {
         ArgumentNullException.ThrowIfNull(stream);
         ChangeBindings(1);
-        return BindCore(stream);
+        return BindCore(stream, Ambient.Context.Value);
     }
 
     // Takeover moves existing bindings atomically; later retirement follows the same owner.
@@ -121,15 +121,29 @@ public sealed partial class Interaction
         }
     }
 
+    // The context in force where Bind was called (a UseContext scope that has ended by the time the stream is read) is
+    // restored around each step of the source; the caller's own context returns after it.
+    private static ContextSwap Swap(AIContextValues? bound)
+    {
+        var previous = Ambient.Context.Value;
+        Ambient.Context.Value = bound;
+        return new ContextSwap(previous);
+    }
+
+    private readonly struct ContextSwap(AIContextValues? previous) : IDisposable
+    {
+        public void Dispose() => Ambient.Context.Value = previous;
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2219:Do not raise an exception from within a finally clause", Justification = "Async iterator cleanup must rethrow source disposal failures, including on consumer break; an earlier read failure is preserved.")]
-    private async IAsyncEnumerable<T> BindCore<T>(IAsyncEnumerable<T> source, [EnumeratorCancellation] CancellationToken token = default)
+    private async IAsyncEnumerable<T> BindCore<T>(IAsyncEnumerable<T> source, AIContextValues? bound, [EnumeratorCancellation] CancellationToken token = default)
     {
         var completed = false;
         Exception? streamError = null;
         IAsyncEnumerator<T> iterator;
         try
         {
-            using (Resolve().Activate()) iterator = source.GetAsyncEnumerator(token);
+            using (Swap(bound)) using (Resolve().Activate()) iterator = source.GetAsyncEnumerator(token);
         }
         catch (Exception ex)
         {
@@ -146,6 +160,7 @@ public sealed partial class Interaction
                 try
                 {
                     // Activated per read: a value set inside an iterator does not survive its yield.
+                    using (Swap(bound))
                     using (Resolve().Activate())
                     {
                         more = await iterator.MoveNextAsync().ConfigureAwait(false);
@@ -167,7 +182,7 @@ public sealed partial class Interaction
             var consumerStopped = !completed && streamError is null;
             try
             {
-                using (Resolve().Activate()) await iterator.DisposeAsync().ConfigureAwait(false);
+                using (Swap(bound)) using (Resolve().Activate()) await iterator.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {

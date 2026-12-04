@@ -103,6 +103,7 @@ internal static class FlushCoordinator
     {
         var limit = timeout is { } t && t >= TimeSpan.Zero ? t : DefaultTimeout;
         var failures = new Failures(where, report);
+        var rearm = clients == Live;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
@@ -112,6 +113,9 @@ internal static class FlushCoordinator
             if (clients == Live && RudderStackAI.Options.Analytics is { } configured) Remember(configured);
             var flushed = await Task.WhenAll(clients().Select(c => FlushClient(c, expired, failures))).ConfigureAwait(false);
             var done = finished && flushed.All(f => f);
+            // Cleared at the start so a send during the flush re-arms it; kept armed when a timeout or cancellation
+            // stopped a client flush.
+            if (!done && rearm) Unflushed = true;
             if (!done && report && !ct.IsCancellationRequested)
             {
                 ErrorReporter.Report(ErrorKind.FlushTimeout, where, new RudderStackAIException(
@@ -122,6 +126,7 @@ internal static class FlushCoordinator
         }
         catch (Exception ex)
         {
+            if (rearm) Unflushed = true;
             if (report) ErrorReporter.Report(ErrorKind.Internal, where, ex);
             return false;
         }

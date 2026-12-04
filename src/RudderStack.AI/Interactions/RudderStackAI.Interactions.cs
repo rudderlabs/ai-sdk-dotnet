@@ -110,14 +110,14 @@ public static partial class RudderStackAI
         InteractionOptions? options, Func<Interaction, IAsyncEnumerable<T>> fn, [EnumeratorCancellation] CancellationToken token = default)
     {
         Interaction interaction;
-        IAsyncEnumerable<T> source;
+        IAsyncEnumerable<T> bound;
         // No yield inside the scopes: a value set in an iterator does not survive its yield.
         using (UseContext(ContextOf(options)))
         {
             interaction = StartInteraction(options);
             try
             {
-                using (interaction.Activate()) source = fn(interaction);
+                using (interaction.Activate()) bound = interaction.Bind(fn(interaction));
             }
             catch (Exception ex)
             {
@@ -125,7 +125,7 @@ public static partial class RudderStackAI
                 throw;
             }
         }
-        await foreach (var item in interaction.Bind(source).WithCancellation(token).ConfigureAwait(false)) yield return item;
+        await foreach (var item in bound.WithCancellation(token).ConfigureAwait(false)) yield return item;
     }
 
     // The interaction a model call starting now reports into: the current one, or a new one the caller must end
