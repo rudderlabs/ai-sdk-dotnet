@@ -388,6 +388,114 @@ public sealed class ReviewRegressionTests : IDisposable
         Assert.Equal(0, reads);
     }
 
+    [Fact]
+    public async Task Background_QueuedJob_RunsWithContextCapturedWhenQueuedNotTheDispatchers()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        Ambient.Context.Value = new AIContextValues { UserId = "tenant-a" };
+        for (var i = 0; i < BackgroundRunner.MaxInFlight; i++)
+        {
+            _ = BackgroundRunner.Enqueue(async () =>
+            {
+                Interlocked.Increment(ref started);
+                await release.Task.WaitAsync(TestContext.Current.CancellationToken);
+            });
+        }
+        while (Volatile.Read(ref started) < BackgroundRunner.MaxInFlight) await Task.Delay(5, TestContext.Current.CancellationToken);
+        var seen = (string?)"unset";
+        Ambient.Context.Value = new AIContextValues { UserId = "tenant-b" };
+        var probe = BackgroundRunner.Enqueue(() =>
+        {
+            seen = RudderStackAI.CurrentContext?.UserId;
+            return Task.CompletedTask;
+        });
+        Ambient.Context.Value = null;
+        release.SetResult();
+        await probe!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal("tenant-b", seen);
+    }
+
+    [Fact]
+    public async Task Background_QueuedJob_NeverSeesContextWhenNoneWasCaptured()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        Ambient.Context.Value = new AIContextValues { UserId = "tenant-a" };
+        for (var i = 0; i < BackgroundRunner.MaxInFlight; i++)
+        {
+            _ = BackgroundRunner.Enqueue(async () =>
+            {
+                Interlocked.Increment(ref started);
+                await release.Task.WaitAsync(TestContext.Current.CancellationToken);
+            });
+        }
+        while (Volatile.Read(ref started) < BackgroundRunner.MaxInFlight) await Task.Delay(5, TestContext.Current.CancellationToken);
+        Ambient.Context.Value = null;
+        AIContextValues? seen = new();
+        var probe = BackgroundRunner.Enqueue(() =>
+        {
+            seen = RudderStackAI.CurrentContext;
+            return Task.CompletedTask;
+        });
+        release.SetResult();
+        await probe!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Null(seen);
+    }
+
+    [Fact]
+    public async Task Background_ShutdownRacingEnqueue_EveryAdmittedJobIsWaitedFor()
+    {
+        for (var round = 0; round < 100; round++)
+        {
+            RudderStackAI.ResetForTests();
+            var done = 0;
+            var admitted = 0;
+            using var go = new ManualResetEventSlim();
+            var enqueuer = Task.Run(() =>
+            {
+                go.Wait();
+                for (var i = 0; i < 20; i++)
+                {
+                    var t = BackgroundRunner.Enqueue(async () =>
+                    {
+                        await Task.Delay(10, TestContext.Current.CancellationToken);
+                        Interlocked.Increment(ref done);
+                    });
+                    if (t is not null) Interlocked.Increment(ref admitted);
+                }
+            }, TestContext.Current.CancellationToken);
+            go.Set();
+            await RudderStackAI.ShutdownAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            // Whatever shutdown did not wait for must have been refused: nothing admitted may still be running.
+            var finishedAtShutdown = Volatile.Read(ref done);
+            await enqueuer.WaitAsync(TestContext.Current.CancellationToken);
+            var admittedAtEnd = Volatile.Read(ref admitted);
+            await Task.Delay(40, TestContext.Current.CancellationToken);
+            Assert.True(
+                Volatile.Read(ref done) == finishedAtShutdown,
+                $"round {round}: {Volatile.Read(ref done) - finishedAtShutdown} job(s) finished after shutdown returned ({admittedAtEnd} admitted)");
+        }
+    }
+
+    [Fact]
+    public void FitMessage_ClientEscapesLineSeparators_TrimsInsteadOfDropping()
+    {
+        foreach (var separator in new[] { '\u2028', '\u2029', '\u0085' })
+        {
+            var properties = new Dictionary<string, object?>
+            {
+                ["interaction_id"] = "i",
+                ["output_text"] = new string(separator, 6000),
+            };
+            var draft = new MessageDraft("u", null, "ai_response_received", properties, WrapperLibrary.MessageContext(null, "manual", null), DateTime.UtcNow);
+
+            Assert.True(EventFitter.FitMessage(draft, "manual"));
+            Assert.InRange(ClientEnvelopeSize.Measure(draft), 1, EventFitter.MaxMessageBytes - 1);
+            Assert.Equal("i", draft.Properties["interaction_id"]);
+        }
+    }
+
     private sealed class ReadOnlyItems : IReadOnlyCollection<string>
     {
         private static readonly string[] Items = ["a"];

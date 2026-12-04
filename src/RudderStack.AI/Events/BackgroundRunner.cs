@@ -18,42 +18,54 @@ internal static class BackgroundRunner
     private static int shuttingDown;
 
     /// <summary>
-    /// Set once <c>ShutdownAsync</c> starts (Task 11 sets it): no new work is queued afterwards. Work already queued or
-    /// running finishes.
+    /// Set once <c>ShutdownAsync</c> starts: no new work is queued afterwards. Work already queued or running finishes.
+    /// Flipped under the admission lock, so every job admitted before it is registered for the flush that follows.
     /// </summary>
     internal static bool ShuttingDown
     {
         get => Volatile.Read(ref shuttingDown) != 0;
-        set => Volatile.Write(ref shuttingDown, value ? 1 : 0);
+        set
+        {
+            lock (Gate) Volatile.Write(ref shuttingDown, value ? 1 : 0);
+        }
     }
 
     /// <summary>Queues <paramref name="job"/>; null when it was dropped (shutting down, or the queue is full).</summary>
     internal static Task? Enqueue(Func<Task> job)
     {
-        if (ShuttingDown)
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The job runs with the context of the request that queued it, never that of whichever job dispatches it.
+        var context = Ambient.Context.Value;
+        bool full = false, rejected;
+        lock (Gate)
+        {
+            rejected = ShuttingDown;
+            if (!rejected)
+            {
+                full = Queue.Count >= MaxQueued;
+                if (!full)
+                {
+                    Queue.Enqueue(async () =>
+                    {
+                        try
+                        {
+                            Ambient.Context.Value = context;
+                            await job().ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            done.TrySetResult();
+                        }
+                    });
+                    // Registered before the lock is released: a shutdown that follows waits for this job.
+                    FlushCoordinator.TrackPending(done.Task);
+                }
+            }
+        }
+        if (rejected)
         {
             DebugLog.Write("shutting down; background work dropped");
             return null;
-        }
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool full;
-        lock (Gate)
-        {
-            full = Queue.Count >= MaxQueued;
-            if (!full)
-            {
-                Queue.Enqueue(async () =>
-                {
-                    try
-                    {
-                        await job().ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        done.TrySetResult();
-                    }
-                });
-            }
         }
         if (full)
         {
@@ -63,7 +75,6 @@ internal static class BackgroundRunner
                 DropWarningEvery);
             return null;
         }
-        FlushCoordinator.TrackPending(done.Task);
         Pump();
         return done.Task;
     }

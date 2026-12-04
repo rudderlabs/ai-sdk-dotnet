@@ -46,11 +46,13 @@ internal static class EventFitter
     /// <c>input_messages</c> shrink first (after output that overflows on its own), then captured text goes, then
     /// <c>action_details.feedback_text</c>, then breakdown entries from the end. Never changes its input.
     /// </summary>
-    internal static Dictionary<string, object?> FitProperties(string eventName, Dictionary<string, object?> properties, int budget = MaxPropertiesBytes)
+    internal static Dictionary<string, object?> FitProperties(string eventName, Dictionary<string, object?> properties, int budget = MaxPropertiesBytes, bool client = false)
     {
-        if (JsonBytes.Of(properties) <= budget) return properties;
+        // client: sized as the RudderStack client writes them, for a budget that is the message's own limit.
+        int Size(object? value) => JsonBytes.Of(value, client);
+        if (Size(properties) <= budget) return properties;
         var p = new Dictionary<string, object?>(properties, StringComparer.Ordinal);
-        bool Fits() => JsonBytes.Of(p) <= budget;
+        bool Fits() => Size(p) <= budget;
         Dictionary<string, object?> Trimmed()
         {
             // A smaller budget is the room the rest of the message leaves: the limit hit is the message's.
@@ -65,13 +67,13 @@ internal static class EventFitter
             var rest = JsonTree.Without(p, "input_messages");
             foreach (var key in OutputKeys)
             {
-                if (JsonBytes.Of(rest) <= budget) break;
+                if (Size(rest) <= budget) break;
                 rest = JsonTree.Without(rest, key);
                 p = JsonTree.Without(p, key);
             }
             if (Fits()) return Trimmed();
             p["input_truncated"] = true;
-            if (InputTrimmer.Trim(input, JsonBytes.Of(p) - budget) is { } fitted) p["input_messages"] = fitted;
+            if (InputTrimmer.Trim(input, Size(p) - budget, client) is { } fitted) p["input_messages"] = fitted;
             else p = JsonTree.Without(JsonTree.Without(p, "input_messages"), "input_truncated");
             if (Fits()) return Trimmed();
         }
@@ -107,7 +109,7 @@ internal static class EventFitter
     {
         int measured;
         bool Fits() => (measured = ClientEnvelopeSize.Measure(message)) is >= 0 and < MaxMessageBytes;
-        void Refit() => message.Properties = FitProperties(message.Event, message.Properties, MaxMessageBytes - 1 - Rest(message));
+        void Refit() => message.Properties = FitProperties(message.Event, message.Properties, MaxMessageBytes - 1 - Rest(message), client: true);
 
         if (Fits()) return true;
         var untrimmed = message.Properties;
@@ -153,14 +155,14 @@ internal static class InputTrimmer
     /// <c>system</c> ones go first (the last always stays), then the longest content string loses its tail (ties to the
     /// first; <c>system</c> strings only when nothing else is left). Null when every string is empty and it is still over.
     /// </summary>
-    internal static List<object?>? Trim(List<object?> messages, int over)
+    internal static List<object?>? Trim(List<object?> messages, int over, bool client = false)
     {
         var kept = new List<object?>(messages);
         var lead = kept.FindIndex(m => !IsSystem(m));
         var first = lead == -1 ? kept.Count : lead;
         while (over > 0 && kept.Count > first + 1)
         {
-            over -= JsonBytes.Of(kept[first]) + 1;
+            over -= JsonBytes.Of(kept[first], client) + 1;
             kept.RemoveAt(first);
         }
         if (over <= 0) return kept;
@@ -175,7 +177,7 @@ internal static class InputTrimmer
             while (end > 0 && over > 0)
             {
                 var pair = end >= 2 && char.IsLowSurrogate(text[end - 1]) && char.IsHighSurrogate(text[end - 2]);
-                over -= pair ? 4 : JsonBytes.Unit(text[end - 1]);
+                over -= pair ? 4 : JsonBytes.Unit(text[end - 1], client);
                 end -= pair ? 2 : 1;
             }
             target.Set(text[..end]);
