@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RudderStack.AI.Examples</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Anthropic" />
+    <!-- Anthropic's IChatClient needs Microsoft.Extensions.AI.Abstractions; the builder lives in Microsoft.Extensions.AI. Both on one major version. -->
+    <PackageReference Include="Microsoft.Extensions.AI" VersionOverride="[11.0.1]" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/Examples.Shared.csproj" />
+    <ProjectReference Include="../../src/RudderStack.AI.Extensions.AI/RudderStack.AI.Extensions.AI.csproj" />
+  </ItemGroup>
+</Project>

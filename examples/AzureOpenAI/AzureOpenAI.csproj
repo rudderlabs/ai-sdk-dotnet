@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RudderStack.AI.Examples</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Azure.AI.OpenAI" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/Examples.Shared.csproj" />
+    <ProjectReference Include="../../src/RudderStack.AI.OpenAI/RudderStack.AI.OpenAI.csproj" />
+  </ItemGroup>
+</Project>
