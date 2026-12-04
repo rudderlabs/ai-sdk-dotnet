@@ -82,7 +82,7 @@ public sealed partial class Interaction
         lock (gate)
         {
             if (!KeepsTextLocked()) return;
-            if (call.InputMessages is not null) keptMessages = call.InputMessages;
+            if ((call.KeptMessages ?? call.InputMessages) is { } messages) keptMessages = messages;
             if (call.ErrorType is null && !string.IsNullOrEmpty(call.OutputText)) keptAnswer = call.OutputText;
         }
     }

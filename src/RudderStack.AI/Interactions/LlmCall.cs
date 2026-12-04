@@ -93,6 +93,10 @@ public sealed record LlmCall
     /// <summary>The tool calls the model asked for (<c>{ name, arguments }</c>), sent on the call event with content capture on.</summary>
     public object? OutputToolCalls { get; init; }
 
+    // The request's messages as the provider sent them, for the classifier and evaluator (Node keepMessages); wins over
+    // InputMessages there, which hold the GenAI shape.
+    internal object? KeptMessages { get; init; }
+
     // The integration that reported it; a "tracing" one is a span report, deduplicated against a wrapper's twin.
     internal string? Integration { get; init; }
 
