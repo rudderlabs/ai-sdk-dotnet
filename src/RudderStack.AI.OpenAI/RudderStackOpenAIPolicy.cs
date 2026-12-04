@@ -170,7 +170,8 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
                 if (string.IsNullOrEmpty(id) || output.ValueKind == JsonValueKind.Undefined) continue;
                 var value = Json.ToolValue(output);
                 // Decoded once: a string left after the decode is a JSON string value, never decoded again.
-                var failed = value is not string && ErrorClassifier.ToolOutputFailed(value);
+                // Classified from the original text with the core's bounded helper, apart from the parsed value kept for events.
+                var failed = ErrorClassifier.ToolOutputFailed(output.ValueKind == JsonValueKind.String ? output.GetString() : value);
                 call.Interaction.RecordToolResult(new ToolResult
                 {
                     Id = id,

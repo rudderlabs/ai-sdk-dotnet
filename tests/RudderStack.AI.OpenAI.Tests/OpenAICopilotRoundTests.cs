@@ -1,4 +1,5 @@
 #pragma warning disable xUnit1051 // The helpers take their own optional token; cancellation is the subject of some tests.
+using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Text;
 using OpenAI;
@@ -13,6 +14,9 @@ public sealed class OpenAICopilotRoundTests : IDisposable
     private readonly Rig rig = new();
 
     public void Dispose() => rig.Dispose();
+
+    private static async Task Post(OpenAIClientOptions options, string route, string body) =>
+        await OpenAICallOps.SendPipelineAsync(options, route, BinaryContent.Create(BinaryData.FromString(body)), new RequestOptions { BufferResponse = true });
 
     private static ResponsesStreamObserver NewResponses(Interaction interaction) =>
         new(new TrackedCall { Interaction = interaction, Ephemeral = false, Provider = "openai", Options = new RudderStackOpenAIOptions(), IsChat = false, Streamed = true, WantsContent = true, WantsText = true }, default);
@@ -184,6 +188,53 @@ public sealed class OpenAICopilotRoundTests : IDisposable
         Assert.Contains("Paris", string.Concat(rig2.Recorder.Tracks.Select(t => t.ToJsonString())), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task OpenAI_ToolOutputPastTheParseLimit_IsNotClassifiedAsFailed()
+    {
+        var padded = """{"successful":false}""".PadLeft(ErrorClassifier.ToolOutputParseLimit + 1);
+        rig.Script(
+            "openai.chat",
+            Reply("""{"id":"c1","model":"gpt-4.1-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"""),
+            Reply("""{"id":"c2","model":"gpt-4.1-mini","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"""));
+        await RudderStackAI.RunInteractionAsync(
+            new() { UserId = "u", ToolBreakdown = true },
+            async _ =>
+            {
+                await Post(rig.Options(), "chat/completions", """{"model":"m","messages":[{"role":"user","content":"hi"}]}""");
+                var request = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["model"] = "m",
+                    ["messages"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["role"] = "tool", ["tool_call_id"] = "call_1", ["content"] = padded }),
+                };
+                await Post(rig.Options(), "chat/completions", request.ToJsonString());
+            });
+
+        var tool = (await rig.ResponseAsync())["tool_breakdown"]![0]!;
+        Assert.Equal(0, (int)(tool["error_count"] ?? 0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SseTeeStream_LeadingBom_FirstLineStillParsed(bool split)
+    {
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var observer = NewResponses(interaction);
+        var bom = new byte[] { 0xEF, 0xBB, 0xBF };
+        var body = Encoding.UTF8.GetBytes("""data: {"type":"response.completed","response":{"id":"r1","status":"completed","model":"gpt-4.1-mini","output":[],"usage":{"input_tokens":3,"output_tokens":2}}}""" + "\n\n");
+        byte[][] pieces = split ? [bom[..1], [.. bom[1..], .. body]] : [[.. bom, .. body]];
+        await using var tee = new SseTeeStream(new Pieces(pieces), observer, filtering: false, CancellationToken.None);
+        using var output = new MemoryStream();
+        await tee.CopyToAsync(output);
+        Assert.Equal([.. bom, .. body], output.ToArray());
+
+        interaction.End();
+        await RudderStackAI.FlushAsync();
+        var p = await rig.ResponseAsync();
+        Assert.Equal(3, (long)p["total_input_tokens"]!);
+        Assert.Null(p["error_type"]);
+    }
+
     private sealed class Events : ISseObserver
     {
         internal List<string> Data { get; } = [];
@@ -259,5 +310,8 @@ public sealed class OpenAICopilotRoundTests : IDisposable
     {
         internal Pieces(params string[] pieces)
             : base([.. pieces.Select(Encoding.UTF8.GetBytes)]) => HangAtEnd = false;
+
+        internal Pieces(params byte[][] pieces)
+            : base(pieces) => HangAtEnd = false;
     }
 }
