@@ -35,7 +35,6 @@ public static partial class RudderStackMcpExtensions
                 try { await next(context, ct).ConfigureAwait(false); accepted = true; }
                 finally { McpTracking.OutgoingFinished(completion is { ElicitationSend: false } ? completion with { Wire = McpTracking.Wire(context.JsonRpcMessage) } : completion, accepted); }
             });
-            o.Filters.Request.CallToolFilters.Add(TrackHandler);
             o.Filters.Request.ReadResourceFilters.Add(TrackHandler);
             o.Filters.Request.GetPromptFilters.Add(TrackHandler);
             o.Filters.Request.ListToolsFilters.Add(next => async (context, ct) =>
@@ -43,6 +42,12 @@ public static partial class RudderStackMcpExtensions
                 var result = await next(context, ct).ConfigureAwait(false);
                 return tracking.ListTools(context.Server, result);
             });
+        });
+        builder.Services.PostConfigure<McpServerOptions>(o =>
+        {
+#pragma warning disable MCPEXP002 // The SDK rejects ordinary call-tool filters with an explicit alternate handler.
+            if (o.Handlers.CallToolWithAlternateHandler is null) o.Filters.Request.CallToolFilters.Add(TrackHandler);
+#pragma warning restore MCPEXP002
         });
         return builder;
     }

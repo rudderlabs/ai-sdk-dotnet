@@ -387,16 +387,22 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 return null;
             }
             Request? pending;
-            var wire = Wire(context.JsonRpcMessage);
-            var id = wire["id"]?.ToJsonString();
+            var id = context.JsonRpcMessage switch
+            {
+                JsonRpcResponse response => Id(response.Id),
+                JsonRpcError error => Id(error.Id),
+                _ => null,
+            };
             if (id is null) return null;
             lock (gate) state.Pending.TryGetValue(id, out pending);
             if (pending is null) return null;
             if (Interlocked.CompareExchange(ref pending.Finished, 2, 0) != 0) return null;
+            // Alternate handlers have no ordinary request filter; freeze before response capture.
+            HandlerFinished(pending);
+            var wire = Wire(context.JsonRpcMessage);
             // Initialization is remembered after identity resolves and the final response is written.
             if (wire["result"] is JsonObject result && pending.Message.Method != "initialize")
                 lock (gate) Learn(pending.State.Catalog, pending.Message.Method, result);
-            HandlerFinished(pending);
             lock (gate) if (pending.Counter is { } counter && pending.End is { } end) counter.Last = Math.Max(counter.Last ?? end, end);
             var completion = new Completion(pending, wire);
             FlushCoordinator.TrackPending(Expire(completion));

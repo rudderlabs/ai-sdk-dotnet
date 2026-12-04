@@ -1,11 +1,13 @@
 extern alias Rudder;
 
 using System.Diagnostics;
+using System.IO.Pipelines;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using ModelContextProtocol;
+using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Xunit;
@@ -14,6 +16,52 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class ReviewRegressionTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AlternateCallToolHandlerStartsAndEmitsToolCalled(bool configureAfterTracking)
+    {
+        var recorder = ServerTests.Recorder();
+        var toServer = new Pipe(); var toClient = new Pipe();
+        var services = new ServiceCollection(); services.AddLogging();
+        var builder = services.AddMcpServer().WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
+        builder.WithListToolsHandler((_, _) => ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = [new Tool { Name = "echo", InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) }],
+        }));
+        void ConfigureAlternate() => services.Configure<McpServerOptions>(o =>
+        {
+#pragma warning disable MCPEXP002 // Exercise the SDK's explicit alternate call-tool handler.
+            o.Handlers.CallToolWithAlternateHandler = (context, _) =>
+            {
+                Assert.Equal("echo", context.Params.Name);
+                return ValueTask.FromResult(new ResultOrAlternate<CallToolResult>(new() { Content = [new TextContentBlock { Text = "alternate handler" }] }));
+            };
+#pragma warning restore MCPEXP002
+        });
+        // Both registration orders must see the final handler configuration.
+        if (!configureAfterTracking) ConfigureAlternate();
+        builder.WithRudderStack(o => { o.Analytics = recorder; o.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(new() { UserId = "test-user" }); });
+        if (configureAfterTracking) ConfigureAlternate();
+        await using var provider = services.BuildServiceProvider();
+        var server = provider.GetRequiredService<McpServer>();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(15));
+        var running = server.RunAsync(stop.Token);
+        await using var client = await McpClient.CreateAsync(new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()), ServerTests.ClientOptions(), cancellationToken: stop.Token);
+        try
+        {
+            await client.ListToolsAsync(cancellationToken: stop.Token);
+            var result = await client.CallToolAsync("echo", cancellationToken: stop.Token);
+            Assert.Equal("alternate handler", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+            Assert.True(await RudderStackAI.FlushAsync(ct: stop.Token));
+            var track = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called");
+            Assert.Equal("echo", McpValues.Text(track["properties"]?["tool_name"]));
+            Assert.Equal("success", McpValues.Text(track["properties"]?["tool_status"]));
+        }
+        finally { await stop.CancelAsync(); await running; }
+    }
+
     [Theory]
     [InlineData("submit_feedback")]
     [InlineData("request_capability")]
