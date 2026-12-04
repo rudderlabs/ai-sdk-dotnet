@@ -304,6 +304,15 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         request.CompletedAt = RudderStackAI.Clock.GetUtcNow();
         FinishClaimed(new(request, []), false);
     }
+    internal static void HandlerFinished(Request? request)
+    {
+        if (request is null) return;
+        lock (gate)
+        {
+            request.End ??= Stopwatch.GetTimestamp();
+            request.CompletedAt ??= RudderStackAI.Clock.GetUtcNow();
+        }
+    }
     internal static string Id(RequestId id) => JsonSerializer.Serialize(id, McpJsonUtilities.DefaultOptions);
     private static McpClientInfo? Resolve(Func<McpIdentifyContext, McpClientInfo?>? callback, McpIdentifyContext context)
     {
@@ -387,8 +396,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             // Initialization is remembered after identity resolves and the final response is written.
             if (wire["result"] is JsonObject result && pending.Message.Method != "initialize")
                 lock (gate) Learn(pending.State.Catalog, pending.Message.Method, result);
-            pending.End = Stopwatch.GetTimestamp(); pending.CompletedAt = RudderStackAI.Clock.GetUtcNow();
-            lock (gate) if (pending.Counter is { } counter) counter.Last = Math.Max(counter.Last ?? pending.End.Value, pending.End.Value);
+            HandlerFinished(pending);
+            lock (gate) if (pending.Counter is { } counter && pending.End is { } end) counter.Last = Math.Max(counter.Last ?? end, end);
             var completion = new Completion(pending, wire);
             FlushCoordinator.TrackPending(Expire(completion));
             return completion;
@@ -590,7 +599,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         }
         Send(r, rule.Event, p);
     }
-    [System.Text.RegularExpressions.GeneratedRegex(@"\\\{.*?\\\}")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"\\\{.*?\}", System.Text.RegularExpressions.RegexOptions.NonBacktracking)]
     private static partial System.Text.RegularExpressions.Regex TemplateExpression();
 
     internal Request Standalone(McpServer server)
@@ -607,6 +616,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     internal static void FinishElicitation(Request r, JsonObject wire)
     {
         if (Interlocked.CompareExchange(ref r.Finished, 1, 0) != 0) return;
+        r.End = Stopwatch.GetTimestamp();
         lock (gate) r.State.Pending.Remove("elicit:" + Id(r.Message.Id));
         FlushCoordinator.TrackPending(ElicitationReady(r, wire));
     }
@@ -620,7 +630,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         var p = r.Base.DeepClone().AsObject(); Merge(p, r.Extra); if (r.Name != "unknown") p["tool_name"] = r.Name;
         var action = McpValues.Text((wire["result"] as JsonObject)?["action"]);
         p["elicitation_action"] = action is "accept" or "decline" or "cancel" ? action : "cancel";
-        p["duration_ms"] = Stopwatch.GetElapsedTime(r.Start).TotalMilliseconds;
+        p["duration_ms"] = Stopwatch.GetElapsedTime(r.Start, r.End ?? Stopwatch.GetTimestamp()).TotalMilliseconds;
         var type = McpValues.Text(wire["error"]?["type"]);
         if (type is null && wire["error"]?["code"] is JsonValue code) type = McpValues.ErrorType(code.GetValue<int>());
         if (type == "api_error" || (type is null && action is not ("accept" or "decline" or "cancel"))) type = "invalid_request";

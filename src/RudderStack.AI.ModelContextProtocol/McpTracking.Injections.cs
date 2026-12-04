@@ -38,10 +38,11 @@ internal sealed partial class McpTracking
                     t.InputSchema = JsonSerializer.SerializeToElement(schema);
                 }
             }
-            if (string.IsNullOrEmpty(copy.NextCursor) && o.FeedbackRequests is not null && !tools.Any(t => t.Name == "submit_feedback")) tools.Add(InjectedTool(o, true));
-#pragma warning disable CS0618
-            if (string.IsNullOrEmpty(copy.NextCursor) && o.CapabilityRequests is not null && !tools.Any(t => t.Name == "request_capability")) tools.Add(InjectedTool(o, false));
-#pragma warning restore CS0618
+            lock (gate)
+            {
+                if (string.IsNullOrEmpty(copy.NextCursor) && IsInjected(o, state, "submit_feedback")) tools.Add(InjectedTool(o, true));
+                if (string.IsNullOrEmpty(copy.NextCursor) && IsInjected(o, state, "request_capability")) tools.Add(InjectedTool(o, false));
+            }
             copy.Tools = tools;
             return copy;
         }

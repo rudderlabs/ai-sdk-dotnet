@@ -35,6 +35,9 @@ public static partial class RudderStackMcpExtensions
                 try { await next(context, ct).ConfigureAwait(false); accepted = true; }
                 finally { McpTracking.OutgoingFinished(completion is { ElicitationSend: false } ? completion with { Wire = McpTracking.Wire(context.JsonRpcMessage) } : completion, accepted); }
             });
+            o.Filters.Request.CallToolFilters.Add(TrackHandler);
+            o.Filters.Request.ReadResourceFilters.Add(TrackHandler);
+            o.Filters.Request.GetPromptFilters.Add(TrackHandler);
             o.Filters.Request.ListToolsFilters.Add(next => async (context, ct) =>
             {
                 var result = await next(context, ct).ConfigureAwait(false);
@@ -43,6 +46,13 @@ public static partial class RudderStackMcpExtensions
         });
         return builder;
     }
+
+    private static McpRequestHandler<TParams, TResult> TrackHandler<TParams, TResult>(McpRequestHandler<TParams, TResult> next) => async (context, ct) =>
+    {
+        var request = McpTracking.Current;
+        try { return await next(context, ct).ConfigureAwait(false); }
+        finally { McpTracking.HandlerFinished(request); }
+    };
 
     private static void Validate(RudderStackMcpOptions o)
     {
