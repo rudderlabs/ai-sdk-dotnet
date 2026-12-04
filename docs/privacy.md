@@ -1,0 +1,79 @@
+# Privacy
+
+## What is sent
+
+Sent by default: IDs, models, token counts, latency, cost, status, tool names. Never sent by default: prompt, answer and feedback text, score explanations, tool arguments and results. Treat captured text as personal data.
+
+## Content capture
+
+Content capture is off by default. `CaptureContent` turns kinds on one at a time; an unset key takes `Default`, then the level above.
+
+```csharp
+RudderStackAI.Configure(o => o.CaptureContent = new CaptureContentPolicy { Default = false, ErrorMessage = true });
+
+await RudderStackAI.RunInteractionAsync(
+    new InteractionOptions { CaptureContent = new CaptureContentPolicy { LlmCalls = false } }, // the rest follows Configure
+    _ => RunAsync());
+```
+
+`true` and `false` convert to `CaptureContentPolicy.All` and `None`.
+
+| Field | Sends |
+| --- | --- |
+| `Default` | Every key not set at this level (not `IntentSummary` or `Spans.Http`). |
+| `AnswerText` | `prompt_text` and `response_text`. |
+| `LlmCalls` | `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (with `EmitLlmCalls`). |
+| `Spans` | Span content: `Default`, `Messages` (prompt, completion, error text), `ToolCalls` (tool arguments and results), `Http` (URL path without the query string, masked; off unless set). |
+| `FeedbackText` | `feedback_text` of `TrackAction`. |
+| `ScoreExplanation` | Score `explanation`. |
+| `IntentSummary` | `intent_summary`; sent unless set to false. |
+| `CallReason`, `ErrorMessage` | Settable keys with no event in the core package that sends them (they belong to MCP events, which .NET does not build). |
+
+Levels, most general first: `Configure`, then the interaction or task. Interactions and tasks resolve their policy when they start. Masking and length caps always apply.
+
+## Masking
+
+Captured text and `intent_summary` are masked first:
+
+| Pattern | Becomes |
+| --- | --- |
+| Email addresses | `[email]` |
+| Phone numbers: `+` and 9 to 15 digits, or 10 to 12 digits in common groupings | `[phone]` |
+| Payment card numbers that pass the Luhn check | `[card]` |
+| IPv4 and IPv6 addresses | `[ip]` |
+| API keys and tokens (`sk-`, Stripe, Google `AIza`, Slack, GitHub, AWS access keys, JWTs, `Bearer`), passwords in connection URLs, values of `api_key=`, `token=`, `password=` and similar | `[secret]` |
+| US Social Security numbers | `[ssn]` |
+| IBANs (checksum-validated) | `[iban]` |
+
+```csharp
+RudderStackAI.Configure(o =>
+{
+    o.CaptureContent = true;
+    o.RedactHook = text => Honorifics.Replace(text, "[name]"); // runs after the built-in patterns
+});
+```
+
+- The patterns catch fixed shapes only. Names, postal addresses and free-form IDs are not caught, and some order numbers look like phone numbers. Use the hook, or leave capture off.
+- Masking sees through zero-width characters and through fullwidth and other compatibility forms (NFKC); the mask covers the value's own characters, and text that is not masked is sent as written.
+- Fail closed: a hook that throws or returns null drops the field. Text over 32,000 code points is withheld rather than masked.
+- Each pattern has a 100 ms budget. On timeout the text is sent as `[redaction timed out]`, never unmasked, and `ErrorKind.RedactionTimeout` is reported without the text.
+- `Redact = false` sends captured text unmasked and does not run the hook.
+- `RudderStackAI.MaskText(text)` applies the built-in patterns to text you send yourself, such as a free-text property a declared tool event returns. It returns null for text over 32,000 code points: do not send it. It ignores `Redact` and the hook.
+
+## Custom properties
+
+`EndOptions.ExtraProperties`, declared tool event properties and `ActionDetails` drop content-named keys when their kind of capture is off: `prompt_text`, `response_text`, `feedback_text`, `intent_summary`, `explanation`, `call_reason`, `error_message`, `input_messages`, `output_text` and `output_tool_calls`. The check recognises camelCase, PascalCase, uppercase, hyphens and spaces, and warns once per original key. Unrelated names such as `promptLength` are kept. Names the SDK owns are reserved under the same spellings even with capture on.
+
+Message context and custom properties omit cyclic edges and containers past 64 levels (the supplied map is level 1); shared references and scalars in kept containers stay and the event is sent.
+
+## Captured values
+
+Tool arguments, results and other captured objects are converted with `System.Text.Json` using its default contract: public properties and `[JsonPropertyName]` are honoured, Newtonsoft attributes are not, and public fields are dropped. Converters you registered globally are not used. A serializer that throws, or a value that cannot be serialized, becomes JSON `null` and the event still arrives; a delegate, `Type` or `IntPtr` is reported as `ErrorKind.Internal`. Native byte buffers are removed, `data:` URIs become `data:<media type>`, and base64 payloads of media objects are dropped. Binary content is never sent.
+
+## Snapshots
+
+A `PausedInteraction` snapshot (`ToJson()`) can hold the prompt and output text of calls whose event is still pending. That text was captured and masked under the policy in force at pause time, and it is sent only if the run that restores the snapshot captures `LlmCalls`; it is not captured, serialized or masked again. Store a snapshot like the event payloads themselves: it is data your app holds, and it can contain personal data the masking did not catch.
+
+## Cookies
+
+Reading the RudderStack cookies (`rl_anonymous_id`, `rl_user_id`, `rl_session`) is on by default. Turn it off with `IdentityFromCookies = false`, globally or per interaction. Cookies and the `Cookie` header carry credentials; the SDK does not log or send them.
