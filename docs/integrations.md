@@ -65,6 +65,8 @@ The shared `openai.chat` conformance cases run through the OpenAI client's `AsIC
 | `openai_chat_stream_tool_no_id_wrapped_twice` | `tool_call_id` | A streamed tool call without an ID makes the adapter throw (`FunctionCallContent` needs a call ID). |
 | `per_call_content_openai_chat_stream_error_partial_arguments` | `input_messages` | The adapter parses streamed tool arguments itself, so a cut-off (invalid JSON) argument string reaches the middleware as no arguments. |
 
+Raw SSE `error` events, refusals and tool calls from additional choices are read from the raw OpenAI chunks and recorded.
+
 ## Manual recording
 
 Any other client is recorded by hand on the interaction:
