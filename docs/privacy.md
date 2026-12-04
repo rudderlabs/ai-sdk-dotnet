@@ -68,7 +68,7 @@ Message context and custom properties omit cyclic edges and containers past 64 l
 
 ## Captured values
 
-Tool arguments, results and other captured objects are converted with `System.Text.Json` using its default contract: public properties and `[JsonPropertyName]` are honoured, Newtonsoft attributes are not, and public fields are dropped. Converters you registered globally are not used. A serializer that throws, or a value that cannot be serialized, becomes JSON `null` and the event still arrives; a delegate, `Type` or `IntPtr` is reported as `ErrorKind.Internal`. Native byte buffers are removed, `data:` URIs become `data:<media type>`, and base64 payloads of media objects are dropped. Binary content is never sent.
+Tool arguments, results and other captured objects are converted with `System.Text.Json` using its default contract: public properties and `[JsonPropertyName]` are honoured, Newtonsoft attributes are not, and public fields are dropped. Converters you registered globally are not used. A serializer that throws, or a value that cannot be serialized, becomes JSON `null` and the event still arrives, with no `OnError` notification. A delegate, `Type` or `Task` is left out: its key is dropped from an object and it becomes `null` in an array. Native byte buffers are removed, `data:` URIs become `data:<media type>`, and base64 payloads of media objects are dropped. Binary content is never sent.
 
 ## Snapshots
 

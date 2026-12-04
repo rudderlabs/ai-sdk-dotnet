@@ -24,7 +24,7 @@ var chat = new ChatClient("gpt-4.1-mini", new ApiKeyCredential(key), options);
 - The policy sits at the per-call position, so one SDK method is one call and a successful retry is not counted. Applying `AddRudderStack` twice still tracks each call once.
 - `Provider` defaults to `openai`. A `*.openai.azure.com` host means `azure.ai.openai`, priced through `AzureDeploymentModels`. Set `Provider` for `openrouter`, `litellm` or another OpenAI-compatible endpoint. A reported `usage.cost` or `x-litellm-*` header wins over registered prices.
 - Streaming: the response stream is wrapped and the call is recorded when it ends. Stopping early or a cancelled token before the terminal event records `cancelled` (tokens seen are kept, unpriced); a deadline records `timeout`; a provider or read error records the mapped error with the tokens seen. A Responses stream without a terminal event is `api_error`; a Chat Completions stream that ends without `[DONE]` is not. If the interaction ends while a stream is open, the call is `cancelled` unless the terminal event was already seen.
-- Streamed Chat Completions need `stream_options.include_usage` for token counts. By default the policy adds it unless you set it, removes the usage-only chunk it caused from what your code reads, and resends once without it only when the endpoint rejects the parameter with a 400 or 422 that names it or carries no error code. The rejection is remembered per host. `StreamUsage = true` always injects and never resends; `false` never injects.
+- Streamed Chat Completions need `stream_options.include_usage` for token counts. By default the policy adds it unless you already set it to true (a `false` is replaced by `true`), removes the usage-only chunk it caused from what your code reads, and resends once without it only when the endpoint rejects the parameter with a 400 or 422 that names it or carries no error code. The rejection is remembered per host only when it named the parameter and the resend succeeded. `StreamUsage = true` always injects and never resends; set `StreamUsage = false` to never inject (a `false` in your own body does not opt out).
 - Convenience streaming of the OpenAI .NET client (`CompleteChatStreamingAsync`) sets `include_usage` itself. The SDK injects it only for protocol-level calls.
 - The OpenAI .NET client ignores an SSE `error` event: your code sees a normal end. The SDK records the call as failed.
 - Azure OpenAI: `Azure.AI.OpenAI` 2.1.0, the latest stable release, fails at runtime (`MissingMethodException`) with the OpenAI 2.6+ client this package needs. Use a newer `Azure.AI.OpenAI`; the [example](../examples/AzureOpenAI) uses 2.9.0-beta.1.
@@ -86,7 +86,7 @@ Follow the token convention in [events](events.md#totals-and-usage_breakdown). `
 
 ## Deduplication
 
-A call reported twice, for example by a wrapper and by your own `RecordCall`, is ignored when it repeats a provider response ID. A repeat without a response ID counts again. Tool calls are de-duplicated by tool call ID; a repeat without one, or past `MaxCallsPerInteraction`, counts again. After a [pause](configuration.md#pauses-and-resumes), counting is exactly once only when both reports carry the same response ID.
+A call reported twice, for example by a wrapper and by your own `RecordCall`, is ignored when it repeats a provider response ID. A repeat without a response ID counts again. Tool calls are de-duplicated by tool call ID; a repeat without one, or past `MaxCallsPerInteraction`, counts again. After a [pause](configuration.md#pauses-and-resumes), tool calls are still counted once by tool call ID, and model calls by response ID.
 
 ## Compatibility
 
@@ -105,12 +105,12 @@ Every difference from the Node.js, Python and Go SDKs is a limit of the .NET pla
 | A full RudderAnalytics queue is not reported. | The client flushes instead of refusing when its queue is full, so the SDK cannot see it. Go has the same limit. |
 | Options are typed: no string-to-boolean coercion, no unknown keys. | `CaptureContent` holds booleans and policies; invalid objects do not compile. |
 | The `ProcessExit` flush is best effort. | The runtime bounds exit handlers and the client may already be disposed. Use `ShutdownAsync`. |
-| Captured POCOs are converted with `System.Text.Json`. | Newtonsoft attributes such as `[JsonIgnore]` are ignored and public fields are dropped. A cyclic POCO drops the whole key. No polymorphism discriminator is written. |
+| Captured POCOs are converted with `System.Text.Json`. | Newtonsoft attributes such as `[JsonIgnore]` are ignored and public fields are dropped. A cyclic reference is left out and the other properties are kept. No polymorphism discriminator is written. |
 | `long` values above 2^53 are kept as numbers; an unspecified `DateTime` is read as UTC. | JSON numbers have no integer type; `DateTimeKind.Unspecified` carries no zone. |
 | Serializer descriptors for .NET are not defined. | The shared spec has none for .NET yet; the serializer-capture conformance cases are skipped. |
 | Anthropic, Google Gen AI and Bedrock have no direct wrapper. | Not supported yet; use an `IChatClient` adapter (see the `AnthropicViaIChatClient` example) or [manual recording](#manual-recording). The conformance cases for these providers are skipped. |
 | No LangChain, OpenAI Agents, Claude Agent SDK or Vercel AI SDK integrations; no MCP server wrapper; no framework span integrations. | No integration package exists for them (Vercel is Node.js only). The matching conformance cases are skipped. |
-| No OpenTelemetry exporter; span-content capture with masking is not available. | The SDK builds wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only; OpenTelemetry span bridging is not part of it. The tracing, span-dedup and `spans` conformance cases are skipped. |
+| No OpenTelemetry exporter. | The SDK builds wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only; OpenTelemetry span bridging is not part of it. The tracing, span-dedup and `spans` conformance cases are skipped. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
 | Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |
 | Third-party exception types are matched by name. | There is no shared provider error base type across .NET libraries. |

@@ -80,7 +80,9 @@ Each event needs a `userId` or an `anonymousId`. The SDK resolves them per field
 1. `UserId` / `AnonymousId` of the interaction options.
 2. The values of `UseContext`.
 3. The RudderStack JavaScript SDK cookies `rl_anonymous_id`, `rl_user_id` and `rl_session`, from `Cookies` or `CookieHeader` of the options, then of the context, unless `IdentityFromCookies` is off. The cookie values are decoded as the browser SDK encodes them.
-4. For a system interaction with no identity, `anonymousId: "ai_system"`.
+4. An event that ends up with neither ID, whatever its trigger (user interactions and the `Track*` helpers included), is sent with `anonymousId: "ai_system"`.
+
+The cookie fallback is not independent per field: when the first two steps resolve an `AnonymousId`, the `rl_user_id` cookie is not used, even when `UserId` is unset. The event then has that anonymous ID and no user ID.
 
 `context.sessionId` comes from `rl_session`. Cookies and the `Cookie` header carry credentials: `InteractionOptions.ToString()` leaves them out; keep them out of your own logs.
 
@@ -131,12 +133,12 @@ if (PausedInteraction.TryParse(json, out var restored, out _))
 - `Pause` sends `ai_response_received` with `response_status: paused` and this segment's totals, then starts the next segment from zero, so summing the segments counts each call once. A paused run is never ended by the TTL or shutdown.
 - A resumed run keeps the IDs and identity of the snapshot and sends no prompt event. The final answer adds `pause_count` and `total_paused_ms`. A snapshot that is not valid is ignored with a warning and a fresh interaction starts.
 - `Pause` returns null once the interaction ended, or while another pause is in progress. It is refused from inside an SDK callback of the same interaction (credits hook, redaction hook, content serializer, declared tool event) and reports `ErrorKind.PauseRefused`. From another thread it waits up to 5 s for pricing in flight.
-- Tool-call counting is exactly once across a pause only when both reports carry the same response ID. A repeat without a tool-call ID, or past `MaxCallsPerInteraction`, counts again.
+- Tool calls are counted exactly once across a pause by tool-call ID (the snapshot keeps the counted IDs as `counted_tool_ids`); model calls are de-duplicated by provider response ID. A tool-call repeat without a tool-call ID, or past `MaxCallsPerInteraction`, counts again.
 - A snapshot holds the content of calls whose event is still pending, already masked under the pause-time policy. See [privacy](privacy.md#snapshots).
 
 ## Pricing
 
-No prices ship with the SDK: list prices change and contracts differ. Cost is reported only for models you price.
+No prices ship with the SDK: list prices change and contracts differ. A cost the provider or gateway reports (OpenRouter, LiteLLM) is kept without any registered price; an estimated cost needs a price for the model.
 
 ```csharp
 RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
@@ -169,7 +171,7 @@ RudderStackAI.Configure(o =>
 ```
 
 - They run in the background after each successful answer. The classifier runs for `user` interactions by default and not for `system` ones; `InteractionOptions.Classify` overrides that. `ClassifierOptions.Timeout` bounds it. `FlushAsync` and `ShutdownAsync` wait for both.
-- The turn carries the prompt and answer text only with content capture on. Tool names and the history are always present when known.
+- The turn carries the prompt and answer text whenever the SDK knows them, regardless of `CaptureContent`: the policy limits what is sent in events, not what these callbacks receive, and the text is not masked. `FromChatClient` therefore passes it to its model even with capture off, so capture-off is not a privacy boundary for the classifier or evaluator. Tool names and the history are always present when known.
 - An intent outside `Intents` becomes `other`; an outcome outside `Outcomes` becomes `unclear`.
 - A callback that throws reports `ErrorKind.UserCallback` and sends nothing. The classifier's own calls are never tracked.
 - `TrackClassification`, `TrackScore`, `TrackAction` and `TrackLimitReached` send the same events from your own pipeline; see [events](events.md).

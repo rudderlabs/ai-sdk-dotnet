@@ -231,7 +231,7 @@ Sent after the configured [classifier](configuration.md#classifier-and-evaluator
 }
 ```
 
-`classifier` is `custom` for your callback, `model` or `custom` from `TrackClassification`. `intent_summary` is masked, cut to one sentence of at most 25 words and 280 characters, and withheld when it still matches a sensitive pattern; it is withheld when `CaptureContent.IntentSummary` is false. `TrackClassification` needs the interaction ID, a conversation ID (or the context's) and a non-empty `Intent`, or it drops the event with a warning. Labels follow the configured `Intents` and `Outcomes`. `classifier_cost_usd` is never added to the interaction's totals.
+`classifier` is `custom` for your callback, `model` or `custom` from `TrackClassification`. `intent_summary` is masked, cut to one sentence of at most 25 words and 280 characters, and withheld when it still matches a sensitive pattern; it is withheld when `CaptureContent.IntentSummary` is false. `TrackClassification` needs the interaction ID, a conversation ID (or the context's), a non-empty `Intent` and a non-null `Outcome`, or it drops the event with a warning. Labels follow the configured `Intents` and `Outcomes`. `classifier_cost_usd` is never added to the interaction's totals.
 
 ## ai_interaction_scored
 
@@ -297,7 +297,7 @@ One event per score, from your evaluator after a successful answer or from `Trac
 | `length`, `content_filter` | Derived from the last call's `finish_reason`. |
 | `max_turns`, `max_budget_usd`, others | Only when you pass them in `EndOptions.ErrorType` or `LlmCall.ErrorType`. |
 
-`RudderStackAI.ClassifyError(exception)` applies the mapping to any exception. It reads `HttpRequestException.StatusCode` and `System.ClientModel.ClientResultException.Status` with the provider's error body, walks inner exceptions, retry wrappers' last attempts and aggregate members (at most 100 errors), then cancellation and network errors. Exception types from other libraries are matched by name, so an unrelated `ValidationException` is read as `invalid_request`. A delegate, `Type` or `IntPtr` in captured content reports `ErrorKind.Internal` where the Node SDK drops it silently.
+`RudderStackAI.ClassifyError(exception)` applies the mapping to any exception. It reads `HttpRequestException.StatusCode` and `System.ClientModel.ClientResultException.Status` with the provider's error body, walks inner exceptions, retry wrappers' last attempts and aggregate members (at most 100 errors), then cancellation and network errors. Exception types from other libraries are matched by name, so an unrelated `ValidationException` is read as `invalid_request`. A delegate or `Type` in captured content is left out silently, as in the Node SDK.
 
 ## context.wrapperLibrary
 
