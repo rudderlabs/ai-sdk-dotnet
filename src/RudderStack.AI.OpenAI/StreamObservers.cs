@@ -13,7 +13,8 @@ internal abstract class StreamObserver : ISseObserver
     private readonly Dictionary<string, StreamTool> toolKeys = new(StringComparer.Ordinal);
     private readonly StringBuilder text = new();
     private readonly bool keepText = RudderStackAI.Options.Classifier is not null || RudderStackAI.Options.Evaluator is not null;
-    private readonly Action removeHook;
+    // Set after the hook is live: an interaction ending in between runs Finish before it is.
+    private readonly Action? removeHook;
     private bool finished;
     private bool seenFirst;
     private string? pendingError;
@@ -65,7 +66,6 @@ internal abstract class StreamObserver : ISseObserver
         {
             hide = !finished && Handle(name, data);
             failure = pendingError;
-            pendingError = null;
         }
         // App code (hooks, analytics) runs outside the lock.
         if (failure is not null) Finish(StreamEnd.Errored, failure);
@@ -78,8 +78,10 @@ internal abstract class StreamObserver : ISseObserver
         {
             if (finished) return;
             finished = true;
+            // An error event handled first wins over a concurrent end.
+            if (pendingError is not null) (end, errorType) = (StreamEnd.Errored, pendingError);
         }
-        removeHook();
+        removeHook?.Invoke();
         try
         {
             Report(end, errorType);
@@ -100,8 +102,8 @@ internal abstract class StreamObserver : ISseObserver
     // Records the call when the terminal event gave its response, as a non-streamed call would be; false uses the default.
     protected virtual bool RecordFinal(StreamEnd end) => false;
 
-    // A failed event ends the stream early (reported once the lock is left); whatever the app reads after it is not reported again.
-    protected void Fail(string errorType) => pendingError = errorType;
+    // A failed event ends the stream early (reported once the lock is left; the first failure wins); whatever the app reads after it is not reported again.
+    protected void Fail(string errorType) => pendingError ??= errorType;
 
     protected void FirstToken()
     {
