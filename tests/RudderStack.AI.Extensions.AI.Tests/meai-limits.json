@@ -1,0 +1,38 @@
+[
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_usage_param_rejected",
+    "field": "stream_options",
+    "reason": "The OpenAI wrapper retries a rejected stream_options.include_usage without it; the Microsoft.Extensions.AI OpenAI adapter always sends it and has no such retry, so the 400 reaches the app"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "gateway_litellm_proxy_headers",
+    "field": "cost_usd",
+    "reason": "IChatClient does not expose response headers, so the cost and served model a gateway reports in x-litellm-* headers are lost (usage.cost in the body is read)"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_custom_tool_streamed_args",
+    "field": "tool_call",
+    "reason": "The OpenAI .NET client throws on a custom (non-function) tool call, so the response never reaches the middleware"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_tool_no_id_wrapped_twice",
+    "field": "tool_call_id",
+    "reason": "A streamed tool call without an ID makes the Microsoft.Extensions.AI OpenAI adapter throw (FunctionCallContent needs a call ID)"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "gateway_litellm_proxy_stream_usage_cost",
+    "field": "model",
+    "reason": "The served model and its provider come from the x-litellm-model-name response header, which IChatClient does not expose (usage.cost is read from the raw chunk)"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "per_call_content_openai_chat_stream_error_partial_arguments",
+    "field": "input_messages",
+    "reason": "The Microsoft.Extensions.AI OpenAI adapter parses streamed tool arguments itself, so a cut-off (invalid JSON) argument string reaches the middleware as no arguments"
+  }
+]

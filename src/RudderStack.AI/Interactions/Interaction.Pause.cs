@@ -58,10 +58,15 @@ public sealed partial class Interaction
     }
 
     // Runs once before the answer is finalized (a pause or the final end); adapters flush buffered reports here.
-    internal void OnBeforeEnd(Action fn)
+    // Returns a remover: a hook whose work finished early takes itself out (Node beforeEnd).
+    internal Action OnBeforeEnd(Action fn)
     {
         ArgumentNullException.ThrowIfNull(fn);
         lock (gate) beforeEnd.Add(fn);
+        return () =>
+        {
+            lock (gate) beforeEnd.Remove(fn);
+        };
     }
 
     // Keeps the ancestry of spans that are not model calls, so a nested span call is recognised later (Node recordSpanAncestry).
@@ -739,7 +744,7 @@ public sealed partial class Interaction
             if (t.Frozen is { } outcome)
             {
                 var o = new JsonObject { ["suppressed"] = outcome.Suppressed, ["properties"] = outcome.Properties.DeepClone() };
-                if (outcome.ErrorType is not null) o["error_type"] = outcome.ErrorType;
+                if (ToolEventRules.EventErrorType(t, outcome.ErrorType) is { } eventType) o["error_type"] = eventType;
                 if (outcome.ResultSizeBytes is { } size) o["result_size_bytes"] = size;
                 r["rule_outcome"] = o;
             }

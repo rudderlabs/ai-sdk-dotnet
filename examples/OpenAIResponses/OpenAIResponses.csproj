@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RudderStack.AI.Examples</RootNamespace>
+    <!-- The Responses client is marked evaluation-only by the OpenAI package. -->
+    <NoWarn>$(NoWarn);OPENAI001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/Examples.Shared.csproj" />
+    <ProjectReference Include="../../src/RudderStack.AI.OpenAI/RudderStack.AI.OpenAI.csproj" />
+  </ItemGroup>
+</Project>

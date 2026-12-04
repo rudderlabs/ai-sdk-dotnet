@@ -11,19 +11,33 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="[4.0.1]" />
     <!-- Transport: a range with a tested floor (Global Constraints). -->
     <PackageVersion Include="RudderAnalytics" Version="[2.0.3, 3.0.0)" />
+    <PackageVersion Include="OpenAI" Version="[2.6.0, 3.0.0)" />
+    <!-- ChatClientBuilder (UseRudderStack) lives in Microsoft.Extensions.AI; it brings the Abstractions. -->
+    <PackageVersion Include="Microsoft.Extensions.AI" Version="[10.3.0, 12.0.0)" />
+    <!-- Test-only, but a range: the adapter must match the Microsoft.Extensions.AI release under test (mixed majors fail at load time). -->
+    <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="[10.3.0, 12.0.0)" />
+    <!-- Examples only (examples/): exact pins, latest stable. -->
+    <!-- The newest stable, 2.1.0, is built against OpenAI 2.1.0 and throws MissingMethodException next to the OpenAI 2.6+ that RudderStack.AI.OpenAI needs; the beta is the newest release that runs. -->
+    <PackageVersion Include="Azure.AI.OpenAI" Version="[2.9.0-beta.1]" />
+    <PackageVersion Include="Anthropic" Version="[13.17.0]" />
   </ItemGroup>
   <!--
     CI's deps job pins the provider and transport ranges above for every project: ProviderVersions=floor
     to each range's lower bound, latest to the newest version tested, recorded here.
   -->
   <PropertyGroup>
-    <ProviderPackages>RudderAnalytics</ProviderPackages>
+    <ProviderPackages>RudderAnalytics;OpenAI;Microsoft.Extensions.AI;Microsoft.Extensions.AI.OpenAI</ProviderPackages>
     <RudderAnalyticsLatest>2.0.3</RudderAnalyticsLatest>
+    <OpenAILatest>2.15.0</OpenAILatest>
+    <MicrosoftExtensionsAILatest>11.0.1</MicrosoftExtensionsAILatest>
   </PropertyGroup>
   <ItemGroup Condition="'$(ProviderVersions)' == 'floor'">
     <PackageVersion Update="$(ProviderPackages)" Version="[$([System.String]::Copy('%(Version)').Split(',')[0].TrimStart('[').TrimStart('(').Trim())]" />
   </ItemGroup>
   <ItemGroup Condition="'$(ProviderVersions)' == 'latest'">
     <PackageVersion Update="RudderAnalytics" Version="[$(RudderAnalyticsLatest)]" />
+    <PackageVersion Update="OpenAI" Version="[$(OpenAILatest)]" />
+    <PackageVersion Update="Microsoft.Extensions.AI" Version="[$(MicrosoftExtensionsAILatest)]" />
+    <PackageVersion Update="Microsoft.Extensions.AI.OpenAI" Version="[$(MicrosoftExtensionsAILatest)]" />
   </ItemGroup>
 </Project>

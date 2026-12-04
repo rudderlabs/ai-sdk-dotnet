@@ -47,6 +47,7 @@ public static partial class CoreOps
             CaptureContent = read.CaptureContent,
             ToolBreakdown = read.ToolBreakdown,
             Classify = read.Classify,
+            OneShot = read.OneShot,
             Resume = read.Resume,
         };
         try

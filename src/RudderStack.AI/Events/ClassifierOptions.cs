@@ -72,4 +72,12 @@ public sealed record ClassifyResult
     /// sensitive pattern.
     /// </summary>
     public string? IntentSummary { get; init; }
+
+    // Set by a model-backed classifier adapter (RudderStack.AI.Extensions.AI): the event says classifier "model" and
+    // carries the model that labelled the turn and what that call cost.
+    internal bool ModelBacked { get; init; }
+
+    internal string? ClassifierModel { get; init; }
+
+    internal double? ClassifierCostUsd { get; init; }
 }

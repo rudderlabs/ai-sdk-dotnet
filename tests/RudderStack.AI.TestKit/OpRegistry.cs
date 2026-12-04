@@ -5,7 +5,7 @@ namespace RudderStack.AI.TestKit;
 /// <summary>The fixture step ops this test run can drive, and how a case's <c>config</c> is applied.</summary>
 public sealed class OpRegistry
 {
-    private readonly Dictionary<string, (HashSet<string> Fields, Func<StepContext, JsonElement, Task> Handler)> ops =
+    private readonly Dictionary<string, (HashSet<string> Fields, Func<StepContext, JsonElement, Task> Handler, Func<JsonElement, string?>? Unsupported)> ops =
         new(StringComparer.Ordinal);
 
     internal Func<StepContext, JsonElement, Task>? ConfigApplier { get; private set; }
@@ -13,12 +13,14 @@ public sealed class OpRegistry
     /// <summary>
     /// Registers the handler of step op <paramref name="op"/>. <paramref name="supportedFields"/> lists every
     /// step field it honours (<c>op</c> and <c>kind</c> are implied); a case using any other field is skipped.
+    /// <paramref name="unsupported"/> reads a step and returns why this handler cannot run it (an <c>api</c> value it does
+    /// not drive), or null; the case is skipped with that reason.
     /// </summary>
-    public void Register(string op, IReadOnlyCollection<string> supportedFields, Func<StepContext, JsonElement, Task> handler)
+    public void Register(string op, IReadOnlyCollection<string> supportedFields, Func<StepContext, JsonElement, Task> handler, Func<JsonElement, string?>? unsupported = null)
     {
         ArgumentNullException.ThrowIfNull(supportedFields);
         ArgumentNullException.ThrowIfNull(handler);
-        if (!ops.TryAdd(op, ([.. supportedFields, "op", "kind"], handler)))
+        if (!ops.TryAdd(op, ([.. supportedFields, "op", "kind"], handler, unsupported)))
         {
             throw new ArgumentException($"op {op} is already registered", nameof(op));
         }
@@ -42,6 +44,8 @@ public sealed class OpRegistry
         ObjectExpectation = (begin ?? throw new ArgumentNullException(nameof(begin)), check ?? throw new ArgumentNullException(nameof(check)));
 
     internal bool Has(string op) => ops.ContainsKey(op);
+
+    internal string? Unsupported(string op, JsonElement step) => ops.TryGetValue(op, out var entry) ? entry.Unsupported?.Invoke(step) : null;
 
     internal bool Supports(string op, string field) => ops.TryGetValue(op, out var entry) && entry.Fields.Contains(field);
 

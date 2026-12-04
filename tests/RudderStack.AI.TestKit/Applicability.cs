@@ -94,6 +94,7 @@ public static class Applicability
         {
             if (step.ValueKind != JsonValueKind.Object || StepContext.StepName(step) is not { Length: > 0 } op) continue;
             if (!ops.Has(op)) return new Skip($"op {op} has no .NET handler");
+            if (ops.Unsupported(op, step) is { } unsupported) return new Skip(unsupported);
             foreach (var field in step.EnumerateObject())
             {
                 if (!ops.Supports(op, field.Name)) return new Skip($"op {op} field {field.Name} has no .NET support");

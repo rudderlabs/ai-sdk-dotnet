@@ -66,4 +66,7 @@ public sealed record ToolResult
 
     /// <summary>The result belongs to the forced structured-output tool.</summary>
     public bool StructuredCandidate { get; init; }
+
+    // A wrapper read a failure from the output itself (successful: false): a declared tool event then carries error_type api_error.
+    internal bool OutputFailure { get; init; }
 }

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>RudderStack.AI.Examples</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/Examples.Shared.csproj" />
+    <ProjectReference Include="../../src/RudderStack.AI.OpenAI/RudderStack.AI.OpenAI.csproj" />
+  </ItemGroup>
+</Project>

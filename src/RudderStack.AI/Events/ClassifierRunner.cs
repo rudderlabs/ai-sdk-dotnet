@@ -142,8 +142,10 @@ internal static partial class ClassifierRunner
         var labels = Labels(result.Intent, result.Outcome, config.Intents, config.Outcomes);
         // Only an explicit CaptureContent.IntentSummary = false withholds it (unset: sent as before the policy).
         if (interaction.Capture.IntentSummary != false && SummaryOf(result.IntentSummary) is { } summary) labels["intent_summary"] = summary;
-        labels["classifier"] = "custom";
+        labels["classifier"] = result.ModelBacked ? "model" : "custom";
+        if (!string.IsNullOrEmpty(result.ClassifierModel)) labels["classifier_model"] = result.ClassifierModel;
         labels["classifier_duration_ms"] = (long)Math.Round(RudderStackAI.Clock.GetElapsedTime(started).TotalMilliseconds, MidpointRounding.AwayFromZero);
+        if (result.ClassifierCostUsd is { } cost && double.IsFinite(cost) && cost >= 0) labels["classifier_cost_usd"] = cost;
         interaction.SendEvent("ai_interaction_classified", labels);
     }
 
@@ -168,7 +170,8 @@ internal static partial class ClassifierRunner
         {
             if (item is not JsonObject m || m["role"] is not JsonValue r || !r.TryGetValue<string>(out var role) || role is "" or "tool" or "function") continue;
             role = role switch { "human" or "generic" => "user", "ai" => "assistant", _ => role };
-            var content = m["content"] switch
+            // GenAI messages ({ role, parts }) carry their text in `parts`, other shapes in `content`.
+            var content = (m["content"] ?? m["parts"]) switch
             {
                 JsonArray parts => string.Join('\n', parts.Select(PartText).Where(t => t.Length > 0)),
                 JsonValue v when v.TryGetValue<string>(out var text) => text,
@@ -185,7 +188,7 @@ internal static partial class ClassifierRunner
         if (part is JsonValue v && v.TryGetValue<string>(out var s)) return s;
         if (part is not JsonObject o) return "";
         var type = o["type"] is JsonValue t && t.TryGetValue<string>(out var name) ? name : "";
-        return o["text"] is JsonValue x && x.TryGetValue<string>(out var text) && !type.Contains("tool", StringComparison.Ordinal) ? text : "";
+        return (o["text"] ?? o["content"]) is JsonValue x && x.TryGetValue<string>(out var text) && !type.Contains("tool", StringComparison.Ordinal) && type != "reasoning" ? text : "";
     }
 
     [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
