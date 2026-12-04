@@ -9,7 +9,7 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     private readonly List<ChatResponseUpdate> updates = [];
     private int finished;
     private readonly TaskCompletionSource recorded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private int recorder;
+    private static readonly AsyncLocal<CallState?> RecordingNow = new();
     private string? seenResponseId;
     private string? seenModelId;
 
@@ -70,17 +70,29 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     internal bool TryFinish()
     {
         if (Interlocked.Exchange(ref finished, 1) != 0) return false;
-        recorder = Environment.CurrentManagedThreadId;
         return true;
     }
 
     /// <summary>The winner's report is recorded (or failed): set once, so the interaction does not close under it.</summary>
     internal void Recorded() => recorded.TrySetResult();
 
+    /// <summary>Marks the winner's recording on this flow: callbacks it runs (an interaction end) must not wait for it.</summary>
+    internal IDisposable Recording()
+    {
+        var previous = RecordingNow.Value;
+        RecordingNow.Value = this;
+        return new Scope(previous);
+    }
+
+    private sealed class Scope(CallState? previous) : IDisposable
+    {
+        public void Dispose() => RecordingNow.Value = previous;
+    }
+
     /// <summary>A competing finalizer waits for the winner to record, except from inside the winner's own callbacks.</summary>
     internal void AwaitRecorded()
     {
-        if (recorder != Environment.CurrentManagedThreadId) recorded.Task.Wait(TimeSpan.FromSeconds(5));
+        if (!ReferenceEquals(RecordingNow.Value, this)) recorded.Task.Wait(TimeSpan.FromSeconds(5));
     }
 
     private DateTimeOffset? FirstTokenAt { get; set; }
@@ -168,6 +180,7 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
             UsageUnknown = usage is null || errorType is not null,
             ResponseId = response?.ResponseId,
             CostUsd = Raw.Cost,
+            ServiceTier = Raw.ServiceTier,
             // A refused answer that was not streamed ends with finish_reason refusal (the wire says stop).
             FinishReason = Raw.Error is not null ? null : Raw.Refusal && !streamed ? "refusal" : response?.FinishReason?.Value,
             ErrorType = errorType,
@@ -201,7 +214,7 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
         }
         foreach (var result in response?.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>() ?? [])
         {
-            Interaction.RecordToolResult(new ToolResult { Id = result.CallId, Result = result.Result, Error = result.Exception is null ? null : true });
+            Interaction.RecordToolResult(ChatMapping.ResultOf(result));
         }
     }
 

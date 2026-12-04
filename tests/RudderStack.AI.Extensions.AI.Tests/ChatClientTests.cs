@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 using RudderStack.AI.TestKit;
 using Xunit;
@@ -491,12 +493,163 @@ public sealed class ChatClientTests : IDisposable
         var (interaction, _) = RudderStackAI.InteractionForCall(null, "t");
         var state = new CallState(interaction, true, DateTimeOffset.UtcNow, null, new RudderStackChatClientOptions());
         Assert.True(state.TryFinish());
-        var waiter = Task.Run(state.AwaitRecorded, Ct);
+        var started = new TaskCompletionSource();
+        var waiter = Task.Run(() =>
+        {
+            started.SetResult();
+            state.AwaitRecorded();
+        }, Ct);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
 
-        Assert.NotSame(waiter, await Task.WhenAny(waiter, Task.Delay(200, Ct)));
+        // Not recorded yet: the waiter is blocked until Recorded(), whatever thread it runs on.
+        Assert.False(waiter.IsCompleted);
         state.Recorded();
 
         await waiter.WaitAsync(TimeSpan.FromSeconds(5), Ct);
         interaction.End();
+    }
+
+    [Fact]
+    public void CallState_FinalizerInsideTheRecording_DoesNotWaitForItself()
+    {
+        Configure();
+        var (interaction, _) = RudderStackAI.InteractionForCall(null, "t");
+        var state = new CallState(interaction, true, DateTimeOffset.UtcNow, null, new RudderStackChatClientOptions());
+        Assert.True(state.TryFinish());
+
+        using (state.Recording()) state.AwaitRecorded();
+
+        state.Recorded();
+        interaction.End();
+    }
+
+    [Fact]
+    public async Task ChatClientStream_InteractionEndsWhileRecording_WaitsForTheCall()
+    {
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var recorder = Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = true;
+            o.RedactHook = text =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                return text;
+            };
+        });
+        var inner = new FakeChatClient(token => FakeChatClient.Updates(
+            [new ChatResponseUpdate(ChatRole.Assistant, "Hi") { FinishReason = ChatFinishReason.Stop },
+             new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(new UsageDetails { InputTokenCount = 7, OutputTokenCount = 2 })])],
+            token: token));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        var reader = Task.Run(async () =>
+        {
+            using (interaction.Activate())
+            {
+                await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) { }
+            }
+        }, Ct);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5), Ct));
+        // The call is being recorded: ending the interaction now must wait for it, not close it without the call.
+        var ender = Task.Run(() => interaction.End(), Ct);
+        await Task.Delay(100, Ct);
+        release.Set();
+        await Task.WhenAll(reader, ender).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        var p = recorder.Response();
+        Assert.Equal(1, (long)p["llm_call_count"]!);
+        Assert.Equal(7, (long)p["total_input_tokens"]!);
+    }
+
+    private static JsonElement WithBody(JsonElement completion, Action<JsonObject> edit)
+    {
+        var node = JsonNode.Parse(completion.GetRawText())!.AsObject();
+        edit(node["json"]!.AsObject());
+        return JsonSerializer.SerializeToElement(node);
+    }
+
+    [Fact]
+    public async Task ChatClient_ServiceTierAndStringCost_ReportedAsTheOpenAiIntegrationDoes()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", WithBody(
+            Text("c1", "hi", usage: """{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":"1.5e-05"}"""),
+            body => body["service_tier"] = "flex"));
+        var client = Tracked(llm);
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, _ => client.GetResponseAsync("hi", cancellationToken: Ct));
+
+        var p = recorder.Response();
+        Assert.Equal(1.5e-5, (double)p["total_cost_usd"]!, 12);
+        Assert.Equal("flex", (string?)p["usage_breakdown"]![0]!["service_tier"]);
+    }
+
+    [Fact]
+    public async Task ChatClientStream_SseErrorWithMessageOnly_IsApiError()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Stream("c1", Delta("""{"role":"assistant","content":"Hi"}"""), """
+            "error":{"message":"Something broke upstream"}
+            """));
+        var client = Tracked(llm);
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) { }
+        });
+
+        Assert.Equal("api_error", (string?)recorder.Response()["error_type"]);
+    }
+
+    [Fact]
+    public async Task ChatClient_ToolResultWithSuccessfulFalse_CountsAsAnApiError()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", ToolCallReply("c1", "call_1", "lookup_order"), Text("c2", "sorry"));
+        var client = OpenAiOver(llm).AsBuilder().UseRudderStack().Build();
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u", ToolBreakdown = true }, async _ =>
+        {
+            await client.GetResponseAsync("hi", cancellationToken: Ct);
+            var result = new FunctionResultContent("call_1", JsonSerializer.SerializeToElement(new { successful = false, error = "nope" }));
+            await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi"), new ChatMessage(ChatRole.Tool, [result])], cancellationToken: Ct);
+        });
+
+        var tool = recorder.Response()["tool_breakdown"]![0]!;
+        Assert.Equal(1, (long)tool["error_count"]!);
+    }
+
+    [Fact]
+    public async Task ChatClient_ResponseToolCallBinaryArguments_NotSent()
+    {
+        var recorder = Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = true;
+        });
+        var bytes = new byte[] { 1, 2, 3, 4, 5, 6 };
+        var inner = new FakeChatClient(token => FakeChatClient.Updates(
+            [new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("call_1", "lookup_order", new Dictionary<string, object?> { ["id"] = "7", ["image"] = bytes })])
+                { FinishReason = ChatFinishReason.ToolCalls }],
+            token: token));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) { }
+        });
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        var sent = Assert.Single(recorder.Named("ai_llm_response_received"))["output_tool_calls"]!.ToJsonString();
+        Assert.Contains("\"id\"", sent);
+        Assert.DoesNotContain(Convert.ToBase64String(bytes), sent);
     }
 }
