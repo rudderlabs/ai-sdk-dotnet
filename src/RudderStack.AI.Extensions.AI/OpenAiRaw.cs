@@ -24,6 +24,9 @@ internal sealed class RawFacts
     /// <summary>The gateway-reported <c>usage.cost</c>.</summary>
     internal double? Cost { get; private set; }
 
+    /// <summary>The response's <c>service_tier</c> (core normalizes it).</summary>
+    internal string? ServiceTier { get; private set; }
+
     /// <summary>The first choice carried refusal text.</summary>
     internal bool Refusal { get; private set; }
 
@@ -41,10 +44,11 @@ internal sealed class RawFacts
                 Error = (Str(error, "code") ?? Str(error, "type"), Str(error, "message"));
             }
             if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object
-                && usage.TryGetProperty("cost", out var cost) && cost.ValueKind == JsonValueKind.Number)
+                && usage.TryGetProperty("cost", out var cost))
             {
-                Cost = cost.GetDouble();
+                Cost = CostCalculator.ReportedCost(cost) ?? Cost;
             }
+            if (Str(root, "service_tier") is { Length: > 0 } tier) ServiceTier = tier;
 
             var refused = false;
             if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array)
