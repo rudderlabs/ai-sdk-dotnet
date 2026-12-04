@@ -271,3 +271,43 @@ jobs:
       # Apps get only the packages: a public type that exposes or needs an internal member fails here.
       - name: Build a consumer against the packed packages
         run: dotnet build tests/PackageConsumer -p:RestorePackagesPath="${RUNNER_TEMP}/consumer-packages"
+
+  examples:
+    name: Examples (--check)
+    runs-on: arc-amd64
+    timeout-minutes: 15
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      # The examples are not in the solution (its build and test stay fast): each is restored and built here.
+      # --check runs offline against a scripted mock model and validates every event against the spec schema.
+      - name: Run every example with --check
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in examples/*/; do
+            name="$(basename "${dir}")"
+            [ "${name}" = "Shared" ] && continue
+            echo "::group::${name}"
+            dotnet restore "${dir}" --locked-mode
+            dotnet format "${dir}" --verify-no-changes --no-restore
+            dotnet run --project "${dir}" --no-restore -- --check
+            echo "::endgroup::"
+          done
