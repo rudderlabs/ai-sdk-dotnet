@@ -113,6 +113,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             : http?.Features.Get<McpServer>() ?? server;
         ServerState state;
         lock (gate) state = servers.GetValue(owner, key => new() { Key = new(key) });
+        // Stateful sessions may advertise different native tools; only sessionless servers share a catalog.
+        if (server.SessionId is not null) return state;
         var name = McpValues.Opaque(Options.ServerName) ?? McpValues.Opaque(server.ServerOptions.ServerInfo?.Name) ?? "unknown";
         lock (gate)
         {

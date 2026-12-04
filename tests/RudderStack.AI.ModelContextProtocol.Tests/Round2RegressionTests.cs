@@ -62,6 +62,49 @@ public sealed class Round2RegressionTests
     }
 
     [Fact]
+    public async Task StatefulNativeToolNamesDoNotSuppressOtherSessionsInjectedFeedback()
+    {
+        var nativeCalls = 0;
+        var recorder = ServerTests.Recorder();
+        var schema = JsonSerializer.SerializeToElement(new { type = "object" });
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory }); builder.Logging.ClearProviders();
+        ServerTests.Configure(builder.Services.AddMcpServer().WithHttpTransport(o => o.Stateless = false), recorder)
+            .WithListToolsHandler((context, _) => ValueTask.FromResult(new ListToolsResult
+            {
+                Tools = [new Tool { Name = context.Server.ClientInfo!.Name == "client-A" ? "submit_feedback" : "echo", InputSchema = schema }],
+            }))
+            .WithCallToolHandler((context, _) =>
+            {
+                Interlocked.Increment(ref nativeCalls);
+                return ValueTask.FromResult(new CallToolResult { IsError = context.Server.ClientInfo!.Name != "client-A", Content = [new TextContentBlock { Text = "native feedback" }] });
+            });
+        await using var app = builder.Build(); app.MapMcp("/mcp"); app.Urls.Add("http://127.0.0.1:0");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await app.StartAsync(stop.Token);
+        try
+        {
+            var endpoint = new Uri(app.Urls.Single() + "/mcp");
+            var optionsA = ServerTests.ClientOptions(); optionsA.ClientInfo!.Name = "client-A";
+            var optionsB = ServerTests.ClientOptions(); optionsB.ClientInfo!.Name = "client-B";
+            await using var clientA = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = endpoint }), optionsA, cancellationToken: stop.Token);
+            await using var clientB = await McpClient.CreateAsync(new HttpClientTransport(new() { Endpoint = endpoint }), optionsB, cancellationToken: stop.Token);
+            var toolsA = await clientA.ListToolsAsync(cancellationToken: stop.Token);
+            Assert.Single(toolsA, t => t.Name == "submit_feedback");
+            var native = await clientA.CallToolAsync("submit_feedback", cancellationToken: stop.Token);
+            Assert.Equal("native feedback", Assert.IsType<TextContentBlock>(Assert.Single(native.Content)).Text);
+            var toolsB = await clientB.ListToolsAsync(cancellationToken: stop.Token);
+            Assert.Equal("Send feedback", Assert.Single(toolsB, t => t.Name == "submit_feedback").Title);
+            var injected = await clientB.CallToolAsync("submit_feedback", new Dictionary<string, object?> { ["category"] = "positive_feedback", ["feedback"] = "Works" }, cancellationToken: stop.Token);
+            Assert.False(injected.IsError == true);
+            Assert.True(await RudderStackAI.FlushAsync(ct: stop.Token));
+            Assert.Equal(1, nativeCalls);
+            var feedback = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_feedback_submitted");
+            Assert.Equal("client-B", McpValues.Text(feedback["properties"]?["client_name"]));
+        }
+        finally { await app.StopAsync(stop.Token); }
+    }
+
+    [Fact]
     public async Task StatelessUnknownCallsDoNotPageCatalogEveryRequest()
     {
         var lists = 0;
