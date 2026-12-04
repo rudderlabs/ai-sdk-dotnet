@@ -873,7 +873,7 @@ public sealed partial class Interaction
         sdk["tool_name"] = tool.Name;
         if (tool.Id is { } id) sdk["tool_call_id"] = id;
         sdk["tool_status"] = ToolEventRules.Status(tool);
-        if (frozen?.ErrorType is { } failure) sdk["error_type"] = failure;
+        if (ToolEventRules.EventErrorType(tool, frozen?.ErrorType) is { } failure) sdk["error_type"] = failure;
         // An unknown outcome never reports a 0 duration.
         if (tool.DurationMs is { } ms && !(tool.Error is null && ms == 0)) sdk["tool_duration_ms"] = (long)Math.Round(ms, MidpointRounding.AwayFromZero);
         if (tool.McpServer is { } server) sdk["mcp_server"] = server;

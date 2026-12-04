@@ -45,6 +45,9 @@ internal sealed class RecordedTool
 
     internal bool StructuredCandidate { get; set; }
 
+    // A wrapper read the failure from the tool's output (successful: false), not from a framework flag.
+    internal bool OutputFailure { get; set; }
+
     // Rule inputs: the app's own objects, kept only for tools with a rule until the event fires.
     internal object? Args { get; set; }
 
@@ -249,6 +252,7 @@ internal sealed class ToolEventRules
         }
         tool.ResultSeen = true;
         if (result.StructuredCandidate) tool.StructuredCandidate = true;
+        if (result.OutputFailure) tool.OutputFailure = true;
         MergeResult(tool, result.Error, result.ErrorType, result.DurationMs, result.Result, Ruled(tool.RawName ?? tool.Name) && !tool.Fired, size);
         return tool;
     }
@@ -439,6 +443,10 @@ internal sealed class ToolEventRules
         }
         return entries;
     }
+
+    /// <summary>A declared event's category: the frozen outcome's, or a vendor output failure merged after it froze.</summary>
+    internal static string? EventErrorType(RecordedTool tool, string? frozen) =>
+        tool.OutputFailure && tool.ErrorType == "api_error" ? "api_error" : frozen;
 
     internal static string Status(RecordedTool tool) =>
         tool.Error is not { } error ? "unknown" : !error ? "success" : tool.ErrorType == "denied" ? "denied" : "error";

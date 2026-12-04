@@ -1,11 +1,13 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/RudderStack.AI/RudderStack.AI.csproj" />
+    <Project Path="src/RudderStack.AI.OpenAI/RudderStack.AI.OpenAI.csproj" />
     <Project Path="src/RudderStack.AI.Extensions.AI/RudderStack.AI.Extensions.AI.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/RudderStack.AI.TestKit/RudderStack.AI.TestKit.csproj" />
     <Project Path="tests/RudderStack.AI.Tests/RudderStack.AI.Tests.csproj" />
+    <Project Path="tests/RudderStack.AI.OpenAI.Tests/RudderStack.AI.OpenAI.Tests.csproj" />
     <Project Path="tests/RudderStack.AI.Extensions.AI.Tests/RudderStack.AI.Extensions.AI.Tests.csproj" />
   </Folder>
 </Solution>

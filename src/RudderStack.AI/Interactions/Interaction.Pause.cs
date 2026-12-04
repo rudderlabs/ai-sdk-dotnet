@@ -739,7 +739,7 @@ public sealed partial class Interaction
             if (t.Frozen is { } outcome)
             {
                 var o = new JsonObject { ["suppressed"] = outcome.Suppressed, ["properties"] = outcome.Properties.DeepClone() };
-                if (outcome.ErrorType is not null) o["error_type"] = outcome.ErrorType;
+                if (ToolEventRules.EventErrorType(t, outcome.ErrorType) is { } eventType) o["error_type"] = eventType;
                 if (outcome.ResultSizeBytes is { } size) o["result_size_bytes"] = size;
                 r["rule_outcome"] = o;
             }

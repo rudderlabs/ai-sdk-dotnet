@@ -253,7 +253,7 @@ internal static class ErrorClassifier
         internal string? ErrorType()
         {
             if (status == 429 || Named("ratelimit") || Named("throttling") || codes.Exists(RateLimitCodes.Contains)) return "rate_limit";
-            if (status is 408 or 504 || Named("timeout") || error is TimeoutException || error is OperationCanceledException { InnerException: TimeoutException })
+            if (status is 408 or 504 || Named("timeout") || error is TimeoutException || error is OperationCanceledException { InnerException: TimeoutException } || IsClientModelTimeout(error))
             {
                 return "timeout";
             }
@@ -304,6 +304,10 @@ internal static class ErrorClassifier
 
         // .NET's own exception types are recognised by type above, never by name: System.ComponentModel's
         // ValidationException or System.Security's AuthenticationException are app or TLS failures, not provider errors.
+        // System.ClientModel's NetworkTimeout cancels the request with a plain TaskCanceledException that only its message calls a timeout.
+        private static bool IsClientModelTimeout(Exception? error) =>
+            error is OperationCanceledException && error.Message.Contains("exceeded the configured timeout", StringComparison.Ordinal);
+
         private static string MatchedTypeName(Exception error)
         {
             var type = error.GetType();
