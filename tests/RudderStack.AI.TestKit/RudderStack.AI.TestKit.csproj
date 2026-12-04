@@ -6,6 +6,9 @@
     <PackageReference Include="JsonSchema.Net" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RudderStack.AI.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/RudderStack.AI/RudderStack.AI.csproj" />
   </ItemGroup>
 </Project>
