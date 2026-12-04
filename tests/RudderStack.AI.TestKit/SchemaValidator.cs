@@ -14,6 +14,13 @@ public static class SchemaValidator
     private static readonly HashSet<string> Integrations = new(StringComparer.Ordinal) { "manual", "openai", "microsoft-extensions-ai", "tracing" };
     private const string SpanName = "ai_otel_span";
     private const string SpanSchemaId = "https://rudderstack.com/schemas/ai-otel-span-v0.1.schema.json";
+    private static readonly HashSet<string> Events = new(StringComparer.Ordinal)
+    {
+        "ai_user_prompt_created", "ai_response_received", "ai_llm_response_received", "ai_interaction_classified",
+        "ai_interaction_scored", "ai_user_action", "ai_limit_reached", "ai_task_started",
+        "mcp_client_seen", "mcp_tool_called", "mcp_elicitation_completed", "mcp_capability_requested",
+        "mcp_feedback_submitted", "mcp_resource_read", "mcp_prompt_used", "mcp_event_subscription_changed", "mcp_event_delivered",
+    };
     private static readonly Lazy<Dictionary<string, JsonSchema>> definitions = new(Load);
 
     /// <summary>
@@ -31,7 +38,8 @@ public static class SchemaValidator
         var properties = wireEvent["properties"] as JsonObject ?? [];
         var declared = name.Length > 0 && !name.StartsWith("ai_", StringComparison.Ordinal)
             && !name.StartsWith("mcp_", StringComparison.Ordinal) && properties["tool_status"] is not null;
-        if (!definitions.Value.TryGetValue(declared ? "declared_tool_event" : name, out var schema)) return [$"unknown event {name}"];
+        if (!declared && !span && !Events.Contains(name)) return [$"unknown event {name}"];
+        var schema = definitions.Value[declared ? "declared_tool_event" : name];
 
         var errors = new List<string>();
         if (string.IsNullOrEmpty(TextOf(wireEvent["userId"])) && string.IsNullOrEmpty(TextOf(wireEvent["anonymousId"])))
@@ -62,18 +70,17 @@ public static class SchemaValidator
         return errors;
     }
 
-    // One schema per $defs entry, each a $ref into the spec schema, built once.
+    // Event schemas and the customer-named tool template, each a $ref into the spec schema, built once.
     private static Dictionary<string, JsonSchema> Load()
     {
         var text = File.ReadAllText(Path.Combine(SpecPaths.Spec, "ai-events-v0.4.schema.json"));
         var options = new BuildOptions { SchemaRegistry = new SchemaRegistry() };
         JsonSchema.FromText(text, options);
         JsonSchema.FromText(File.ReadAllText(Path.Combine(SpecPaths.Spec, "ai-otel-span-v0.1.schema.json")), options);
-        using var spec = JsonDocument.Parse(text);
-        var schemas = spec.RootElement.GetProperty("$defs").EnumerateObject().ToDictionary(
-            d => d.Name,
-            d => JsonSchema.FromText(
-                $$"""{ "$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "{{SchemaId}}#/$defs/{{d.Name}}" }""", options),
+        var schemas = Events.Append("declared_tool_event").ToDictionary(
+            name => name,
+            name => JsonSchema.FromText(
+                $$"""{ "$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "{{SchemaId}}#/$defs/{{name}}" }""", options),
             StringComparer.Ordinal);
         schemas[SpanName] = JsonSchema.FromText(
             $$"""{ "$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "{{SpanSchemaId}}#/properties/properties" }""", options);
