@@ -7,12 +7,6 @@
   },
   {
     "fixture": "conformance-v0.4.json",
-    "case": "openai_timeout",
-    "field": "response_status",
-    "reason": "The OpenAI .NET client's network timeout is a plain TaskCanceledException, which the core classifies as a cancellation: a deadline cannot be told from a cancel by the exception alone (the call itself is recorded as timeout)"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
     "case": "gateway_litellm_proxy_headers",
     "field": "cost_usd",
     "reason": "IChatClient does not expose response headers, so the cost and served model a gateway reports in x-litellm-* headers are lost (usage.cost in the body is read)"
