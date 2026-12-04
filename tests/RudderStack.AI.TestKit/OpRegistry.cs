@@ -12,13 +12,13 @@ public sealed class OpRegistry
 
     /// <summary>
     /// Registers the handler of step op <paramref name="op"/>. <paramref name="supportedFields"/> lists every
-    /// step field it honours (<c>op</c> is implied); a case using any other field is skipped.
+    /// step field it honours (<c>op</c> and <c>kind</c> are implied); a case using any other field is skipped.
     /// </summary>
     public void Register(string op, IReadOnlyCollection<string> supportedFields, Func<StepContext, JsonElement, Task> handler)
     {
         ArgumentNullException.ThrowIfNull(supportedFields);
         ArgumentNullException.ThrowIfNull(handler);
-        if (!ops.TryAdd(op, ([.. supportedFields, "op"], handler)))
+        if (!ops.TryAdd(op, ([.. supportedFields, "op", "kind"], handler)))
         {
             throw new ArgumentException($"op {op} is already registered", nameof(op));
         }
@@ -30,6 +30,16 @@ public sealed class OpRegistry
     /// </summary>
     public void UseConfigApplier(Func<StepContext, JsonElement, Task> apply) =>
         ConfigApplier = apply ?? throw new ArgumentNullException(nameof(apply));
+
+    internal (Func<StepContext, JsonElement, Task> Begin, Func<StepContext, JsonElement, IReadOnlyList<string>> Check)? ObjectExpectation { get; private set; }
+
+    /// <summary>
+    /// Handles cases whose <c>expected</c> is an object rather than an event list (the pause-segments fixture):
+    /// <paramref name="begin"/> runs after the config is applied and before the steps; <paramref name="check"/> gets the
+    /// finished case and <c>expected</c> and returns the differences it found.
+    /// </summary>
+    public void UseObjectExpectation(Func<StepContext, JsonElement, Task> begin, Func<StepContext, JsonElement, IReadOnlyList<string>> check) =>
+        ObjectExpectation = (begin ?? throw new ArgumentNullException(nameof(begin)), check ?? throw new ArgumentNullException(nameof(check)));
 
     internal bool Has(string op) => ops.ContainsKey(op);
 

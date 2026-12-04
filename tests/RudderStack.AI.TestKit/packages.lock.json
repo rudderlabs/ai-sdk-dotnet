@@ -11,6 +11,16 @@
           "JsonPointer.Net": "6.0.1"
         }
       },
+      "RudderAnalytics": {
+        "type": "Direct",
+        "requested": "[2.0.3, 3.0.0)",
+        "resolved": "2.0.3",
+        "contentHash": "UwFH85D9wGJfWIs19HtX4fuEGX45Z1u7nvykgS3eUwQI5VXpxU6KMqvRiu6su4GICH7+yH2h+QMKptJoHTPBVw==",
+        "dependencies": {
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "5.0.0",
+          "Newtonsoft.Json": "13.0.2"
+        }
+      },
       "Humanizer.Core": {
         "type": "Transitive",
         "resolved": "2.14.1",
@@ -30,8 +40,21 @@
           "Json.More.Net": "2.2.0"
         }
       },
+      "Microsoft.Extensions.DependencyInjection.Abstractions": {
+        "type": "Transitive",
+        "resolved": "5.0.0",
+        "contentHash": "ORj7Zh81gC69TyvmcUm9tSzytcy8AVousi+IVRAI8nLieQjOFryRusSFh7+aLk16FN9pQNqJAiMd7BTKINK0kA=="
+      },
+      "Newtonsoft.Json": {
+        "type": "Transitive",
+        "resolved": "13.0.2",
+        "contentHash": "R2pZ3B0UjeyHShm9vG+Tu0EBb2lC8b0dFzV9gVn50ofHXh9Smjk6kTn7A/FdAsC8B5cKib1OnGYOXxRBz5XQDg=="
+      },
       "rudderstack.ai": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "RudderAnalytics": "[2.0.3, 3.0.0)"
+        }
       }
     }
   }

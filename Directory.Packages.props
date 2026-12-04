@@ -5,6 +5,7 @@
   <ItemGroup>
     <!-- 8.0.5 is the last MIT release; 9.x ships under a maintenance-fee EULA. -->
     <PackageVersion Include="JsonSchema.Net" Version="[8.0.5]" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="[11.0.1]" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="[18.12.0]" />
     <PackageVersion Include="xunit.v3" Version="[4.0.3]" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="[4.0.1]" />

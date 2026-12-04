@@ -14,9 +14,14 @@ public sealed class ScenarioRunner(OpRegistry ops)
     /// <summary>
     /// Resets the SDK, applies <c>config</c>, queues <c>replies</c> on a fresh <see cref="MockLlmHandler"/>, runs
     /// <c>steps</c>, then checks every event against the schema and the normalised events against <c>expected</c>.
-    /// Throws <see cref="InvalidOperationException"/> listing every difference. It does not consult <see cref="Applicability"/>.
+    /// Throws <see cref="InvalidOperationException"/> listing every difference; an object <c>expected</c> goes to
+    /// <see cref="OpRegistry.UseObjectExpectation"/>, and a case without <c>expected</c> is only schema-checked. It does
+    /// not consult <see cref="Applicability"/>.
     /// </summary>
-    public async Task RunAsync(string fixture, FixtureCase c)
+    /// <param name="fixture">The fixture file name.</param>
+    /// <param name="c">The case.</param>
+    /// <returns>The raw track calls the case produced, for fixtures whose expectations are not <c>expected</c>.</returns>
+    public async Task<IReadOnlyList<RecordedTrack>> RunAsync(string fixture, FixtureCase c)
     {
         ArgumentNullException.ThrowIfNull(c);
         var json = c.Json;
@@ -38,13 +43,24 @@ public sealed class ScenarioRunner(OpRegistry ops)
         {
             foreach (var route in replies.EnumerateObject()) llm.Script(route.Name, [.. route.Value.EnumerateArray()]);
         }
+        var hasExpected = json.TryGetProperty("expected", out var expected);
+        if (hasExpected && expected.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object))
+        {
+            throw new InvalidOperationException($"{fixture} / {c.Name}: expected must be an array of events or an object");
+        }
+        var byObject = hasExpected && expected.ValueKind == JsonValueKind.Object;
+        if (byObject)
+        {
+            if (ops.ObjectExpectation is not { } handler)
+            {
+                throw new InvalidOperationException($"{fixture} / {c.Name}: expected is an object but no expectation checker is registered");
+            }
+            await handler.Begin(context, config).ConfigureAwait(false);
+        }
         if (json.TryGetProperty("steps", out var steps)) await context.RunStepsAsync(steps).ConfigureAwait(false);
 
         var events = context.Events;
         var actual = new JsonArray([.. EventNormalizer.Normalize(events, Flag(json, "per_call_content"), Flag(json, "exact_call_timing"))]);
-        var expected = json.TryGetProperty("expected", out var e) && e.ValueKind == JsonValueKind.Array
-            ? e
-            : throw new InvalidOperationException($"{fixture} / {c.Name}: expected must be an array of events");
         using var actualDocument = JsonDocument.Parse(actual.ToJsonString());
 
         var problems = new List<string>();
@@ -52,8 +68,10 @@ public sealed class ScenarioRunner(OpRegistry ops)
         {
             problems.AddRange(SchemaValidator.Errors(events[i].ToWire()).Select(error => $"[{i}] {events[i].Event} schema: {error}"));
         }
-        problems.AddRange(JsonDiff.Differences(expected, actualDocument.RootElement, Flag(json, "exact_numbers")));
-        if (problems.Count == 0) return;
+        problems.AddRange(byObject
+            ? ops.ObjectExpectation!.Value.Check(context, expected)
+            : hasExpected ? JsonDiff.Differences(expected, actualDocument.RootElement, Flag(json, "exact_numbers")) : []);
+        if (problems.Count == 0) return events;
 
         var message = new StringBuilder($"{fixture} / {c.Name}");
         if (json.TryGetProperty("description", out var description)) message.Append(": ").Append(description.GetString());
