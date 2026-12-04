@@ -8,6 +8,7 @@
   <ItemGroup>
     <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->
     <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+    <InternalsVisibleTo Include="RudderStack.AI.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/RudderStack.AI/RudderStack.AI.csproj" />

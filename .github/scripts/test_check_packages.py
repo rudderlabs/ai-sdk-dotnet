@@ -191,10 +191,17 @@ class NupkgTests(unittest.TestCase):
         self.pack("RudderStack.AI", "1.2.3", ("System.Text.Json", "8.0.5"))
         self.pack("RudderStack.AI.Extra", "1.2.4")
         problems = self.problems()
-        self.assertEqual(len(problems), 3, problems)
+        self.assertEqual(len(problems), 4, problems)
         self.assertTrue(problems[0].startswith("RudderStack.AI: unexpected dependency System.Text.Json 8.0.5"), problems[0])
         self.assertEqual(problems[1], "no package for src project RudderStack.AI.OpenAI")
-        self.assertEqual(problems[2], "packages have different versions: 1.2.3, 1.2.4")
+        self.assertEqual(problems[2], "unexpected package RudderStack.AI.Extra: no src project builds it")
+        self.assertEqual(problems[3], "packages have different versions: 1.2.3, 1.2.4")
+
+    def test_extra_package_at_the_same_version(self):
+        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0, 3.0.0)"))
+        self.pack("RudderStack.AI.InternalProbe", "1.2.3")
+        self.assertEqual(self.problems(), ["unexpected package RudderStack.AI.InternalProbe: no src project builds it"])
 
 
 if __name__ == "__main__":

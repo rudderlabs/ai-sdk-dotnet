@@ -11,6 +11,32 @@ public class TestKitTests
     private static readonly string Uuid1 = Guid.NewGuid().ToString();
     private static readonly string Uuid2 = Guid.NewGuid().ToString();
 
+    // --- JsonDiff
+
+    [Theory]
+    [InlineData("0", "0.0", true)]
+    [InlineData("0", "-0", true)]
+    [InlineData("1e2", "100", true)]
+    [InlineData("1.50", "15e-1", true)]
+    [InlineData("100", "1E+2", true)]
+    [InlineData("0.00000008", "0.000000080000000000000001", false)]
+    [InlineData("100", "101", false)]
+    [InlineData("1", "-1", false)]
+    public void JsonDiff_ExactNumbersKeepPrecision(string expected, string actual, bool equal)
+    {
+        using var e = JsonDocument.Parse(expected);
+        using var a = JsonDocument.Parse(actual);
+        Assert.Equal(equal, JsonDiff.Differences(e.RootElement, a.RootElement, exactNumbers: true).Count == 0);
+    }
+
+    [Fact]
+    public void JsonDiff_ToleratesRoundingWhenNotExact()
+    {
+        using var e = JsonDocument.Parse("0.00000008");
+        using var a = JsonDocument.Parse("0.000000080000000000000001");
+        Assert.Empty(JsonDiff.Differences(e.RootElement, a.RootElement, exactNumbers: false));
+    }
+
     // --- EventNormalizer
 
     [Fact]

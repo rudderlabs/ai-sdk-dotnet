@@ -20,9 +20,10 @@ internal static class JsonDiff
         switch (expected.ValueKind, actual.ValueKind)
         {
             case (JsonValueKind.Number, JsonValueKind.Number):
-                var e = expected.GetDouble();
-                var a = actual.GetDouble();
-                if (Math.Abs(e - a) > (exact ? 0 : 1e-9 * Math.Max(1, Math.Abs(e)))) differences.Add(Difference(path, expected, actual));
+                var different = exact
+                    ? Canonical(expected.GetRawText()) != Canonical(actual.GetRawText())
+                    : Math.Abs(expected.GetDouble() - actual.GetDouble()) > 1e-9 * Math.Max(1, Math.Abs(expected.GetDouble()));
+                if (different) differences.Add(Difference(path, expected, actual));
                 return;
             case (JsonValueKind.Array, JsonValueKind.Array):
                 var length = expected.GetArrayLength();
@@ -50,6 +51,32 @@ internal static class JsonDiff
                 if (Text(expected) != Text(actual)) differences.Add(Difference(path, expected, actual));
                 return;
         }
+    }
+
+    // The raw JSON number as sign + significant digits + exponent, so 0, 0.0, -0 and 1e2 == 100 compare
+    // equal without rounding through double.
+    private static string Canonical(string raw)
+    {
+        var negative = raw[0] == '-';
+        var body = negative ? raw[1..] : raw;
+        var exponent = 0L;
+        var at = body.IndexOfAny(['e', 'E']);
+        if (at >= 0)
+        {
+            exponent = long.Parse(body[(at + 1)..], System.Globalization.CultureInfo.InvariantCulture);
+            body = body[..at];
+        }
+        var dot = body.IndexOf('.');
+        if (dot >= 0)
+        {
+            exponent -= body.Length - dot - 1;
+            body = body.Remove(dot, 1);
+        }
+        body = body.TrimStart('0');
+        var trimmed = body.TrimEnd('0');
+        if (trimmed.Length == 0) return "0";
+        exponent += body.Length - trimmed.Length;
+        return $"{(negative ? "-" : "")}{trimmed}e{exponent}";
     }
 
     private static string Difference(string path, JsonElement expected, JsonElement actual) =>
