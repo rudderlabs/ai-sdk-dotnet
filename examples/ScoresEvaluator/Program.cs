@@ -25,10 +25,14 @@ var evaluator = new EvaluatorOptions
         var verdict = await host.Chat.CompleteAsync(
             new JsonArray(ChatApi.Message("user", $"Is this answer to a shop customer helpful? Reply with exactly one of: unhelpful, helpful.\nMessage: {answer}")),
             ct: ct);
+        var label = verdict.Text.Trim();
+        if (label.Equals("unhelpful", StringComparison.OrdinalIgnoreCase)) label = "unhelpful";
+        else if (label.Equals("helpful", StringComparison.OrdinalIgnoreCase)) label = "helpful";
+        else return [concise];
         var helpful = new Score
         {
             EvaluationName = "helpfulness",
-            ScoreLabel = verdict.Text.Contains("unhelpful", StringComparison.OrdinalIgnoreCase) ? "unhelpful" : "helpful",
+            ScoreLabel = label,
             Evaluator = "model",
         };
         return [concise, helpful];
@@ -43,16 +47,13 @@ RudderStackAI.Configure(o =>
 });
 host.Script(
     Replies.Text("chatcmpl-1", "Standard shipping usually takes 3 to 5 business days.", 30, 12),
-    Replies.Text("chatcmpl-judge", "helpful", 40, 2));
+    Replies.Text("chatcmpl-judge", "  HeLpFuL\n", 40, 2));
 
 const string userId = "user_42";
 const string anonymousId = "3f2b8c1e-7a4d-4e9b-b6c5-0d1e2f3a4b5c";
 var conversationId = Guid.NewGuid().ToString();
 const string question = "How long does standard shipping usually take?";
-var exitCode = 0;
-try
-{
-    var interactionId = await RudderStackAI.RunInteractionAsync(
+Task<string> AnswerAsync() => RudderStackAI.RunInteractionAsync(
         new InteractionOptions { UserId = userId, AnonymousId = anonymousId, ConversationId = conversationId, Feature = "scores_example", PromptText = question },
         async interaction =>
         {
@@ -62,6 +63,11 @@ try
             interaction.End(new EndOptions { ResponseText = result.Text });
             return interaction.Id;
         });
+
+var exitCode = 0;
+try
+{
+    var interactionId = await AnswerAsync();
 
     // Later, from your review tool: a support agent rates the answer 4 of 5.
     RudderStackAI.TrackScore(new TrackScoreOptions
@@ -96,4 +102,21 @@ host.Check(Score("concise") is { } c && c.Str("score_label") == "pass" && c.Str(
 host.Check(Score("helpfulness") is { } h && h.Str("score_label") == "helpful" && h.Str("evaluator") == "model", "helpfulness: helpful, model");
 host.Check(Score("agent_review") is { } a && a.Num("score_value") == 4 && a.Str("evaluator") == "human" && a.Str("explanation") is not null, "agent_review: 4, human, explanation captured");
 host.Check(answerEvent.Count != 1 || scores.All(s => s.Str("interaction_id") == answerEvent[0].Str("interaction_id")), "every score joins the answer's interaction_id");
+
+if (!host.Live)
+{
+    foreach (var (verdict, expectedLabel) in new[] { ("  UnHeLpFuL\n", "unhelpful"), ("I cannot assess this answer.", null) })
+    {
+        host.Script(
+            Replies.Text("chatcmpl-check", "Standard shipping usually takes 3 to 5 business days.", 30, 12),
+            Replies.Text("chatcmpl-judge-check", verdict, 40, 2));
+        var interactionId = await AnswerAsync();
+        await host.FlushAsync();
+        var turnScores = host.EventsNamed("ai_interaction_scored").Where(s => s.Str("interaction_id") == interactionId).ToArray();
+        host.Check(turnScores.Count(s => s.Str("evaluator") == "code") == 1, "the code score survives every judge verdict");
+        var modelScores = turnScores.Where(s => s.Str("evaluator") == "model").ToArray();
+        host.Check(expectedLabel is null ? modelScores.Length == 0 : modelScores.Length == 1 && modelScores[0].Str("score_label") == expectedLabel,
+            $"judge reply '{verdict.Trim()}': only an explicit allowed label sends a model score");
+    }
+}
 return host.Finish(exitCode);

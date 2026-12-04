@@ -59,7 +59,6 @@ catch (Exception ex)
 }
 
 await host.FlushAsync();
-if (host.Live && exitCode == 0) Console.WriteLine("Sent ai_user_prompt_created and ai_response_received");
 
 var responses = host.EventsNamed("ai_response_received");
 host.Check(host.EventsNamed("ai_user_prompt_created").Count == 1 && responses.Count == 1, "one prompt and one response event");
@@ -72,4 +71,4 @@ if (responses.Count == 1)
     // 40 * 0.4 / 1e6 + 12 * 1.6 / 1e6
     host.Check(Math.Abs((r.Num("total_cost_usd") ?? -1) - 0.0000352) < 1e-12, "total_cost_usd comes from the registered price");
 }
-return host.Finish(exitCode);
+return host.Finish(exitCode, "Sent ai_user_prompt_created and ai_response_received");

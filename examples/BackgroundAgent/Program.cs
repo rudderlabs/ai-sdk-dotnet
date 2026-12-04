@@ -40,8 +40,6 @@ try
                 Console.WriteLine($"draft {draft.Id}: {update}");
             });
         });
-    // RunTaskAsync flushed the RudderStack client when the top-level task ended, so a worker can exit right away.
-    Console.WriteLine("Sent ai_response_received for alert-triage and draft-status-update");
 }
 catch (Exception ex)
 {
@@ -66,4 +64,4 @@ if (triageEvent is not null && draftEvent is not null)
     host.Check(draftEvent.Str("trigger_source") == "agent", "the sub-agent's trigger_source is agent");
     host.Check(triageEvent.Num("total_cost_usd") is > 0, "the registered price gives a cost");
 }
-return host.Finish(exitCode);
+return host.Finish(exitCode, "Sent ai_response_received for alert-triage and draft-status-update");
