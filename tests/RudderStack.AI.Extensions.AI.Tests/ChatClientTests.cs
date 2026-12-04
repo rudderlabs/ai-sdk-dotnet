@@ -628,6 +628,44 @@ public sealed class ChatClientTests : IDisposable
     }
 
     [Fact]
+    public async Task ChatClient_ToolResultAsJsonText_WithSuccessfulFalse_CountsAsAnApiError()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", ToolCallReply("c1", "call_1", "lookup_order"), Text("c2", "sorry"));
+        var client = OpenAiOver(llm).AsBuilder().UseRudderStack().Build();
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u", ToolBreakdown = true }, async _ =>
+        {
+            await client.GetResponseAsync("hi", cancellationToken: Ct);
+            var result = new FunctionResultContent("call_1", """{"successful":false,"error":"nope"}""");
+            await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi"), new ChatMessage(ChatRole.Tool, [result])], cancellationToken: Ct);
+        });
+
+        Assert.Equal(1, (long)recorder.Response()["tool_breakdown"]![0]!["error_count"]!);
+    }
+
+    [Fact]
+    public async Task ChatClientStream_CancelledAfterReportedCost_RecordsNoCost()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Stream("c1",
+            Delta("""{"role":"assistant","content":"Hel"}""") + ""","usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"cost":0.5}""",
+            Delta("""{"content":"lo"}"""), Delta("{}", "stop"), UsageChunk));
+        var client = Tracked(llm);
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) break;
+        });
+
+        var p = recorder.Response();
+        Assert.Equal("cancelled", (string?)p["error_type"]);
+        Assert.False(p.ContainsKey("total_cost_usd"));
+    }
+
+    [Fact]
     public async Task ChatClient_ResponseToolCallBinaryArguments_NotSent()
     {
         var recorder = Configure(o =>
