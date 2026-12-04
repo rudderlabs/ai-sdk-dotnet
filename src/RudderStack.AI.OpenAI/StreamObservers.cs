@@ -64,7 +64,7 @@ internal abstract class StreamObserver : ISseObserver
         string? failure;
         lock (gate)
         {
-            hide = !finished && Handle(name, data);
+            hide = finished ? HidesAfterFinish(data) : Handle(name, data);
             failure = pendingError;
         }
         // App code (hooks, analytics) runs outside the lock.
@@ -101,6 +101,9 @@ internal abstract class StreamObserver : ISseObserver
             }
         }
     }
+
+    // Once the interaction has ended nothing more is recorded, but a chunk the SDK injected stays hidden from the app.
+    protected virtual bool HidesAfterFinish(string data) => false;
 
     // Under the observer's lock, so it runs no app code; true hides the event from the app.
     protected abstract bool Handle(string? name, string data);
@@ -301,6 +304,20 @@ internal sealed class ChatStreamObserver : StreamObserver
             }
             // Hides the usage-only chunk the integration asked for, so the app sees what it requested.
             return injected && choices.Count == 0 && usage.IsObject();
+        }
+    }
+
+    protected override bool HidesAfterFinish(string data)
+    {
+        if (!injected) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(data);
+            return !document.RootElement.Has("error") && !document.RootElement.P("choices").Items().Any() && document.RootElement.P("usage").IsObject();
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 }
