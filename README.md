@@ -70,7 +70,9 @@ var response = await RudderStackAI.RunInteractionAsync(
     _ => client.GetResponseAsync("Where is my order?"));
 ```
 
-`UseRudderStack` takes an optional `Action<RudderStackChatClientOptions>` (`Provider`, `Analytics`, `CallPurpose`, `FallbackUsed`, `Byok`). Placed before `UseFunctionInvocation()`, it sees only the outer call, not each model call of the loop.
+`UseRudderStack` takes an optional `Action<RudderStackChatClientOptions>` (`Provider`, `Analytics`, `CallPurpose`, `FallbackUsed`, `Byok`). Placed outside `UseFunctionInvocation()`, it records the whole tool loop as one call, and a wrapped client called from a tool runs untracked.
+
+To label each answer with a model, use `ClassifierOptions.FromChatClient(client, "model-name", intents: [...])` as `AIOptions.Classifier`.
 
 ## Integrations and limits
 
@@ -80,14 +82,14 @@ var response = await RudderStackAI.RunInteractionAsync(
 | Microsoft.Extensions.AI `IChatClient` | `RudderStack.AI.Extensions.AI` | `UseRudderStack` on a `ChatClientBuilder` |
 | Anything else | `RudderStack.AI` | `RecordCall` and `RecordToolCall` on the interaction |
 
-The .NET SDK has no wrappers for the Anthropic, Google Gen AI, Bedrock, LangChain, OpenAI Agents or Claude Agent SDKs, no MCP server wrapper and no OpenTelemetry exporter. Other limits, each with its reason, are in [integrations](docs/integrations.md#platform-limits). Two matter most:
+Anthropic, Google Gen AI and Bedrock have no direct wrapper: not supported yet; use an `IChatClient` adapter. There are also no LangChain, OpenAI Agents or Claude Agent SDK integrations, no MCP server wrapper and no OpenTelemetry exporter. Other limits, each with its reason, are in [integrations](docs/integrations.md#platform-limits). Two matter most:
 
 - The SDK is not trim or Native AOT compatible. It uses reflection-based JSON serialization of captured values.
 - A span event's `messageId` is a random GUID, not the `<trace_id>-<span_id>` of the other SDKs, because RudderAnalytics for .NET cannot set a message ID.
 
 ## Examples
 
-Runnable apps are in [`examples/`](examples/README.md).
+Sixteen runnable apps are listed in [`examples/README.md`](examples/README.md): core API, OpenAI, Azure OpenAI, OpenRouter, `IChatClient`, streaming failures, retries and ASP.NET Core.
 
 ## Docs
 

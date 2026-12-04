@@ -141,7 +141,7 @@ No prices ship with the SDK: list prices change and contracts differ. Cost is re
 ```csharp
 RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 {
-    ["gpt-4.1-mini"] = new ModelPrice(InputPerMillion: 0.4, OutputPerMillion: 1.6, CacheReadPerMillion: 0.1),
+    ["gpt-4.1-mini"] = new ModelPrice(InputPerMillion: 0.4m, OutputPerMillion: 1.6m, CacheReadPerMillion: 0.1m),
 });
 ```
 
