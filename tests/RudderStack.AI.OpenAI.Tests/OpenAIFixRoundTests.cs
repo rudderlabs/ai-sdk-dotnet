@@ -244,4 +244,34 @@ public sealed class OpenAIFixRoundTests : IDisposable
         var p = await rig.ResponseAsync();
         Assert.Equal("success", (string?)p["response_status"]);
     }
+
+    private static ChatStreamObserver NewObserver(Interaction interaction) =>
+        new(new TrackedCall { Interaction = interaction, Ephemeral = false, Provider = "openai", Options = new RudderStackOpenAIOptions(), IsChat = true, Streamed = true }, default, injected: false);
+
+    [Fact]
+    public async Task OpenAIStream_EndBeforeRemoveHookIsSet_StillRecordsTheCall()
+    {
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var observer = NewObserver(interaction);
+        // The window of the constructor: the hook is live but its remover is not stored yet.
+        typeof(StreamObserver).GetField("removeHook", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(observer, null);
+        observer.OnEvent(null, Chunk("Hi"));
+        interaction.End();
+        await RudderStackAI.FlushAsync();
+        var p = await rig.ResponseAsync();
+        Assert.Equal("cancelled", (string?)p["error_type"]);
+    }
+
+    [Fact]
+    public async Task OpenAIStream_ErrorHandledBeforeConcurrentEnd_RecordsTheErrorType()
+    {
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var observer = NewObserver(interaction);
+        // The error event is noted; an end reaching Finish before the error's own Finish must not turn it into a cancel.
+        typeof(StreamObserver).GetField("pendingError", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(observer, "server_error");
+        interaction.End();
+        await RudderStackAI.FlushAsync();
+        var p = await rig.ResponseAsync();
+        Assert.Equal("server_error", (string?)p["error_type"]);
+    }
 }
