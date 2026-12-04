@@ -23,6 +23,9 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
 
     internal SdkSpan? Span { get; init; }
 
+    /// <summary>Releases the interaction's open-stream count of a streamed call (see <c>Interaction.StreamOpened</c>).</summary>
+    internal Action? CloseStream { get; set; }
+
     internal string? Provider { get; init; }
 
     internal string? DefaultModel { get; init; }

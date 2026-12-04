@@ -8,7 +8,10 @@
 
 The shared `openai.chat` conformance cases run through the real OpenAI client's `AsIChatClient()` and `UseRudderStack()`. The cases that cannot pass, because `IChatClient` or the OpenAI .NET client does not expose a field, are listed with the field and the reason in [`tests/RudderStack.AI.Extensions.AI.Tests/meai-limits.json`](../tests/RudderStack.AI.Extensions.AI.Tests/meai-limits.json); the test fails when a listed case starts to pass. In short:
 
-- Gateway fields (the `x-litellm-*` headers, `usage.cost`, a served-model alias) are not exposed, so gateway calls keep the requested model and no reported cost.
-- An SSE `error` event mid-stream is ignored by the OpenAI .NET client, so such a stream looks complete.
-- A refusal finish reason, extra choices (`n > 1`) and a streamed refusal as first token are not exposed.
-- A network timeout of the OpenAI .NET client is a plain cancellation: the call is recorded as `timeout`, the answer as `cancelled`.
+- Gateway headers (`x-litellm-*`): `IChatClient` does not expose response headers, so the cost and served model a gateway reports there are lost. `usage.cost` in the body is read, so a gateway that reports cost in the body is priced.
+- A rejected `stream_options.include_usage`: the OpenAI wrapper retries without it, but the Microsoft.Extensions.AI OpenAI adapter always sends it and has no such retry, so the 400 reaches the app.
+- A custom (non-function) tool call: the OpenAI .NET client throws, so the response never reaches the middleware.
+- A streamed tool call without an ID: the Microsoft.Extensions.AI OpenAI adapter throws (`FunctionCallContent` needs a call ID).
+- Cut-off streamed tool arguments (invalid JSON): the adapter parses them itself, so they reach the middleware as no arguments.
+
+Raw SSE `error` events, refusals and tool calls from additional choices are read from the raw OpenAI chunks and recorded.

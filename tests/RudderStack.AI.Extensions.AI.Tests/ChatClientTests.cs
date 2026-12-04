@@ -70,6 +70,31 @@ public sealed class ChatClientTests : IDisposable
     }
 
     [Fact]
+    public async Task ChatClientStream_ReturnedAfterFirstRead_DrainedAfterHandler_RecordsSuccessWithUsage()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Stream("c1", Delta("""{"role":"assistant","content":"Hel"}"""), Delta("""{"content":"lo"}"""), Delta("{}", "stop"), UsageChunk));
+        var client = Tracked(llm);
+
+        var enumerator = await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            var e = client.GetStreamingResponseAsync("hi", cancellationToken: Ct).GetAsyncEnumerator(Ct);
+            Assert.True(await e.MoveNextAsync());
+            return e;
+        });
+        while (await enumerator.MoveNextAsync()) { }
+        await enumerator.DisposeAsync();
+
+        var p = recorder.Response();
+        Assert.Equal(1, (long)p["llm_call_count"]!);
+        Assert.Equal("success", (string?)p["response_status"]);
+        Assert.False(p.ContainsKey("error_type"));
+        Assert.NotNull(p["total_tokens"]);
+        Assert.Single(recorder.Named("ai_response_received"));
+    }
+
+    [Fact]
     public async Task ChatClient_OutsideInteraction_EachCallOwnAnswer()
     {
         var recorder = Configure();
