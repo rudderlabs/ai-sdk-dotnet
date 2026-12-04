@@ -14,6 +14,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="RudderStack.AI.TestKit" />
     <InternalsVisibleTo Include="RudderStack.AI.Tests" />
+    <InternalsVisibleTo Include="RudderStack.AI.Extensions.AI" />
+    <InternalsVisibleTo Include="RudderStack.AI.Extensions.AI.Tests" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />

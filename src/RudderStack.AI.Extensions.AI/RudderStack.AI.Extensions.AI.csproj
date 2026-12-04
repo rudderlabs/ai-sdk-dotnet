@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>RudderStack.AI.Extensions.AI</PackageId>
+    <RootNamespace>RudderStack.AI.Extensions.AI</RootNamespace>
+    <Description>RudderStack AI events for Microsoft.Extensions.AI: IChatClient middleware that reports every model call.</Description>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../RudderStack.AI/RudderStack.AI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RudderStack.AI.Extensions.AI.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../RudderStack.AI/packageIcon.png" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

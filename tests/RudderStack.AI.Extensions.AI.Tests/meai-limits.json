@@ -1,0 +1,104 @@
+[
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_usage_param_rejected",
+    "field": "stream_options",
+    "reason": "The OpenAI wrapper retries a rejected stream_options.include_usage without it; the Microsoft.Extensions.AI OpenAI adapter always sends it and has no such retry, so the 400 reaches the app"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_tool_then_error",
+    "field": "error_type",
+    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_usage_then_error",
+    "field": "error_type",
+    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "per_call_content_openai_chat_stream_error",
+    "field": "error_type",
+    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "per_call_content_openai_chat_stream_error_partial_arguments",
+    "field": "error_type",
+    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_error_wrapped_twice",
+    "field": "error_type",
+    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_timeout",
+    "field": "response_status",
+    "reason": "The OpenAI .NET client's network timeout is a plain TaskCanceledException, which the core classifies as a cancellation: a deadline cannot be told from a cancel by the exception alone (the call itself is recorded as timeout)"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "gateway_openrouter_reported_cost",
+    "field": "cost_usd",
+    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "gateway_openrouter_stream_final_usage_chunk",
+    "field": "cost_usd",
+    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "gateway_litellm_proxy_headers",
+    "field": "cost_usd",
+    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "gateway_litellm_proxy_stream_usage_cost",
+    "field": "cost_usd",
+    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_custom_tool_streamed_args",
+    "field": "tool_call",
+    "reason": "The OpenAI .NET client throws on a custom (non-function) tool call, so the response never reaches the middleware"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_tool_no_id_wrapped_twice",
+    "field": "tool_call_id",
+    "reason": "A streamed tool call without an ID makes the Microsoft.Extensions.AI OpenAI adapter throw (FunctionCallContent needs a call ID)"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "per_call_content_openai_chat_media",
+    "field": "input_messages",
+    "reason": "IChatClient has no content part for OpenAI's input_audio and file parts, and the test driver cannot build image data from the fixture's placeholder base64"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_structured_refusal",
+    "field": "finish_reason",
+    "reason": "The adapter maps a refusal to ChatFinishReason.Stop; the refusal finish reason is not exposed"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_multi_choice",
+    "field": "tool_call_count",
+    "reason": "ChatResponse carries only the first choice, so tool calls of the other choices are not seen"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "openai_chat_stream_refusal",
+    "field": "time_to_first_token_ms",
+    "reason": "The adapter does not surface a streamed refusal delta as content, so there is no first token"
+  }
+]

@@ -9,21 +9,30 @@
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="[18.12.0]" />
     <PackageVersion Include="xunit.v3" Version="[4.0.3]" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="[4.0.1]" />
+    <!-- Test-only: the real OpenAI client and its IChatClient adapter drive the middleware tests. -->
+    <PackageVersion Include="OpenAI" Version="[2.15.0]" />
     <!-- Transport: a range with a tested floor (Global Constraints). -->
     <PackageVersion Include="RudderAnalytics" Version="[2.0.3, 3.0.0)" />
+    <!-- ChatClientBuilder (UseRudderStack) lives in Microsoft.Extensions.AI; it brings the Abstractions. -->
+    <PackageVersion Include="Microsoft.Extensions.AI" Version="[10.3.0, 12.0.0)" />
+    <!-- Test-only, but a range: the adapter must match the Microsoft.Extensions.AI release under test (mixed majors fail at load time). -->
+    <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="[10.3.0, 12.0.0)" />
   </ItemGroup>
   <!--
     CI's deps job pins the provider and transport ranges above for every project: ProviderVersions=floor
     to each range's lower bound, latest to the newest version tested, recorded here.
   -->
   <PropertyGroup>
-    <ProviderPackages>RudderAnalytics</ProviderPackages>
+    <ProviderPackages>RudderAnalytics;Microsoft.Extensions.AI;Microsoft.Extensions.AI.OpenAI</ProviderPackages>
     <RudderAnalyticsLatest>2.0.3</RudderAnalyticsLatest>
+    <MicrosoftExtensionsAILatest>11.0.1</MicrosoftExtensionsAILatest>
   </PropertyGroup>
   <ItemGroup Condition="'$(ProviderVersions)' == 'floor'">
     <PackageVersion Update="$(ProviderPackages)" Version="[$([System.String]::Copy('%(Version)').Split(',')[0].TrimStart('[').TrimStart('(').Trim())]" />
   </ItemGroup>
   <ItemGroup Condition="'$(ProviderVersions)' == 'latest'">
     <PackageVersion Update="RudderAnalytics" Version="[$(RudderAnalyticsLatest)]" />
+    <PackageVersion Update="Microsoft.Extensions.AI" Version="[$(MicrosoftExtensionsAILatest)]" />
+    <PackageVersion Update="Microsoft.Extensions.AI.OpenAI" Version="[$(MicrosoftExtensionsAILatest)]" />
   </ItemGroup>
 </Project>
