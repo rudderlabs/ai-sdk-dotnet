@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Builds against the packed .nupkg files in artifacts/, never project references, so it sees the
+    public API as apps do (ci.yml pack job). Not in the solution: run `dotnet pack` first.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <!-- A fresh pack changes the package hash, so a lock file would never match. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="RudderStack.AI" Version="[$(Version)]" />
+  </ItemGroup>
+</Project>

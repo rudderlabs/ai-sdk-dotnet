@@ -1,0 +1,768 @@
+{
+  "fixture_version": 2,
+  "description": "Built-in masking of opt-in text fields (prompt_text, response_text, action_details.feedback_text, intent_summary) and of span content. Each SDK's built-in masking must turn every input into its expected output exactly. `rules` lists the rules in application order: `pattern` is the exact regular expression source both SDKs compile (no flags; applied globally, left to right, without overlaps); every match is replaced by `tokens[token]` unless `check` names a validation the match must pass (luhn: Luhn checksum; card_trailing_group: the match ends in a space or hyphen and a group of one or two digits, and at least 13 digits before that separator pass the Luhn checksum (the whole match is replaced); ipv6: 8 groups, or fewer with one `::`; phone: 10-12 digits, 9-15 after a leading +; ssn: area not 000/666/900-999, group not 00, serial not 0000; iban: 15-34 alphanumerics without spaces and ISO 7064 mod-97 == 1); with `keep_group: 1` only the text after capture group 1 is replaced. Each rule runs over the previous rule's output, so the first rule to match a span wins. Text longer than 32000 code points is not masked: the field is withheld (`expected: null`). A case with `repeat: n` means input and expected are each repeated n times. Masking also sees through format characters and compatibility forms. The folded view of a text drops every code point listed in `format_characters` (Unicode 17.0 category Cf) and replaces every other code point with that code point's own NFKC form (one code point at a time, so nothing composes across characters). When the folded view differs from the text, the rules run as above twice, independently: over the text and over its folded view. Each view's final replacements are mapped to the text's code points: a replacement covers the code point its first character came from through the one its last character came from, format characters between them included (a replacement that covers part of one code point's NFKC form covers that whole code point). Replacements that overlap, from either view, merge, and the merged span takes the token of the part that starts first (ties: the one that ends last, then the text's own view). The output is the text with each span replaced by its token; everything else keeps the text's own characters, so nothing the text's own view masks is left unmasked and unmasked text is never changed. NFKC comes from the runtime's Unicode tables, so a character newer than those tables is not folded. Names and postal addresses are not caught.",
+  "tokens": {
+    "email": "[email]",
+    "phone": "[phone]",
+    "card": "[card]",
+    "ip": "[ip]",
+    "secret": "[secret]",
+    "ssn": "[ssn]",
+    "iban": "[iban]"
+  },
+  "cases": [
+    {
+      "name": "email_plain",
+      "input": "Contact me at jane.doe+billing@example.co.uk please.",
+      "expected": "Contact me at [email] please."
+    },
+    {
+      "name": "email_in_url",
+      "input": "https://app.example.com/reset?email=bob@corp.io&x=1",
+      "expected": "https://app.example.com/reset?email=[email]&x=1"
+    },
+    {
+      "name": "email_unicode",
+      "input": "Écrivez à josé.núñez@exemple.fr ou à 李@例子.中国",
+      "expected": "Écrivez à [email] ou à [email]"
+    },
+    {
+      "name": "email_trailing_period",
+      "input": "mailto:ops@example.com.",
+      "expected": "mailto:[email]."
+    },
+    {
+      "name": "phone_us",
+      "input": "Call (555) 123-4567 or 555-987-6543.",
+      "expected": "Call [phone] or [phone]."
+    },
+    {
+      "name": "phone_international",
+      "input": "UK office: +44 20 7946 0958, India +91 98765 43210",
+      "expected": "UK office: [phone], India [phone]"
+    },
+    {
+      "name": "phone_e164",
+      "input": "+14155550123",
+      "expected": "[phone]"
+    },
+    {
+      "name": "phone_unicode_neighbours",
+      "input": "Ünïcödé text 😀 with +1 415 555 0123 ✓",
+      "expected": "Ünïcödé text 😀 with [phone] ✓"
+    },
+    {
+      "name": "not_phone_dates_times_versions",
+      "input": "Released 2026-10-13 at 12:30:45, version 1.2.3, build 20261013.",
+      "expected": "Released 2026-10-13 at 12:30:45, version 1.2.3, build 20261013."
+    },
+    {
+      "name": "card_luhn_valid",
+      "input": "Card 4111 1111 1111 1111 exp 12/29, or 4111-1111-1111-1111, or 4111111111111111",
+      "expected": "Card [card] exp 12/29, or [card], or [card]"
+    },
+    {
+      "name": "card_amex",
+      "input": "Amex 3782 822463 10005",
+      "expected": "Amex [card]"
+    },
+    {
+      "name": "card_not_luhn_left_alone",
+      "input": "Order 1234 5678 9012 3456 shipped",
+      "expected": "Order 1234 5678 9012 3456 shipped"
+    },
+    {
+      "name": "long_digit_run_left_alone",
+      "input": "Tracking 12345678901234567890123",
+      "expected": "Tracking 12345678901234567890123"
+    },
+    {
+      "name": "ipv4",
+      "input": "Server 10.0.0.12:8080 and client 192.168.1.254",
+      "expected": "Server [ip]:8080 and client [ip]"
+    },
+    {
+      "name": "not_ipv4",
+      "input": "Version 1.2.3.4.5 and 256.1.1.1 and 999.10.10.10",
+      "expected": "Version 1.2.3.4.5 and 256.1.1.1 and 999.10.10.10"
+    },
+    {
+      "name": "ipv6",
+      "input": "Client 2001:db8:85a3::8a2e:370:7334, fe80::1, ::1 and 2001:0db8:0000:0000:0000:ff00:0042:8329",
+      "expected": "Client [ip], [ip], [ip] and [ip]"
+    },
+    {
+      "name": "not_ipv6",
+      "input": "Meet at 10:30 or 10:30:15, MAC 00:1A:2B:3C:4D:5E, std::vector",
+      "expected": "Meet at 10:30 or 10:30:15, MAC 00:1A:2B:3C:4D:5E, std::vector"
+    },
+    {
+      "name": "secret_openai_anthropic",
+      "input": "key sk-proj-AbCdEf0123456789xyzXYZ and sk-ant-api03-AbCdEf0123456789_-xyz",
+      "expected": "key [secret] and [secret]"
+    },
+    {
+      "name": "secret_needs_token_boundary",
+      "input": "task-abcdefghijklmnopqrstu is a slug; risk-free",
+      "expected": "task-abcdefghijklmnopqrstu is a slug; risk-free"
+    },
+    {
+      "name": "secret_slack_github_aws",
+      "input": "xoxb-1234567890-abcdefghij ghp_0123456789abcdefghijABCDEFGHIJ012345 AKIAIOSFODNN7EXAMPLE",
+      "expected": "[secret] [secret] [secret]"
+    },
+    {
+      "name": "secret_jwt",
+      "input": "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "expected": "token=[secret]"
+    },
+    {
+      "name": "secret_bearer",
+      "input": "Authorization: Bearer abcdef0123456789ABCDEF.ghij",
+      "expected": "Authorization: [secret]"
+    },
+    {
+      "name": "bearer_word_left_alone",
+      "input": "The bearer of bad news",
+      "expected": "The bearer of bad news"
+    },
+    {
+      "name": "overlap_first_rule_wins",
+      "input": "sk-abcdefghijklmnop1234@example.com",
+      "expected": "[secret]@example.com"
+    },
+    {
+      "name": "overlap_email_with_ip_host",
+      "input": "http://admin@192.168.0.1/ and mail ops@10.0.0.1",
+      "expected": "http://admin@[ip]/ and mail ops@[ip]"
+    },
+    {
+      "name": "mixed",
+      "input": "I'm Jane (jane@acme.com, +1 415 555 0123), card 5555 5555 5555 4444, from 203.0.113.9",
+      "expected": "I'm Jane ([email], [phone]), card [card], from [ip]"
+    },
+    {
+      "name": "names_not_caught",
+      "input": "My name is Jane Doe and I live at 12 Baker Street",
+      "expected": "My name is Jane Doe and I live at 12 Baker Street"
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "expected": ""
+    },
+    {
+      "name": "secret_stripe",
+      "input": "live sk_live_FAKE0000example and rk_test_FAKE0000example here",
+      "expected": "live [secret] and [secret] here"
+    },
+    {
+      "name": "not_stripe",
+      "input": "pk_live_abcdefghij1234 is publishable; sk_live_short; mask_live_abcdefghijkl",
+      "expected": "pk_live_abcdefghij1234 is publishable; sk_live_short; mask_live_abcdefghijkl"
+    },
+    {
+      "name": "secret_google",
+      "input": "key AIzaSyD-1234567890abcdefghijklmnopqrstu end",
+      "expected": "key [secret] end"
+    },
+    {
+      "name": "secret_pem_private_key",
+      "input": "key:\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\nVTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK\n-----END RSA PRIVATE KEY-----\nthanks",
+      "expected": "key:\n[secret]\nthanks"
+    },
+    {
+      "name": "secret_pem_private_key_unterminated",
+      "input": "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\nVTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK\n",
+      "expected": "[secret]"
+    },
+    {
+      "name": "pem_public_key_kept",
+      "input": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----",
+      "expected": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----"
+    },
+    {
+      "name": "secret_google_oauth_token",
+      "input": "Authorization header was ya29.a0AfH6SMBx3kL9qZ_tR-7vWm2nYpQ8sJdKfE and ya29.short stays",
+      "expected": "Authorization header was [secret] and ya29.short stays"
+    },
+    {
+      "name": "not_google",
+      "input": "AIzaShort and AIzaSyD-1234567890abcdefghijklmnopqrstuvwxyz",
+      "expected": "AIzaShort and AIzaSyD-1234567890abcdefghijklmnopqrstuvwxyz"
+    },
+    {
+      "name": "secret_url_password",
+      "input": "postgres://admin:S3cret!@db.example.com:5432/app and redis://:hunter22@cache:6379",
+      "expected": "postgres://admin:[secret]@db.example.com:5432/app and redis://:[secret]@cache:6379"
+    },
+    {
+      "name": "not_url_password",
+      "input": "see https://example.com:8080/path and user@example.com",
+      "expected": "see https://example.com:8080/path and [email]"
+    },
+    {
+      "name": "secret_key_value",
+      "input": "api_key=9f8e7d6c5b4a&Token: abc123def, PASSWORD = \"hunter22\" and client_secret:'s3cr3tvalue'",
+      "expected": "api_key=[secret]&Token: [secret], PASSWORD = \"[secret]\" and client_secret:'[secret]'"
+    },
+    {
+      "name": "not_key_value",
+      "input": "my password is long, token=abc, the api key; mytoken=abcdef",
+      "expected": "my password is long, token=abc, the api key; mytoken=abcdef"
+    },
+    {
+      "name": "ssn",
+      "input": "SSN 123-45-6789, also 078-05-1120",
+      "expected": "SSN [ssn], also [ssn]"
+    },
+    {
+      "name": "not_ssn",
+      "input": "000-12-3456, 666-12-3456, 900-12-3456, 123-00-4567, 123-45-0000 and 2024-10-13",
+      "expected": "000-12-3456, 666-12-3456, 900-12-3456, 123-00-4567, 123-45-0000 and 2024-10-13"
+    },
+    {
+      "name": "iban",
+      "input": "IBAN DE89 3704 0044 0532 0130 00 or GB82WEST12345698765432.",
+      "expected": "IBAN [iban] or [iban]."
+    },
+    {
+      "name": "not_iban",
+      "input": "AB12 CDEF GHIJ KLMN and DE00 1234 5678 ABCD",
+      "expected": "AB12 CDEF GHIJ KLMN and DE00 1234 5678 ABCD"
+    },
+    {
+      "name": "phone_two_groups",
+      "input": "Call 07700 900123 or 98765 43210 today",
+      "expected": "Call [phone] or [phone] today"
+    },
+    {
+      "name": "not_phone_two_groups",
+      "input": "ZIP 94105-1234, ref 12345 6789, room 2024 10135",
+      "expected": "ZIP 94105-1234, ref 12345 6789, room 2024 10135"
+    },
+    {
+      "name": "version_like_ipv4_documented",
+      "input": "Version 10.2.3.4 is out",
+      "expected": "Version [ip] is out"
+    },
+    {
+      "name": "long_run_linear",
+      "input": "a.",
+      "expected": "a.",
+      "repeat": 15000
+    },
+    {
+      "name": "size_cap_kept",
+      "input": "a",
+      "expected": "a",
+      "repeat": 32000
+    },
+    {
+      "name": "size_cap_withheld",
+      "input": "a",
+      "expected": null,
+      "repeat": 32001
+    },
+    {
+      "name": "size_cap_counts_code_points",
+      "input": "😀",
+      "expected": "😀",
+      "repeat": 16001
+    },
+    {
+      "name": "card_with_expiry",
+      "input": "Card 4111 1111 1111 1111 12/27, or 5555555555554444 08/29",
+      "expected": "Card [card]/27, or [card]/29"
+    },
+    {
+      "name": "ssn_trailing_hyphen",
+      "input": "SSN 123-45-6789- on file; part 123-45-6789-1234 is not one",
+      "expected": "SSN [ssn]- on file; part 123-45-6789-1234 is not one"
+    },
+    {
+      "name": "card_tail_shaped_like_ssn",
+      "input": "Card: 198091-698 478-36-9930-",
+      "expected": "Card: [card]-"
+    },
+    {
+      "name": "phone_tail_shaped_like_ssn",
+      "input": "+1.123-45-6789-x and +1 (415) 078-05-1120-",
+      "expected": "[phone]-x and [phone]-"
+    },
+    {
+      "name": "card_grouping_4_4_4_4",
+      "input": "Visa 4111 1111 1111 1111 or 5555-5555-5555-4444.",
+      "expected": "Visa [card] or [card]."
+    },
+    {
+      "name": "card_grouping_4_4_4_1",
+      "input": "Visa 4222 2222 2222 2 or 4111 1111 1111 11 11, exp 4222 2222 2222 2 1/27",
+      "expected": "Visa [card] or [card], exp [card]/27"
+    },
+    {
+      "name": "card_short_last_group_before_slash",
+      "input": "Visa 4222 2222 2222 2/27",
+      "expected": "Visa [card]/27"
+    },
+    {
+      "name": "card_short_group_after_card",
+      "input": "Card 4111 1111 1111 1111 12 ok",
+      "expected": "Card [card] ok"
+    },
+    {
+      "name": "card_trailing_group_needs_13_digits",
+      "input": "Ref 411111111117-12 here",
+      "expected": "Ref 411111111117-12 here"
+    },
+    {
+      "name": "card_trailing_group_after_phone",
+      "input": "Call +1 415 555 0107 12 times",
+      "expected": "Call [phone] times"
+    },
+    {
+      "name": "card_grouping_4_6_5",
+      "input": "Amex 3714 496353 98431.",
+      "expected": "Amex [card]."
+    },
+    {
+      "name": "card_grouping_4_6_4",
+      "input": "Diners 3056 930902 5904.",
+      "expected": "Diners [card]."
+    },
+    {
+      "name": "card_grouping_4_4_4_4_3",
+      "input": "Card 6011 0000 0000 0000 001.",
+      "expected": "Card [card]."
+    },
+    {
+      "name": "card_no_separators_13_to_19",
+      "input": "4222222222222, 371449635398431, 5555555555554444 and 6011000000000000001",
+      "expected": "[card], [card], [card] and [card]"
+    },
+    {
+      "name": "fold_format_pem_private_key",
+      "input": "key:\n-----BEGIN RSA PRI\u200bVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n-----END RSA PRIVATE KEY-----\nthanks",
+      "expected": "key:\n[secret]\nthanks"
+    },
+    {
+      "name": "fold_format_bearer",
+      "input": "Authorization: Bearer abcdef0123\u200c456789ABCDEF.ghij",
+      "expected": "Authorization: [secret]"
+    },
+    {
+      "name": "fold_format_jwt",
+      "input": "jwt eyJhbGciOi\u2060JIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk sent",
+      "expected": "jwt [secret] sent"
+    },
+    {
+      "name": "fold_format_openai_anthropic_key",
+      "input": "key sk-proj-AbCd\ufeffEf0123456789xyzXYZ here",
+      "expected": "key [secret] here"
+    },
+    {
+      "name": "fold_format_stripe_key",
+      "input": "live sk_live_FAKE\u00ad0000example here",
+      "expected": "live [secret] here"
+    },
+    {
+      "name": "fold_format_google_api_key",
+      "input": "key AIzaSyD-1234567890\u2062abcdefghijklmnopqrstu end",
+      "expected": "key [secret] end"
+    },
+    {
+      "name": "fold_format_google_oauth_token",
+      "input": "header ya29.a0AfH6SMBx3k\u200bL9qZ_tR-7vWm2nYpQ8sJdKfE end",
+      "expected": "header [secret] end"
+    },
+    {
+      "name": "fold_format_slack_token",
+      "input": "slack xoxb-1234\u200d567890-abcdefghij end",
+      "expected": "slack [secret] end"
+    },
+    {
+      "name": "fold_format_github_token",
+      "input": "github ghp_0123456789\udb40\udc20abcdefghijABCDEFGHIJ012345 end",
+      "expected": "github [secret] end"
+    },
+    {
+      "name": "fold_format_aws_access_key",
+      "input": "aws AKIAIOSF\u180eODNN7EXAMPLE end",
+      "expected": "aws [secret] end"
+    },
+    {
+      "name": "fold_format_url_password",
+      "input": "postgres:\u200b//admin:S3cret!@db.example.com:5432/app",
+      "expected": "postgres:\u200b//admin:[secret]@db.example.com:5432/app"
+    },
+    {
+      "name": "fold_format_key_value_secret",
+      "input": "api_\u200bkey=9f8e7d6c5b4a&pass\u00adword = \"hunter22\"",
+      "expected": "api_\u200bkey=[secret]&pass\u00adword = \"[secret]\""
+    },
+    {
+      "name": "fold_format_email",
+      "input": "Mail jane.doe@exam\u00adple.com or jane\ufeff.doe@example.com today",
+      "expected": "Mail [email] or [email] today"
+    },
+    {
+      "name": "fold_format_ipv4",
+      "input": "Server 192.168\u200b.1.254 up",
+      "expected": "Server [ip] up"
+    },
+    {
+      "name": "fold_format_ipv6",
+      "input": "Client 2001:db8:85a3:\u200b:8a2e:370:7334 up",
+      "expected": "Client [ip] up"
+    },
+    {
+      "name": "fold_format_iban",
+      "input": "IBAN DE89 3704 00\u200b44 0532 0130 00 ok",
+      "expected": "IBAN [iban] ok"
+    },
+    {
+      "name": "fold_format_us_ssn",
+      "input": "SSN 123-45\u200b-6789 ok",
+      "expected": "SSN [ssn] ok"
+    },
+    {
+      "name": "fold_format_card",
+      "input": "Card 4111 1111\u200b 1111 1111 ok",
+      "expected": "Card [card] ok"
+    },
+    {
+      "name": "fold_format_phone",
+      "input": "Call +1 415\u200b 555 0123 or 555\u200e-987-6543 now",
+      "expected": "Call [phone] or [phone] now"
+    },
+    {
+      "name": "fold_fullwidth_pem_private_key",
+      "input": "－－－－－ＢＥＧＩＮ\u3000ＲＳＡ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n－－－－－ＥＮＤ ＲＳＡ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－",
+      "expected": "[secret]"
+    },
+    {
+      "name": "fold_fullwidth_bearer",
+      "input": "Ａｕｔｈｏｒｉｚａｔｉｏｎ： Ｂｅａｒｅｒ ａｂｃｄｅｆ０１２３４５６７８９ＡＢＣＤＥＦ．ｇｈｉｊ",
+      "expected": "Ａｕｔｈｏｒｉｚａｔｉｏｎ： [secret]"
+    },
+    {
+      "name": "fold_fullwidth_jwt",
+      "input": "jwt ｅｙＪｈｂＧｃｉＯｉＪＩＵｚＩ１ＮｉＪ９．ｅｙＪｚｄＷＩｉＯｉＩｘＭｊＭ０Ｉｎ０．ｄＢｊｆｔＪｅＺ４ＣＶＰｍＢ９２Ｋ２７ｕｈｂＵＪＵ１ｐ１ｒ＿ｗＷ１ｇＦＷＦＯＥｊＸｋ sent",
+      "expected": "jwt [secret] sent"
+    },
+    {
+      "name": "fold_fullwidth_openai_anthropic_key",
+      "input": "key ｓｋ－ａｎｔ－ａｐｉ０３－ＡｂＣｄＥｆ０１２３４５６７８９＿－ｘｙｚ here",
+      "expected": "key [secret] here"
+    },
+    {
+      "name": "fold_fullwidth_stripe_key",
+      "input": "live ｒｋ＿ｔｅｓｔ＿ＦＡＫＥ００００ｅｘａｍｐｌｅ here",
+      "expected": "live [secret] here"
+    },
+    {
+      "name": "fold_fullwidth_google_api_key",
+      "input": "key ＡＩｚａＳｙＤ－１２３４５６７８９０ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕ end",
+      "expected": "key [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_google_oauth_token",
+      "input": "header ｙａ２９．ａ０ＡｆＨ６ＳＭＢｘ３ｋＬ９ｑＺ＿ｔＲ－７ｖＷｍ２ｎＹｐＱ８ｓＪｄＫｆＥ end",
+      "expected": "header [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_slack_token",
+      "input": "slack ｘｏｘｂ－１２３４５６７８９０－ａｂｃｄｅｆｇｈｉｊ end",
+      "expected": "slack [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_github_token",
+      "input": "github ｇｈｐ＿０１２３４５６７８９ａｂｃｄｅｆｇｈｉｊＡＢＣＤＥＦＧＨＩＪ０１２３４５ end",
+      "expected": "github [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_aws_access_key",
+      "input": "aws ＡＫＩＡＩＯＳＦＯＤＮＮ７ＥＸＡＭＰＬＥ end",
+      "expected": "aws [secret] end"
+    },
+    {
+      "name": "fold_fullwidth_url_password",
+      "input": "ｈｔｔｐｓ：／／ａｄｍｉｎ：Ｓ３ｃｒｅｔ＠ｅｘａｍｐｌｅ．ｃｏｍ／ａｐｐ",
+      "expected": "ｈｔｔｐｓ：／／ａｄｍｉｎ：[secret]＠ｅｘａｍｐｌｅ．ｃｏｍ／ａｐｐ"
+    },
+    {
+      "name": "fold_fullwidth_key_value_secret",
+      "input": "ｐａｓｓｗｏｒｄ＝ｈｕｎｔｅｒ２２ and Ｔｏｋｅｎ： abc123def",
+      "expected": "ｐａｓｓｗｏｒｄ＝[secret] and Ｔｏｋｅｎ： [secret]"
+    },
+    {
+      "name": "fold_fullwidth_email",
+      "input": "Mail jane.doe＠example.com or ｂｏｂ＠ｃｏｒｐ．ｉｏ today",
+      "expected": "Mail [email] or [email] today"
+    },
+    {
+      "name": "fold_fullwidth_ipv4",
+      "input": "Server １０．０．０．１２:8080 up",
+      "expected": "Server [ip]:8080 up"
+    },
+    {
+      "name": "fold_fullwidth_ipv6",
+      "input": "Client ２００１：ｄｂ８：：１ up",
+      "expected": "Client [ip] up"
+    },
+    {
+      "name": "fold_fullwidth_iban",
+      "input": "IBAN ＤＥ８９\u3000３７０４ ００４４ ０５３２ ０１３０ ００ ok",
+      "expected": "IBAN [iban] ok"
+    },
+    {
+      "name": "fold_fullwidth_us_ssn",
+      "input": "SSN ０７８－０５－１１２０ ok",
+      "expected": "SSN [ssn] ok"
+    },
+    {
+      "name": "fold_fullwidth_card",
+      "input": "Card ４１１１\u3000１１１１ １１１１ １１１１ ok",
+      "expected": "Card [card] ok"
+    },
+    {
+      "name": "fold_fullwidth_card_with_expiry",
+      "input": "Card ４１１１ １１１１ １１１１ １１１１ １２／２７",
+      "expected": "Card [card]／２７"
+    },
+    {
+      "name": "fold_fullwidth_phone",
+      "input": "Call ４１５－５５５－０１００ or ＋４４ ２０ ７９４６ ０９５８ now",
+      "expected": "Call [phone] or [phone] now"
+    },
+    {
+      "name": "fold_compatibility_digits",
+      "input": "SSN ①②③-④⑤-⑥⑦⑧⑨, card 𝟒𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏",
+      "expected": "SSN [ssn], card [card]"
+    },
+    {
+      "name": "fold_expansion_masked_whole",
+      "input": "Card 4111 1111 1111 111¼ end",
+      "expected": "Card [card] end"
+    },
+    {
+      "name": "fold_format_edges_kept",
+      "input": "\u200b4111 1111 1111 1111\u200b and \u00adjane@example.com\u00ad",
+      "expected": "\u200b[card]\u200b and \u00ad[email]\u00ad"
+    },
+    {
+      "name": "fold_cjk_fullwidth_punctuation",
+      "input": "请联系我：jane.doe@example.com，电话（５５５）１２３-４５６７。",
+      "expected": "请联系我：[email]，电话[phone]。"
+    },
+    {
+      "name": "fold_emoji_zwj_kept",
+      "input": "👩\u200d💻 call +1 415 555 0123 👨\u200d👩\u200d👧",
+      "expected": "👩\u200d💻 call [phone] 👨\u200d👩\u200d👧"
+    },
+    {
+      "name": "fold_unmasked_text_unchanged",
+      "input": "Ｈｅｌｌｏ，世界！ 👩\u200d💻 ①② ｶﾀｶﾅ\u00a0ok\u00ad ﬁle Ⅳ 𝟏𝟐\u200b",
+      "expected": "Ｈｅｌｌｏ，世界！ 👩\u200d💻 ①② ｶﾀｶﾅ\u00a0ok\u00ad ﬁle Ⅳ 𝟏𝟐\u200b"
+    },
+    {
+      "name": "fold_expansion_split_at_start",
+      "input": "+1 415 555 01004¼111111111111111x",
+      "expected": "[phone]x"
+    },
+    {
+      "name": "fold_expansion_split_at_end",
+      "input": "sk-abcdefghijklmnop123½:db8::1",
+      "expected": "[secret]"
+    },
+    {
+      "name": "fold_expansion_starts_value",
+      "input": "¼415-555-0100",
+      "expected": "[phone]"
+    },
+    {
+      "name": "fold_union_merge_extends",
+      "input": "ｓk-abcdefghijklmnop1234@example.com",
+      "expected": "[secret]"
+    },
+    {
+      "name": "fold_union_longer_span_names_token",
+      "input": "4111 1111 1111 １111",
+      "expected": "[card]"
+    },
+    {
+      "name": "fold_format_before_last_group",
+      "input": "5500 0000 0000\u200b 0004",
+      "expected": "[card]"
+    },
+    {
+      "name": "fold_expansion_shared_by_two_values",
+      "input": "AIzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa℁k-abcdefghijklmnop1234",
+      "expected": "[secret]"
+    },
+    {
+      "name": "fold_only_own_view_masks",
+      "input": "Card 4111 1111 1111 1111\u200b2",
+      "expected": "Card [card]\u200b2"
+    },
+    {
+      "name": "fold_check_still_applies",
+      "input": "Order 1234 5678\u200b 9012 3456 shipped",
+      "expected": "Order 1234 5678\u200b 9012 3456 shipped"
+    },
+    {
+      "name": "fold_never_masks_less",
+      "input": "Card 4111 1111 1111 1111\u200b5 and Contact me at\u3000jane@example.com",
+      "expected": "Card [card]\u200b5 and Contact me [email]"
+    },
+    {
+      "name": "fold_joined_neighbour_still_masked",
+      "input": "x\u200bsk-abcdefghijklmnop1234 and user\u200bjane@example.com",
+      "expected": "x\u200b[secret] and [email]"
+    },
+    {
+      "name": "fold_decomposed_accent_email",
+      "input": "Mail jose\u0301@example.com today",
+      "expected": "Mail [email] today"
+    }
+  ],
+  "rules": [
+    {
+      "name": "pem_private_key",
+      "pattern": "-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----(?:[^-]|-(?!----))*(?:-----END[A-Z0-9 ]*PRIVATE KEY-----)?",
+      "token": "secret"
+    },
+    {
+      "name": "bearer",
+      "pattern": "(?<![A-Za-z0-9_-])[Bb]earer[ \\t]+[A-Za-z0-9._~+/-]{16,}=*",
+      "token": "secret"
+    },
+    {
+      "name": "jwt",
+      "pattern": "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "token": "secret"
+    },
+    {
+      "name": "openai_anthropic_key",
+      "pattern": "(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}",
+      "token": "secret"
+    },
+    {
+      "name": "stripe_key",
+      "pattern": "(?<![A-Za-z0-9_-])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}",
+      "token": "secret"
+    },
+    {
+      "name": "google_api_key",
+      "pattern": "(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])",
+      "token": "secret"
+    },
+    {
+      "name": "google_oauth_token",
+      "pattern": "(?<![A-Za-z0-9_-])ya29\\.[0-9A-Za-z_-]{20,}",
+      "token": "secret"
+    },
+    {
+      "name": "slack_token",
+      "pattern": "(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}",
+      "token": "secret"
+    },
+    {
+      "name": "github_token",
+      "pattern": "(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}",
+      "token": "secret"
+    },
+    {
+      "name": "aws_access_key",
+      "pattern": "(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])",
+      "token": "secret"
+    },
+    {
+      "name": "url_password",
+      "pattern": "((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^ \\t\\r\\n:/@]*:)[^ \\t\\r\\n/@]+(?=@)",
+      "token": "secret",
+      "keep_group": 1
+    },
+    {
+      "name": "key_value_secret",
+      "pattern": "((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])[\"']?[ \\t]*[:=][ \\t]*[\"']?)[^ \\t\\r\\n\"'&,;]{4,}",
+      "token": "secret",
+      "keep_group": 1
+    },
+    {
+      "name": "email",
+      "pattern": "(?<![A-Za-z0-9._%+\\u00C0-\\uD7FF-])[A-Za-z0-9._%+\\u00C0-\\uD7FF-]+@[A-Za-z0-9\\u00C0-\\uD7FF-]+(?:\\.[A-Za-z0-9\\u00C0-\\uD7FF-]+)*\\.[A-Za-z\\u00C0-\\uD7FF]{2,}",
+      "token": "email"
+    },
+    {
+      "name": "ipv4",
+      "pattern": "(?<![A-Za-z0-9.])(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?![0-9]|\\.[0-9])",
+      "token": "ip"
+    },
+    {
+      "name": "ipv6",
+      "pattern": "(?<![A-Za-z0-9:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![A-Za-z0-9:])",
+      "token": "ip",
+      "check": "ipv6"
+    },
+    {
+      "name": "iban",
+      "pattern": "(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])",
+      "token": "iban",
+      "check": "iban"
+    },
+    {
+      "name": "us_ssn",
+      "pattern": "(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9-])",
+      "token": "ssn",
+      "check": "ssn"
+    },
+    {
+      "name": "card",
+      "pattern": "(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])",
+      "token": "card",
+      "check": "luhn"
+    },
+    {
+      "name": "phone",
+      "pattern": "(?<![A-Za-z0-9+])(?<![0-9][ .-])(?:\\+[0-9]{1,3}(?:[ .-]?(?:\\([0-9]{1,4}\\)|[0-9]{1,4})){2,6}|(?:\\([0-9]{2,4}\\)[ .-]?|[0-9]{2,4}[ .-])[0-9]{3,4}[ .-][0-9]{3,4}|[0-9]{4,5}[ .-][0-9]{5,6})(?![0-9A-Za-z]|[ .-][0-9])",
+      "token": "phone",
+      "check": "phone"
+    },
+    {
+      "name": "us_ssn_trailing_hyphen",
+      "pattern": "(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?=-(?![0-9]))",
+      "token": "ssn",
+      "check": "ssn"
+    },
+    {
+      "name": "card_trailing_group",
+      "pattern": "(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])",
+      "token": "card",
+      "check": "card_trailing_group"
+    }
+  ],
+  "format_characters": [
+    "00AD",
+    "0600-0605",
+    "061C",
+    "06DD",
+    "070F",
+    "0890-0891",
+    "08E2",
+    "180E",
+    "200B-200F",
+    "202A-202E",
+    "2060-2064",
+    "2066-206F",
+    "FEFF",
+    "FFF9-FFFB",
+    "110BD",
+    "110CD",
+    "13430-1343F",
+    "1BCA0-1BCA3",
+    "1D173-1D17A",
+    "E0001",
+    "E0020-E007F"
+  ]
+}

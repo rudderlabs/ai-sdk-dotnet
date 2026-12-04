@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- dotnet-coverage settings for CI's coverage gate (ci.yml test job). -->
+<Configuration>
+  <CodeCoverage>
+    <!-- Only the shipped assemblies count. -->
+    <ModulePaths>
+      <Include>
+        <ModulePath>.*[\\/]RudderStack\.AI(\.[^\\/]+)?\.dll$</ModulePath>
+      </Include>
+      <Exclude>
+        <ModulePath>.*\.(Tests|TestKit)\.dll$</ModulePath>
+      </Exclude>
+    </ModulePaths>
+    <!-- Static only: the files instrumented before the run, the same on every OS and architecture. -->
+    <EnableStaticManagedInstrumentation>True</EnableStaticManagedInstrumentation>
+    <EnableDynamicManagedInstrumentation>False</EnableDynamicManagedInstrumentation>
+  </CodeCoverage>
+</Configuration>

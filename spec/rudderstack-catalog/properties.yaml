@@ -1,0 +1,1044 @@
+# AI events spec v0.4 properties for the RudderStack data catalog (rudder-cli, rudder/v1).
+# Shared byte for byte by the Node.js, Python and Go SDK repositories.
+version: rudder/v1
+kind: properties
+metadata:
+  name: ai_events
+spec:
+  properties:
+    # Identity of the answer
+    - id: conversation_id
+      name: conversation_id
+      type: string
+      description: Conversation (thread, chat) the interaction belongs to.
+      config:
+        min_length: 1
+    - id: interaction_id
+      name: interaction_id
+      type: string
+      description: One user prompt and the one answer it gets; joins feedback to the answer.
+      config:
+        min_length: 1
+    - id: sample_rate
+      name: sample_rate
+      type: number
+      description: Since v0.4. The rate the event was sampled at when sent; absent when not sampled. Weight a row by 1 / sample_rate.
+      config:
+        exclusive_minimum: 0
+        maximum: 1
+    - id: feature
+      name: feature
+      type: string
+      description: Product surface, for example support_bot.
+    - id: account_id
+      name: account_id
+      type: string
+      description: Customer, workspace or tenant the work is for. MCP servers set it per call when the tool picks the workspace.
+    - id: on_behalf_of
+      name: on_behalf_of
+      type: string
+      description: The human who requested or owns the work; not the actor.
+    - id: trigger_source
+      name: trigger_source
+      type: string
+      description: Why the run started, for example schedule, webhook, queue, agent, user or mcp_event.
+    - id: trigger_event_id
+      name: trigger_event_id
+      type: string
+      description: The ID of the update that started the run; with trigger_source mcp_event, the event_id from mcp_event_delivered.
+      config:
+        min_length: 1
+    - id: surface
+      name: surface
+      type: string
+      description: Where the user met the AI. Set by the app. Reuse an existing surface property by ref; the AI enum
+        includes chatgpt_app, claude_app and ide (see README.md).
+      config:
+        enum: [web, mobile, slack, teams, email, chatgpt_app, claude_app, ide, api, other]
+    - id: source
+      name: source
+      type: string
+      description: Which side sent the event; absent means server.
+      config:
+        enum: [client, server]
+    - id: task_name
+      name: task_name
+      type: string
+      description: The background job or task being run, for example alert-triage.
+    - id: parent_interaction_id
+      name: parent_interaction_id
+      type: string
+      description: The interaction that started this one (agent hand-offs, sub-tasks).
+    - id: agent_version
+      name: agent_version
+      type: string
+      description: Version of the agent or AI feature that answered (prompt, config or code release), as the app names it.
+      config:
+        min_length: 1
+    - id: variant
+      name: variant
+      type: string
+      description: Experiment arm or rollout variant the interaction ran under, for example control.
+      config:
+        min_length: 1
+    - id: intent
+      name: intent
+      type: string
+      description: What the user wants, set by the app, for example refund_request.
+    - id: outcome
+      name: outcome
+      type: string
+      description: Result set by the app, for example resolved, partial, unresolved, escalated, unsupported or unclear.
+    - id: confidence
+      name: confidence
+      type: string
+      description: Set by the app, how confident the agent was in its answer.
+      config:
+        enum: [low, medium, high]
+    - id: trace_id
+      name: trace_id
+      type: string
+      description: Link to the same interaction in a tracing tool (Langfuse, LangSmith, OpenTelemetry).
+    - id: input_method
+      name: input_method
+      type: string
+      description: How the prompt was entered, for example text, voice or button.
+    - id: attachment_count
+      name: attachment_count
+      type: integer
+      description: Files the user attached to the prompt.
+      config:
+        minimum: 0
+    - id: attachment_types
+      name: attachment_types
+      type: array
+      item_type: '#custom-type:attachment_type'
+      description: Kinds attached, each listed once (image, audio, video, pdf, file). Never file names or content.
+    - id: prompt_source
+      name: prompt_source
+      type: string
+      description: Client copy only. Where the prompt came from.
+      config:
+        enum: [composer, starter_suggestion, follow_up_action, retry]
+    - id: suggestion_id
+      name: suggestion_id
+      type: string
+      description: Client copy only. The starter suggestion used.
+    - id: prompt_length
+      name: prompt_length
+      type: integer
+      description: Client copy only. Prompt characters, measured before any truncation.
+      config:
+        minimum: 0
+    - id: mode
+      name: mode
+      type: string
+      description: Since v0.4. Client copy only. The mode the user picked, for example ask or agent.
+    - id: context_item_count
+      name: context_item_count
+      type: integer
+      description: Since v0.4. Client copy only. Context the user attached that is not a file (a dashboard, a query, a selection).
+      config:
+        minimum: 0
+    - id: context_item_types
+      name: context_item_types
+      type: array
+      item_types: [string]
+      description: Since v0.4. Client copy only. App-defined kinds of context attached, each listed once. Never names or content.
+    - id: prompt_text
+      name: prompt_text
+      type: string
+      description: Opt-in prompt text. Treat as personal data.
+    - id: response_text
+      name: response_text
+      type: string
+      description: Opt-in answer text. Treat as personal data.
+    - id: intent_summary
+      name: intent_summary
+      type: string
+      description: Opt-in classifier summary of what the user tried to do; masked, at most 280 characters. Treat as personal data.
+      config:
+        min_length: 1
+        max_length: 280
+
+    # Answer status and models
+    - id: response_status
+      name: response_status
+      type: string
+      description: Final status of the answer. Server and client copies accept incomplete for a partial answer that ended before completion.
+      config:
+        enum: [success, error, timeout, cancelled, paused, incomplete, blocked]
+    - id: block_reason
+      name: block_reason
+      type: string
+      description: With response_status blocked, why the app declined to answer.
+      config:
+        enum: [guardrail, policy, unsupported, skipped, other]
+    - id: pause_reason
+      name: pause_reason
+      type: string
+      description: With response_status paused, what the run waits for.
+      config:
+        enum: [approval, human_input, deferred_tool, auth_required, other]
+    - id: end_reason
+      name: end_reason
+      type: string
+      description: Set only when the SDK ended the interaction itself (response_status incomplete), shutdown or ttl_expired.
+      config:
+        enum: [shutdown, ttl_expired]
+    - id: pause_count
+      name: pause_count
+      type: integer
+      description: Since v0.4. Only on the final answer of a run that paused. How many times it paused.
+      config:
+        minimum: 1
+    - id: total_paused_ms
+      name: total_paused_ms
+      type: integer
+      description: Since v0.4. With pause_count. Time the run spent paused, between each pause and its resume.
+      config:
+        minimum: 0
+    - id: client_disconnected
+      name: client_disconnected
+      type: boolean
+      description: Server only. The SDK observed the request close or the stream abort before the answer finished.
+    - id: client_error_kind
+      name: client_error_kind
+      type: string
+      description: Client copy only, on error. The browser's view of the failure.
+      config:
+        enum: [offline, interrupted, http_4xx, http_5xx, agent_error, unknown]
+    - id: time_to_first_render_ms
+      name: time_to_first_render_ms
+      type: integer
+      description: Client copy only. From submit until the user saw anything.
+      config:
+        minimum: 0
+    - id: trigger
+      name: trigger
+      description: Who started an AI interaction (user or system); on ai_feedback_requested, the app-defined reason
+        for asking, such as after_answer or manual. Shared string; event-specific restrictions stay in the schemas.
+      type: string
+    - id: primary_model
+      name: primary_model
+      type: string
+      description: Model of the last successful call, or of the last attempted one when none succeeded. Claude IDs use
+        lowercase canonical identities with cloud prefixes, versions and eight-digit dates removed repeatedly; aliases
+        such as -latest remain. Non-Claude IDs stay unchanged.
+    - id: primary_provider
+      name: primary_provider
+      type: string
+      description: Provider of the primary model, as an OpenTelemetry gen_ai.provider.name value.
+    - id: provider
+      name: provider
+      types: [string, 'null']
+      description: Provider of the call, as an OpenTelemetry gen_ai.provider.name value.
+    - id: model
+      name: model
+      types: [string, 'null']
+      description: Model the provider reported, or the requested model. Claude IDs use the same canonical identity as
+        primary_model for emission, grouping and deduplication; pricing receives raw IDs. Non-Claude IDs stay unchanged.
+    - id: requested_model
+      name: requested_model
+      type: string
+      description: Model the application requested; present only when a router or fallback served another model.
+      config:
+        min_length: 1
+    - id: agent_name
+      name: agent_name
+      type: string
+      description: Agent or step label.
+    - id: finish_reason
+      name: finish_reason
+      type: string
+      description: Why the model stopped, as the provider reports it.
+    - id: error_type
+      name: error_type
+      type: string
+      description: Failure category, for example rate_limit, timeout, cancelled, api_error, max_turns, length, content_filter
+        or guardrail_trip. MCP events restrict this open AI string to rate_limit, timeout, cancelled, denied, auth_error,
+        invalid_request, connection_error and api_error.
+    - id: response_id
+      name: response_id
+      type: string
+      description: Provider response ID, for debugging only.
+
+    # Metrics
+    - id: latency_ms
+      name: latency_ms
+      type: integer
+      description: Milliseconds from the prompt to the end of the answer.
+      config:
+        minimum: 0
+    - id: time_to_first_token_ms
+      name: time_to_first_token_ms
+      type: integer
+      description: Milliseconds from the prompt to the first streamed token.
+      config:
+        minimum: 0
+    - id: llm_call_count
+      name: llm_call_count
+      type: integer
+      description: Model calls the answer took.
+      config:
+        minimum: 0
+    - id: tool_call_count
+      name: tool_call_count
+      type: integer
+      description: Tools the model invoked.
+      config:
+        minimum: 0
+    - id: call_count
+      name: call_count
+      type: integer
+      description: Model calls in this usage_breakdown entry, or tool calls in this tool_breakdown entry.
+      config:
+        minimum: 1
+    - id: total_input_tokens
+      name: total_input_tokens
+      type: integer
+      description: Input tokens of every call, including cached and cache-write tokens.
+      config:
+        minimum: 0
+    - id: total_output_tokens
+      name: total_output_tokens
+      type: integer
+      description: Output tokens of every call.
+      config:
+        minimum: 0
+    - id: total_reasoning_tokens
+      name: total_reasoning_tokens
+      type: integer
+      description: Provider-reported reasoning tokens, a subset of output tokens; absent when unavailable.
+      config:
+        minimum: 0
+    - id: total_tokens
+      name: total_tokens
+      type: integer
+      description: Input plus output tokens.
+      config:
+        minimum: 0
+    - id: total_cached_input_tokens
+      name: total_cached_input_tokens
+      type: integer
+      description: Cache-read input tokens, a subset of the input tokens.
+      config:
+        minimum: 0
+    - id: total_cache_write_tokens
+      name: total_cache_write_tokens
+      type: integer
+      description: Cache-write input tokens across every call, a subset of input tokens.
+      config:
+        minimum: 0
+    - id: input_tokens
+      name: input_tokens
+      type: integer
+      description: Input tokens, including cached and cache-write tokens.
+      config:
+        minimum: 0
+    - id: output_tokens
+      name: output_tokens
+      type: integer
+      description: Output tokens.
+      config:
+        minimum: 0
+    - id: reasoning_tokens
+      name: reasoning_tokens
+      type: integer
+      description: Provider-reported reasoning or thinking tokens, a subset of output_tokens; absent when unavailable.
+      config:
+        minimum: 0
+    - id: cached_input_tokens
+      name: cached_input_tokens
+      type: integer
+      description: Cache-read input tokens, a subset of the input tokens.
+      config:
+        minimum: 0
+    - id: cache_write_tokens
+      name: cache_write_tokens
+      type: integer
+      description: Cache-write input tokens, a subset of input tokens.
+      config:
+        minimum: 0
+    - id: cache_write_1h_tokens
+      name: cache_write_1h_tokens
+      type: integer
+      description: Subset of cache_write_tokens written with a 1-hour lifetime.
+      config:
+        minimum: 0
+    - id: service_tier
+      name: service_tier
+      type: string
+      description: The tier that served the calls, as the provider reports it.
+      config:
+        enum: [batch, flex, standard, fast, other]
+    - id: server_tool_call_count
+      name: server_tool_call_count
+      type: integer
+      description: Calls to provider-hosted tools, such as web search, which bill per call.
+      config:
+        minimum: 0
+    - id: server_tool_cost_usd
+      name: server_tool_cost_usd
+      type: number
+      description: Fees of the provider-hosted tool calls in USD (decimal); included in cost_usd.
+      config:
+        minimum: 0
+    # Costs are decimals. Absent when unknown, never a placeholder 0.
+    - id: total_cost_usd
+      name: total_cost_usd
+      type: number
+      description: Cost of the answer in USD (decimal). Sent only when every successful call was priced.
+      config:
+        minimum: 0
+    - id: cost_usd
+      name: cost_usd
+      type: number
+      description: Cost of a call or usage_breakdown entry in USD (decimal), as the provider or gateway reported it, else from the registered price. Absent when unknown.
+      config:
+        minimum: 0
+    - id: total_credits
+      name: total_credits
+      type: number
+      description: Cost of the answer in the app's own credits, from its credit pricing. Sent only when every successful call has credits.
+      config:
+        minimum: 0
+    - id: credits
+      name: credits
+      type: number
+      description: Credits of a call or usage_breakdown entry, from the app's credit pricing. Absent when unknown.
+      config:
+        minimum: 0
+    - id: call_purpose
+      name: call_purpose
+      type: string
+      description: App-set purpose of a model call, for example planning, summarize or classify.
+      config:
+        min_length: 1
+    - id: fallback_used
+      name: fallback_used
+      type: boolean
+      description: App-set. The call went to a fallback model or provider.
+    - id: byok
+      name: byok
+      type: boolean
+      description: App-set. The call ran on the end customer's own provider key.
+    - id: compaction_count
+      name: compaction_count
+      type: integer
+      description: Times the agent compacted its context during the answer. Absent when it never did.
+      config:
+        minimum: 1
+    - id: usage_breakdown
+      name: usage_breakdown
+      type: array
+      item_type: '#custom-type:usage_entry'
+      description: Usage per agent, call purpose, provider and model.
+    - id: tool_breakdown
+      name: tool_breakdown
+      type: array
+      item_type: '#custom-type:tool_entry'
+      description: Opt-in. Calls per agent, MCP server, tool and parent; call_count sums to tool_call_count.
+    - id: tool_name
+      name: tool_name
+      type: string
+      description: Tool name only, never inputs or outputs. unknown for calls reported without a name.
+      config:
+        min_length: 1
+    - id: error_count
+      name: error_count
+      type: integer
+      description: Failed model or tool calls in this breakdown entry.
+      config:
+        minimum: 0
+    - id: mcp_server
+      name: mcp_server
+      type: string
+      description: MCP server identity, split from a flat MCP tool name when necessary.
+    - id: parent_tool
+      name: parent_tool
+      type: string
+      description: Inclusive parent tool for a nested or sub-agent tool call.
+    - id: error_types
+      name: error_types
+      type: '#custom-type:tool_error_counts'
+      description: Failed tool calls by fixed category; never exception text.
+    - id: duration_ms
+      name: duration_ms
+      type: number
+      description: Sum of all measured tool execution durations, including partial coverage; on MCP events, the request's server-side duration.
+      config:
+        minimum: 0
+    - id: measured_count
+      name: measured_count
+      type: integer
+      description: Tool calls whose duration contributes to duration_ms.
+      config:
+        minimum: 1
+    - id: max_duration_ms
+      name: max_duration_ms
+      type: number
+      description: Largest measured tool duration in the entry.
+      config:
+        minimum: 0
+
+    # Intent classification (ai_interaction_classified)
+    - id: classifier
+      name: classifier
+      type: string
+      description: Who labelled the interaction, the customer's model client or their classify function.
+      config:
+        enum: [model, custom]
+    - id: classifier_model
+      name: classifier_model
+      type: string
+      description: Model the classifier used.
+    - id: classifier_duration_ms
+      name: classifier_duration_ms
+      type: integer
+      description: How long the classification took.
+      config:
+        minimum: 0
+    - id: classifier_cost_usd
+      name: classifier_cost_usd
+      type: number
+      description: Classifier call cost when priced. Never part of the interaction's total_cost_usd.
+      config:
+        minimum: 0
+
+    # Quality scores (ai_interaction_scored)
+    - id: evaluation_name
+      name: evaluation_name
+      type: string
+      description: What was scored, for example groundedness (OpenTelemetry gen_ai.evaluation.name).
+      config:
+        min_length: 1
+    - id: score_value
+      name: score_value
+      type: number
+      description: The numeric score (gen_ai.evaluation.score.value).
+    - id: score_label
+      name: score_label
+      type: string
+      description: The score label, for example pass (gen_ai.evaluation.score.label).
+      config:
+        min_length: 1
+    - id: evaluator
+      name: evaluator
+      type: string
+      description: Who scored it, an LLM judge, a deterministic check or a person.
+      config:
+        enum: [model, code, human]
+    - id: sampled
+      name: sampled
+      type: boolean
+      description: The interaction was picked by sampling rather than scored every time.
+    - id: explanation
+      name: explanation
+      type: string
+      description: Opt-in reason for the score; masked, at most 280 characters. Treat as personal data.
+      config:
+        min_length: 1
+        max_length: 280
+
+    # Declared tool events (customer-named events, one per tool call)
+    - id: tool_call_id
+      name: tool_call_id
+      type: string
+      description: The provider's tool-call ID, when known.
+      config:
+        min_length: 1
+    - id: tool_status
+      name: tool_status
+      type: string
+      description: How the tool call went; denied when it was refused before it ran, unknown when the integration never
+        saw its outcome. Shared union; MCP request events allow only success/error, and MCP or client declared tools
+        also allow unknown.
+      config:
+        enum: [success, error, denied, unknown]
+    - id: tool_duration_ms
+      name: tool_duration_ms
+      type: number
+      description: Measured tool execution time. Absent unless measured; never 0 for unknown.
+      config:
+        minimum: 0
+
+    - id: limit_type
+      name: limit_type
+      type: string
+      description: Which usage limit of the AI feature was hit, as the app names it, for example credits or messages.
+        Client copies allow only rate, quota, credits and plan; server events accept app-defined values.
+      config:
+        min_length: 1
+
+    # User actions
+    - id: action_type
+      name: action_type
+      type: string
+      description: What the user did with the answer.
+      config:
+        enum: [feedback_given, feedback_retracted, feedback_dismissed, copied_response, shared, exported, reported, regenerated, accepted, rejected, edited, reverted, clicked_through]
+    - id: action_details
+      name: action_details
+      type: '#custom-type:action_details'
+      description: Details of the action, such as feedback type and value.
+    - id: feedback_type
+      name: feedback_type
+      type: string
+      description: Kind of feedback, for example thumbs or rating.
+    - id: feedback_value
+      name: feedback_value
+      description: The feedback given, for example 1, -1, 4 or true.
+      types: [array, boolean, integer, 'null', number, object, string]
+    - id: feedback_text
+      name: feedback_text
+      type: string
+      description: Opt-in free-text feedback. Treat as personal data.
+    - id: feedback_reasons
+      name: feedback_reasons
+      type: array
+      item_types: [string]
+      description: Since v0.4. The app's preset feedback choices the user picked.
+    - id: feedback_scope
+      name: feedback_scope
+      type: string
+      description: Since v0.4. What the feedback is about; absent means interaction.
+      config:
+        enum: [interaction, conversation, feature]
+    - id: items_total
+      name: items_total
+      type: integer
+      description: Since v0.4. On accepted, edited, rejected or reverted, the parts the output had.
+      config:
+        minimum: 0
+    - id: items_accepted
+      name: items_accepted
+      type: integer
+      description: Since v0.4. On accepted, edited, rejected or reverted, the parts the user kept.
+      config:
+        minimum: 0
+    - id: destination
+      name: destination
+      type: string
+      description: Since v0.4. On exported, where the output went, as a snake_case label of 1-64 ASCII characters, starting with a lowercase letter, followed by lowercase letters, digits or underscores. Examples are download, dashboard, agent and ide.
+      config:
+        pattern: ^[a-z][a-z0-9_]*$
+        max_length: 64
+    - id: card_kind
+      name: card_kind
+      type: string
+      description: On clicked_through, which card or component, for example a source card, a chart or an MCP Apps widget.
+    - id: target_type
+      name: target_type
+      type: string
+      description: On clicked_through, the kind of object opened, for example resource or doc. Never a URL.
+
+    # MCP server events
+    - id: mcp_session_id
+      name: mcp_session_id
+      type: string
+      description: The session ID the server transport issued. Without one, a client-sent Mcp-Session-Id header that is a UUID or 32 hex digits, not all zeros; absent otherwise.
+    - id: server_name
+      name: server_name
+      type: string
+      description: The MCP server.
+    - id: server_version
+      name: server_version
+      type: string
+      description: The MCP server's version.
+    - id: client_name
+      name: client_name
+      type: string
+      description: The MCP client, from clientInfo.
+    - id: client_title
+      name: client_title
+      type: string
+      description: The MCP client's display title, from clientInfo.
+    - id: client_version
+      name: client_version
+      type: string
+      description: The MCP client's version, from clientInfo.
+    - id: client_capabilities
+      name: client_capabilities
+      type: array
+      item_types: [string]
+      description: Features the MCP client declared, for example elicitation, sorted by Unicode code point.
+    - id: protocol_version
+      name: protocol_version
+      type: string
+      description: The request's or negotiated MCP protocol version.
+    - id: transport
+      name: transport
+      type: string
+      description: MCP transport.
+      config:
+        enum: [stdio, streamable_http, sse]
+    - id: auth_method
+      name: auth_method
+      type: string
+      description: How the request authenticated, as on mcp_client_seen (for example oauth, api_key or none). At most 64 characters.
+      config:
+        max_length: 64
+    - id: oauth_client_id
+      name: oauth_client_id
+      type: string
+      description: The registered OAuth app behind the request's token, as on mcp_client_seen.
+    - id: token_scopes
+      name: token_scopes
+      type: array
+      item_types: [string]
+      description: Scopes granted to the token.
+    - id: country
+      name: country
+      type: string
+      description: Coarse country derived from the request IP, which is never sent. At most 64 characters.
+      config:
+        max_length: 64
+    - id: request_id
+      name: request_id
+      type: string
+      description: "The JSON-RPC request id: integers as decimal strings, strings as sha256: plus 16 hex characters, anything else unknown."
+    - id: is_error_result
+      name: is_error_result
+      type: boolean
+      description: The tool returned a result flagged isError, as opposed to a protocol error.
+    - id: time_to_cancel_ms
+      name: time_to_cancel_ms
+      type: number
+      description: How long a cancelled call had run.
+      config:
+        minimum: 0
+    - id: argument_keys
+      name: argument_keys
+      type: array
+      item_types: [string]
+      description: Names of the arguments supplied, sorted by Unicode code point. Never the values.
+    - id: invalid_arguments
+      name: invalid_arguments
+      type: array
+      item_types: [string]
+      description: Names of the arguments that failed schema validation. Never the values.
+    - id: retry_count
+      name: retry_count
+      type: integer
+      description: Earlier calls with the same tool and arguments in the same session or interaction. Counts repeats, not failures; absent when the call has neither.
+      config:
+        minimum: 0
+    - id: call_index
+      name: call_index
+      type: integer
+      description: Position of an MCP call within its session, else its interaction. Since v0.4 (SDK-6797), ai_llm_response_received uses the 1-based order within its interaction; always allowed, not content.
+      config:
+        minimum: 0
+    - id: ms_since_previous_call
+      name: ms_since_previous_call
+      type: number
+      description: Gap since the previous request in the same scope as call_index.
+      config:
+        minimum: 0
+    - id: progress_requested
+      name: progress_requested
+      type: boolean
+      description: The client sent a progressToken.
+    - id: result_size_bytes
+      name: result_size_bytes
+      type: integer
+      description: Size of the result, never its content.
+      config:
+        minimum: 0
+    - id: result_tokens_estimate
+      name: result_tokens_estimate
+      type: integer
+      description: Rough tokens the result adds to the agent's context.
+      config:
+        minimum: 0
+    - id: result_content_types
+      name: result_content_types
+      type: array
+      item_type: '#custom-type:result_content_type'
+      description: Content types in the result (text, image, audio, resource_link, resource, structured).
+    - id: result_paginated
+      name: result_paginated
+      type: boolean
+      description: The result carried a cursor for more.
+    - id: user_sentiment
+      name: user_sentiment
+      type: string
+      description: The agent's read of the user's mood in the latest turn.
+      config:
+        enum: [negative, neutral, positive]
+    - id: call_reason
+      name: call_reason
+      type: string
+      description: Opt-in. The agent's one-sentence reason for the call; masked and capped.
+    - id: caller_model
+      name: caller_model
+      type: string
+      description: "The model calling the tool, client-asserted in request _meta (io.modelcontextprotocol/aiInvocation, then x-codex-turn-metadata), unverified. After trimming Unicode White_Space, keep at most 64 characters matching ^([A-Za-z0-9][A-Za-z0-9_-]*/)?[A-Za-z0-9][A-Za-z0-9._:+-]*(@[0-9]+)?$ (at most one provider/ segment, no dots or colons in provider); otherwise send unknown. Also send unknown for ASCII case-insensitive arn: prefixes or endings .gguf, .ggml, .bin, .safetensors, .onnx, .pt, .pth, .ckpt, .tflite, .mlmodel, .mlpackage. Absent when no model is sent (spec/fixtures/mcp-caller-model-v0.1.json)."
+    - id: caller_model_source
+      name: caller_model_source
+      type: string
+      description: Where caller_model came from.
+      config:
+        enum: [client_metadata]
+    - id: error_message
+      name: error_message
+      type: string
+      description: Opt-in. Why an MCP request failed, from the tool's error text or the JSON-RPC error message; masked, capped at 200 characters, withheld if still sensitive.
+    - id: elicitation_action
+      name: elicitation_action
+      type: string
+      description: How the client answered an elicitation.
+      config:
+        enum: [accept, decline, cancel]
+    - id: capability
+      name: capability
+      type: string
+      description: The missing capability, from the server owner's list, or other.
+      config:
+        min_length: 1
+    - id: capability_detail
+      name: capability_detail
+      type: string
+      description: Opt-in, for other only. A short, masked description of the need.
+    - id: resource_name
+      name: resource_name
+      type: string
+      description: The MCP resource template or name, never a URI carrying IDs.
+      config:
+        min_length: 1
+    - id: prompt_name
+      name: prompt_name
+      type: string
+      description: The MCP prompt name.
+      config:
+        min_length: 1
+    - id: subscription_action
+      name: subscription_action
+      type: string
+      description: What happened to an MCP Events subscription.
+      config:
+        enum: [created, refreshed, unsubscribed, revoked, expired, callback_failed]
+    - id: subscription_id
+      name: subscription_id
+      type: string
+      description: The server's MCP Events subscription ID.
+      config:
+        min_length: 1
+    - id: event_name
+      name: event_name
+      type: string
+      description: The MCP Events update, for example comment.created.
+      config:
+        min_length: 1
+    - id: delivery_mode
+      name: delivery_mode
+      type: string
+      description: How updates are delivered, for example webhook.
+    - id: ttl_ms
+      name: ttl_ms
+      type: integer
+      description: Granted subscription lifetime; absent when it never expires.
+      config:
+        minimum: 0
+    - id: resumed_from_cursor
+      name: resumed_from_cursor
+      type: boolean
+      description: The client resumed the subscription from a cursor.
+    - id: history_truncated
+      name: history_truncated
+      type: boolean
+      description: Part of the requested history was gone.
+    - id: failure_reason
+      name: failure_reason
+      type: string
+      description: For callback_failed, for example challenge_failed or timeout.
+    - id: event_id
+      name: event_id
+      type: string
+      description: The MCP Events protocol event ID, kept across retries.
+      config:
+        min_length: 1
+    - id: delivery_status
+      name: delivery_status
+      type: string
+      description: How delivery of one update ended.
+      config:
+        enum: [acknowledged, rejected, gave_up]
+    - id: http_status
+      name: http_status
+      type: integer
+      description: The final webhook response status.
+    - id: attempt_count
+      name: attempt_count
+      type: integer
+      description: Deliveries tried, including retries.
+      config:
+        minimum: 1
+    - id: delivery_latency_ms
+      name: delivery_latency_ms
+      type: number
+      description: From when the update happened to acknowledgement.
+      config:
+        minimum: 0
+    - id: payload_size_bytes
+      name: payload_size_bytes
+      type: integer
+      description: Delivered body size. Never the payload.
+      config:
+        minimum: 0
+
+    # Client-only engagement fields and nested tool error counters
+    - id: rate_limit
+      name: rate_limit
+      type: integer
+      description: Count of rate_limit tool failures.
+      config:
+        minimum: 1
+    - id: timeout
+      name: timeout
+      type: integer
+      description: Count of timeout tool failures.
+      config:
+        minimum: 1
+    - id: cancelled
+      name: cancelled
+      type: integer
+      description: Count of cancelled tool failures.
+      config:
+        minimum: 1
+    - id: denied
+      name: denied
+      type: integer
+      description: Count of denied tool failures.
+      config:
+        minimum: 1
+    - id: auth_error
+      name: auth_error
+      type: integer
+      description: Count of auth_error tool failures.
+      config:
+        minimum: 1
+    - id: invalid_request
+      name: invalid_request
+      type: integer
+      description: Count of invalid_request tool failures.
+      config:
+        minimum: 1
+    - id: connection_error
+      name: connection_error
+      type: integer
+      description: Count of connection_error tool failures.
+      config:
+        minimum: 1
+    - id: api_error
+      name: api_error
+      type: integer
+      description: Count of api_error tool failures.
+      config:
+        minimum: 1
+    - id: entry_point
+      name: entry_point
+      type: string
+      description: Since v0.4. How the assistant was opened in the web or mobile app.
+    - id: open_duration_ms
+      name: open_duration_ms
+      type: integer
+      description: Milliseconds the assistant was open before it closed.
+      config:
+        minimum: 0
+    - id: close_method
+      name: close_method
+      type: string
+      description: Since v0.4. How the assistant was closed in the web or mobile app.
+    - id: from_conversation_id
+      name: from_conversation_id
+      type: string
+      description: The previously selected conversation when the user switched threads.
+    - id: from_agent_name
+      name: from_agent_name
+      type: string
+      description: Since v0.4. Previously selected agent or persona.
+    - id: from_mode
+      name: from_mode
+      type: string
+      description: Since v0.4. Previously selected mode.
+    - id: suggestion_kind
+      name: suggestion_kind
+      type: string
+      description: Since v0.4. The kind of actionable AI output shown.
+    - id: item_count
+      name: item_count
+      type: integer
+      description: Since v0.4. Parts the suggestion has, for output with several.
+      config:
+        minimum: 0
+
+    # Per-call content and shared OpenTelemetry GenAI message shapes
+    - id: span_id
+      name: span_id
+      type: string
+      description: Since v0.4 (SDK-6797). The span_id of this call's ai_otel_span when emitSpans is enabled; absent otherwise.
+    - id: input_messages
+      name: input_messages
+      type: array
+      item_type: '#custom-type:gen_ai_message'
+      description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. Only with both emitLlmCalls and captureContent. Full messages sent on this call (system prompt, history and tool results), in the OpenTelemetry GenAI gen_ai.input.messages shape; masked like prompt_text. Past the size cap, drop the oldest messages after the system prompt first.
+    - id: input_truncated
+      name: input_truncated
+      type: boolean
+      description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. Only with both emitLlmCalls and captureContent. True when input messages were dropped or shortened to fit the size cap.
+    - id: output_text
+      name: output_text
+      type: string
+      description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. Only with both emitLlmCalls and captureContent. This call's output text; masked like prompt_text.
+    - id: output_tool_calls
+      name: output_tool_calls
+      type: array
+      item_type: '#custom-type:gen_ai_tool_call'
+      description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. Only with both emitLlmCalls and captureContent. Tool calls requested by this call, using OpenTelemetry GenAI-compatible name and arguments keys; masked like prompt_text.
+    - id: role
+      name: role
+      type: string
+      description: Since v0.4 (SDK-6797). OpenTelemetry GenAI role field.
+    - id: type
+      name: type
+      type: string
+      description: Since v0.4 (SDK-6797). OpenTelemetry GenAI type field.
+    - id: name
+      name: name
+      type: string
+      description: Since v0.4 (SDK-6797). OpenTelemetry GenAI name field.
+    - id: parts
+      name: parts
+      type: array
+      item_type: '#custom-type:gen_ai_message_part'
+      description: Since v0.4 (SDK-6797). OpenTelemetry GenAI message parts.
+    - id: content
+      name: content
+      types: [array, boolean, integer, 'null', number, object, string]
+      description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. OpenTelemetry GenAI content; any JSON value, masked like prompt_text.
+    - id: arguments
+      name: arguments
+      types: [array, boolean, integer, 'null', number, object, string]
+      description: Since v0.4 (SDK-6797). Opt-in. Treat as personal data. OpenTelemetry GenAI arguments; any JSON value, masked like prompt_text.
+    - id: feedback_category
+      name: feedback_category
+      type: string
+      description: >-
+        What the feedback is about. bug_report: a tool fails or returns a wrong result. feature_request: no tool does what the user needs. documentation_issue: a tool's description, argument help or docs are unclear or wrong. access_issue: authentication or permissions stop a tool from working. performance_issue: a tool is too slow or times out. positive_feedback: what worked well. other: none of these.
+      config:
+        enum:
+          - bug_report
+          - feature_request
+          - documentation_issue
+          - access_issue
+          - performance_issue
+          - positive_feedback
+          - other
+    - id: feedback_tool_name
+      name: feedback_tool_name
+      type: string
+      description: The tool the feedback is about, when the agent named one. Only a tool the server lists; any other name refuses the call.
+      config:
+        min_length: 1

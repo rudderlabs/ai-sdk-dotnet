@@ -1,0 +1,28 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 8.0.5 is the last MIT release; 9.x ships under a maintenance-fee EULA. -->
+    <PackageVersion Include="JsonSchema.Net" Version="[8.0.5]" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="[18.12.0]" />
+    <PackageVersion Include="xunit.v3" Version="[4.0.3]" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="[4.0.1]" />
+    <!-- Transport: a range with a tested floor (Global Constraints). -->
+    <PackageVersion Include="RudderAnalytics" Version="[2.0.3, 3.0.0)" />
+  </ItemGroup>
+  <!--
+    CI's deps job pins the provider and transport ranges above for every project: ProviderVersions=floor
+    to each range's lower bound, latest to the newest version tested, recorded here.
+  -->
+  <PropertyGroup>
+    <ProviderPackages>RudderAnalytics</ProviderPackages>
+    <RudderAnalyticsLatest>2.0.3</RudderAnalyticsLatest>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ProviderVersions)' == 'floor'">
+    <PackageVersion Update="$(ProviderPackages)" Version="[$([System.String]::Copy('%(Version)').Split(',')[0].TrimStart('[').TrimStart('(').Trim())]" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ProviderVersions)' == 'latest'">
+    <PackageVersion Update="RudderAnalytics" Version="[$(RudderAnalyticsLatest)]" />
+  </ItemGroup>
+</Project>
