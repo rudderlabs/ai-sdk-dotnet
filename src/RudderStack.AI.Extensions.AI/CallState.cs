@@ -179,7 +179,8 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
             // Unreported usage, a failed call and a cancelled stream stay unpriced; tokens seen so far are kept.
             UsageUnknown = usage is null || errorType is not null,
             ResponseId = response?.ResponseId,
-            CostUsd = Raw.Cost,
+            // A cut-off stream is unpriced, even when a gateway already named a cost.
+            CostUsd = errorType == "cancelled" ? null : Raw.Cost,
             ServiceTier = Raw.ServiceTier,
             // A refused answer that was not streamed ends with finish_reason refusal (the wire says stop).
             FinishReason = Raw.Error is not null ? null : Raw.Refusal && !streamed ? "refusal" : response?.FinishReason?.Value,
