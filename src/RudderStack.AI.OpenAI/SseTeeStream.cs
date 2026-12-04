@@ -41,6 +41,8 @@ internal sealed class SseTeeStream : Stream
     // The last line ended with a bare CR: an LF first in the next bytes belongs to it (CRLF split across reads).
     private bool afterCr;
     private bool sourceDone;
+    // Whether the first line was parsed: one UTF-8 BOM before it is ignored (the forwarded bytes keep it).
+    private bool parsedFirst;
     private bool broken;
     private int ended;
 
@@ -258,6 +260,11 @@ internal sealed class SseTeeStream : Stream
         try
         {
             var text = System.Text.Encoding.UTF8.GetString(complete).TrimEnd('\r', '\n');
+            if (!parsedFirst)
+            {
+                parsedFirst = true;
+                if (text.StartsWith('\uFEFF')) text = text[1..];
+            }
             if (text.Length == 0)
             {
                 Dispatch();
