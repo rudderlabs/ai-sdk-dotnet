@@ -128,8 +128,15 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             }
             finally
             {
-                removeHook();
-                CompleteStream(call, failure, completed || call.FinalSeen, cancellationToken);
+                // The hook stays until the call is recorded: an interaction ending meanwhile waits for it.
+                try
+                {
+                    CompleteStream(call, failure, completed || call.FinalSeen, cancellationToken);
+                }
+                finally
+                {
+                    removeHook();
+                }
             }
         }
     }
@@ -147,7 +154,7 @@ public sealed class RudderStackChatClient : DelegatingChatClient
         }
         // The OpenAI client hands an SSE error event on as an update instead of throwing: the stream broke, whatever the app saw.
         var streamError = error is null && call.Raw.Error is { } raw
-            ? ErrorClassifier.Classify(null, code: raw.Type, message: raw.Message).ErrorType
+            ? ErrorClassifier.Classify(null, code: raw.Type, message: raw.Message).ErrorType is var type && type == "app_error" ? "api_error" : type
             : null;
         Complete(call, response, error, cancelled: error is null && !completed, streamError: streamError, cancellationToken: token);
         call.Release();
@@ -166,7 +173,7 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             (interaction, ephemeral) = RudderStackAI.InteractionForCall(settings.Analytics, Integration);
             foreach (var result in messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>())
             {
-                interaction.RecordToolResult(new ToolResult { Id = result.CallId, Result = result.Result, Error = result.Exception is null ? null : true });
+                interaction.RecordToolResult(ChatMapping.ResultOf(result));
             }
             var content = (RudderStackAI.Options.EmitLlmCalls && interaction.Capture.LlmCalls) || interaction.KeepsText;
             var metadata = InnerClient.GetService<ChatClientMetadata>();
@@ -197,6 +204,7 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             return;
         }
         var errorType = streamError;
+        using var scope = call.Recording();
         try
         {
             if (error is not null)

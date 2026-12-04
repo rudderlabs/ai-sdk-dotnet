@@ -41,7 +41,7 @@ internal static class ChatMapping
     /// <summary>The <c>{ name, arguments }</c> list of the tool calls a response asks for.</summary>
     internal static JsonArray? ToolCalls(IReadOnlyList<FunctionCallContent> calls) => calls.Count == 0
         ? null
-        : new JsonArray([.. calls.Select(c => (JsonNode)new JsonObject { ["name"] = c.Name, ["arguments"] = Node(c.Arguments) })]);
+        : new JsonArray([.. calls.Select(c => (JsonNode)new JsonObject { ["name"] = c.Name, ["arguments"] = Captured(c.Arguments) })]);
 
     private static JsonObject? Part(AIContent content) => content switch
     {
@@ -64,6 +64,20 @@ internal static class ChatMapping
     };
 
     // Request content is captured: inline binary (byte arrays, data: URIs) is removed before the value becomes JSON text.
+    /// <summary>A tool result as the interaction records it: a framework failure, or a <c>successful: false</c> output, is an error.</summary>
+    internal static ToolResult ResultOf(FunctionResultContent result)
+    {
+        var failed = result.Exception is null && result.Result is not string && ErrorClassifier.ToolOutputFailed(result.Result);
+        return new ToolResult
+        {
+            Id = result.CallId,
+            Result = result.Result,
+            Error = result.Exception is not null || failed ? true : null,
+            ErrorType = failed ? "api_error" : null,
+            OutputFailure = failed,
+        };
+    }
+
     private static JsonNode? Captured(object? value) => ValueCapture.Capture(value, new CaptureBudget());
 
     private static JsonNode? Node(object? value)
