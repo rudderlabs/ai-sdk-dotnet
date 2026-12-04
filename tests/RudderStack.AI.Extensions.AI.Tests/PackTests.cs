@@ -33,8 +33,7 @@ public sealed class PackTests
             var spec = XDocument.Load(nuspec);
             var dependencies = spec.Descendants().Where(e => e.Name.LocalName == "dependency").ToDictionary(e => (string)e.Attribute("id")!, e => (string)e.Attribute("version")!);
             Assert.Equal("[1.2.3]", dependencies["RudderStack.AI"]);
-            // Microsoft.Extensions.AI stays a range: apps choose their version (CI's deps job pins it with ProviderVersions).
-            if (Environment.GetEnvironmentVariable("ProviderVersions") is null) Assert.Contains(",", dependencies["Microsoft.Extensions.AI"], StringComparison.Ordinal);
+            Assert.Matches(@"^\[\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\]$", dependencies["Microsoft.Extensions.AI"]);
             Assert.Contains(package.Entries, e => e.FullName == "packageIcon.png");
             Assert.Contains(package.Entries, e => e.FullName == "README.md");
         }

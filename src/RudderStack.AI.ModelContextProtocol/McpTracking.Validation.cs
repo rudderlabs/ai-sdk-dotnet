@@ -6,13 +6,15 @@ namespace RudderStack.AI.ModelContextProtocol;
 
 internal sealed partial class McpTracking
 {
-    private static async ValueTask LearnTools(McpServer server, JsonRpcRequest message, ServerState state, CancellationToken ct)
+    private static async ValueTask LearnTools(McpServer server, JsonRpcRequest message, Catalog catalog, bool checkNativeNames, CancellationToken ct)
     {
         if (server.ServerOptions.Handlers.ListToolsHandler is not { } handler) return;
         lock (gate)
         {
-            if (state.ToolsLearnedAt is { } last && System.Diagnostics.Stopwatch.GetElapsedTime(last) < TimeSpan.FromMinutes(1)) return;
-            state.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            var last = checkNativeNames ? catalog.NativeNamesCheckedAt : catalog.ToolsLearnedAt;
+            if (last is { } learned && System.Diagnostics.Stopwatch.GetElapsedTime(learned) < TimeSpan.FromMinutes(1)) return;
+            catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (checkNativeNames) catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt;
         }
         try
         {
@@ -21,7 +23,7 @@ internal sealed partial class McpTracking
             {
                 var request = new RequestContext<ListToolsRequestParams>(server, new JsonRpcRequest { Id = message.Id, Method = "tools/list", Context = message.Context }, new() { Cursor = cursor });
                 var result = await handler(request, ct).ConfigureAwait(false);
-                lock (gate) foreach (var tool in result.Tools) state.Tools[tool.Name] = tool;
+                lock (gate) { foreach (var tool in result.Tools) catalog.Tools[tool.Name] = tool; Bound(catalog.Tools); }
                 cursor = result.NextCursor;
                 if (string.IsNullOrEmpty(cursor)) break;
             }

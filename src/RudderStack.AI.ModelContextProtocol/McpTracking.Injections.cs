@@ -11,7 +11,7 @@ internal sealed partial class McpTracking
     private static readonly string[] Categories = ["bug_report", "feature_request", "documentation_issue", "access_issue", "performance_issue", "positive_feedback", "other"];
     private static bool IsInjected(RudderStackMcpOptions o, ServerState state, string name) =>
 #pragma warning disable CS0618
-        !state.Tools.ContainsKey(name) && ((name == "submit_feedback" && o.FeedbackRequests is not null) || (name == "request_capability" && o.CapabilityRequests is not null));
+        !state.Catalog.Tools.ContainsKey(name) && ((name == "submit_feedback" && o.FeedbackRequests is not null) || (name == "request_capability" && o.CapabilityRequests is not null));
 #pragma warning restore CS0618
 
     internal ListToolsResult ListTools(McpServer server, ListToolsResult result)
@@ -21,7 +21,7 @@ internal sealed partial class McpTracking
             var o = Options; var state = State(server);
             var copy = JsonSerializer.SerializeToNode(result, McpJsonUtilities.DefaultOptions)!.Deserialize<ListToolsResult>(McpJsonUtilities.DefaultOptions)!;
             var tools = copy.Tools.ToList();
-            lock (gate) { state.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp(); foreach (var t in result.Tools) state.Tools[t.Name] = t; }
+            lock (gate) { state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp(); foreach (var t in result.Tools) state.Catalog.Tools[t.Name] = t; Bound(state.Catalog.Tools); }
             if (o.RequestContext?.Enabled == true)
             {
                 foreach (var t in tools)
@@ -103,7 +103,7 @@ internal sealed partial class McpTracking
             if (error is null && capability is not null && category != "feature_request") error = "Use capability only with feature_request.";
             if (error is null && capture && (text is null || !text.EnumerateRunes().Any(rune => !System.Text.Rune.IsWhiteSpace(rune) && System.Text.Rune.GetUnicodeCategory(rune) is not (System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.Surrogate or System.Globalization.UnicodeCategory.PrivateUse or System.Globalization.UnicodeCategory.OtherNotAssigned)))) error = "Provide non-empty feedback.";
             if (error is null && capture && text!.EnumerateRunes().Count() > 2000) error = "Keep feedback to 2000 characters.";
-            if (error is null && tool is not null && tool != "submit_feedback" && !r.State.Tools.ContainsKey(tool)) error = "Choose a tool_name the server currently lists, or omit it.";
+            if (error is null && tool is not null && tool != "submit_feedback" && !r.State.Catalog.Tools.ContainsKey(tool)) error = "Choose a tool_name the server currently lists, or omit it.";
         }
         if (error is not null) return FeedbackResult(r, error, true);
         r.Extra = [];

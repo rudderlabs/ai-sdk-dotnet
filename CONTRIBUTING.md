@@ -28,7 +28,7 @@ examples/                              runnable console examples
 | `dotnet build -c Release` | Builds every project |
 | `dotnet test --solution RudderStack.AI.slnx` | Runs every test project |
 | `dotnet format RudderStack.AI.slnx --verify-no-changes` | Checks formatting and code style (CI lint); drop `--verify-no-changes` to fix |
-| `dotnet test --solution RudderStack.AI.slnx -p:ProviderVersions=floor` (or `latest`) | Runs the tests with every provider range pinned to its floor or to the latest version tested; discard the `packages.lock.json` changes it makes |
+| `dotnet test --solution RudderStack.AI.slnx -p:ProviderVersions=floor` (or `latest`) | Runs the tests with every provider pinned to its tested floor or latest version; discard the `packages.lock.json` changes it makes |
 
 Line coverage of the packages, as CI measures it (CI fails below 90%; the report is in `coverage/`):
 
@@ -50,10 +50,10 @@ dotnet dotnet-coverage collect --settings tests/coverage.settings.xml \
 
 ## Dependencies
 
-Test, build and CI dependencies are pinned to exact versions (`[x.y.z]` in `Directory.Packages.props`, tools in `.config/dotnet-tools.json`), and GitHub Actions by full commit SHA with a version comment. Provider and transport dependencies of the packages (`RudderAnalytics`, `OpenAI`, `Microsoft.Extensions.AI.Abstractions`) ship as ranges with a tested floor. Versions live in `Directory.Packages.props`; `packages.lock.json` files are committed and CI restores with `--locked-mode`.
+Test, build and CI dependencies are pinned to exact versions (`[x.y.z]` in `Directory.Packages.props`, tools in `.config/dotnet-tools.json`), and GitHub Actions by full commit SHA with a version comment. Provider and transport dependencies also ship as exact pins; defaults use the latest tested versions. Versions live in `Directory.Packages.props`; `packages.lock.json` files are committed and CI restores with `--locked-mode`.
 
-- Apps inherit a range's floor as their minimum. CI's `floors` job fails a PR that raises one unless the PR has the `floor-bump` label; add it, then re-run the job, when the raise is deliberate. The floor must have every client API the packages use.
-- On `main` and release PRs, CI's `deps` job runs the tests with every range pinned to its floor and to the latest version tested (`<Package>Latest` in `Directory.Packages.props`). Raise floors together: one provider's floor can force another's up. Re-run `-p:ProviderVersions=floor` after any bump.
+- The floor matrix preserves the oldest tested client APIs. CI's `floors` job fails a PR that raises one unless the PR has the `floor-bump` label; add it, then re-run the job, when the raise is deliberate. The floor must have every client API the packages use.
+- On `main` and release PRs, CI's `deps` job runs the tests with every provider pinned to its floor and latest tested version (`<Package>Latest` in `Directory.Packages.props`). Raise floors together: one provider's floor can force another's up. Re-run `-p:ProviderVersions=floor` after any bump.
 
 ## Commits and pull requests
 

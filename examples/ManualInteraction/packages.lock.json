@@ -34,23 +34,23 @@
       "examples.shared": {
         "type": "Project",
         "dependencies": {
-          "RudderAnalytics": "[2.0.3, 3.0.0)",
-          "RudderStack.AI": "[0.0.0, )",
-          "RudderStack.AI.TestKit": "[0.0.0, )"
+          "RudderAnalytics": "[2.0.3, 2.0.3]",
+          "RudderStack.AI": "[0.17.0, )",
+          "RudderStack.AI.TestKit": "[0.17.0, )"
         }
       },
       "rudderstack.ai": {
         "type": "Project",
         "dependencies": {
-          "RudderAnalytics": "[2.0.3, 3.0.0)"
+          "RudderAnalytics": "[2.0.3, 2.0.3]"
         }
       },
       "rudderstack.ai.testkit": {
         "type": "Project",
         "dependencies": {
           "JsonSchema.Net": "[8.0.5, 8.0.5]",
-          "RudderAnalytics": "[2.0.3, 3.0.0)",
-          "RudderStack.AI": "[0.0.0, )"
+          "RudderAnalytics": "[2.0.3, 2.0.3]",
+          "RudderStack.AI": "[0.17.0, )"
         }
       },
       "JsonSchema.Net": {
@@ -64,7 +64,7 @@
       },
       "RudderAnalytics": {
         "type": "CentralTransitive",
-        "requested": "[2.0.3, 3.0.0)",
+        "requested": "[2.0.3, 2.0.3]",
         "resolved": "2.0.3",
         "contentHash": "UwFH85D9wGJfWIs19HtX4fuEGX45Z1u7nvykgS3eUwQI5VXpxU6KMqvRiu6su4GICH7+yH2h+QMKptJoHTPBVw==",
         "dependencies": {

@@ -84,6 +84,16 @@ class FloorsTests(unittest.TestCase):
         self.commit(head)
         self.assertEqual(check_packages.raised_floors("HEAD^1", "HEAD"), want)
 
+    def test_latest_default_does_not_raise_floor(self):
+        def matrix(version):
+            return props(("ModelContextProtocol", f"[{version}]")).replace(
+                "</Project>",
+                "<ItemGroup Condition=\"'$(ProviderVersions)' == 'floor'\">"
+                '<PackageVersion Update="ModelContextProtocol" Version="[2.0.0]" />'
+                "</ItemGroup></Project>",
+            )
+        self.expect(matrix("2.0.0"), matrix("2.4.1"), [])
+
     def test_range_raise(self):
         self.expect(
             props(("RudderAnalytics", "[2.0.3, 3.0.0)")),
@@ -140,8 +150,8 @@ class NupkgTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "Directory.Packages.props").write_text(
             props(
-                ("RudderAnalytics", "[$(RudderAnalyticsFloor), 3.0.0)"),
-                ("OpenAI", "[2.1.0, 3.0.0)"),
+                ("RudderAnalytics", "[$(RudderAnalyticsFloor)]"),
+                ("OpenAI", "[2.1.0]"),
                 ("xunit.v3", "[4.0.3]"),
                 properties="    <RudderAnalyticsFloor>2.0.3</RudderAnalyticsFloor>",
             )
@@ -170,33 +180,33 @@ class NupkgTests(unittest.TestCase):
     def problems(self):
         return check_packages.nupkg_problems(self.out, self.root)
 
-    def test_mcp_range_and_exact_core(self):
+    def test_mcp_pin_and_exact_core(self):
         central = self.root / "Directory.Packages.props"
-        central.write_text(central.read_text().replace("</ItemGroup>", '<PackageVersion Include="ModelContextProtocol" Version="[2.0.0, 3.0.0)" /></ItemGroup>'))
+        central.write_text(central.read_text().replace("</ItemGroup>", '<PackageVersion Include="ModelContextProtocol" Version="[2.0.0]" /></ItemGroup>'))
         project = self.root / "src" / "RudderStack.AI.ModelContextProtocol"
         project.mkdir()
         (project / "RudderStack.AI.ModelContextProtocol.csproj").write_text("<Project />")
-        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))
-        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0, 3.0.0)"))
-        self.pack("RudderStack.AI.ModelContextProtocol", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("ModelContextProtocol", "[2.0.0, 3.0.0)"))
+        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3]"))
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0]"))
+        self.pack("RudderStack.AI.ModelContextProtocol", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("ModelContextProtocol", "[2.0.0]"))
         self.assertEqual(self.problems(), [])
         self.pack("RudderStack.AI.ModelContextProtocol", "1.2.3", ("ModelContextProtocol", "[2.4.1]"))
-        self.assertEqual(self.problems(), ["RudderStack.AI.ModelContextProtocol: ModelContextProtocol is [2.4.1], want [2.0.0, 3.0.0)"])
+        self.assertEqual(self.problems(), ["RudderStack.AI.ModelContextProtocol: ModelContextProtocol is [2.4.1], want [2.0.0]"])
 
-    def test_expected_ranges(self):
-        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))
-        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0, 3.0.0)"))
+    def test_expected_pins(self):
+        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3]"))
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0]"))
         self.assertEqual(self.problems(), [])
 
-    def test_wrong_ranges(self):
+    def test_wrong_versions(self):
         self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "2.0.3"))
         self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "1.2.3"), ("OpenAI", "[2.1.0, 4.0.0)"))
         self.assertEqual(
             self.problems(),
             [
-                "RudderStack.AI: RudderAnalytics is 2.0.3, want [2.0.3, 3.0.0)",
+                "RudderStack.AI: RudderAnalytics is 2.0.3, want [2.0.3]",
                 "RudderStack.AI.OpenAI: RudderStack.AI is 1.2.3, want [1.2.3]",
-                "RudderStack.AI.OpenAI: OpenAI is [2.1.0, 4.0.0), want [2.1.0, 3.0.0)",
+                "RudderStack.AI.OpenAI: OpenAI is [2.1.0, 4.0.0), want [2.1.0]",
             ],
         )
 
@@ -211,8 +221,8 @@ class NupkgTests(unittest.TestCase):
         self.assertEqual(problems[3], "packages have different versions: 1.2.3, 1.2.4")
 
     def test_extra_package_at_the_same_version(self):
-        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))
-        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0, 3.0.0)"))
+        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3]"))
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0]"))
         self.pack("RudderStack.AI.InternalProbe", "1.2.3")
         self.assertEqual(self.problems(), ["unexpected package RudderStack.AI.InternalProbe: no src project builds it"])
 

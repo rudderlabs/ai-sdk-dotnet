@@ -85,15 +85,23 @@ public static partial class RudderStackMcpExtensions
         {
             if (parent is not null && sent == parent.ElicitationSends)
             {
-                try
+                var errorType = cancellationToken.IsCancellationRequested ? "cancelled" : "invalid_request";
+                var duration = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                async Task Record()
                 {
-                    var p = parent.Base.DeepClone().AsObject();
-                    p["elicitation_action"] = "cancel"; p["error_type"] = cancellationToken.IsCancellationRequested ? "cancelled" : "invalid_request";
-                    p["duration_ms"] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                    if (parent.Message.Method == "tools/call") { p["tool_name"] = parent.Name; p["request_id"] = McpValues.RequestId(parent.Message.Id.Id); }
-                    McpTracking.Send(parent, "mcp_elicitation_completed", p);
+                    try
+                    {
+                        await parent.Ready.ConfigureAwait(false);
+                        var p = parent.Base.DeepClone().AsObject();
+                        p["elicitation_action"] = "cancel"; p["error_type"] = errorType;
+                        p["duration_ms"] = duration;
+                        if (parent.Message.Method == "tools/call") { p["tool_name"] = parent.Name; p["request_id"] = McpValues.RequestId(parent.Message.Id.Id); }
+                        McpTracking.Send(parent, "mcp_elicitation_completed", p);
+                    }
+                    catch (Exception trackingError) { McpTracking.Report(trackingError); }
                 }
-                catch (Exception trackingError) { McpTracking.Report(trackingError); }
+                if (parent.Message.Method == "tools/call") FlushCoordinator.TrackPending(Record());
+                else BackgroundRunner.TrackPending(Record);
             }
             throw;
         }

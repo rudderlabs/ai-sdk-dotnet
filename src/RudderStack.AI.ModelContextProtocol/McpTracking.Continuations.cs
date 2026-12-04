@@ -15,6 +15,7 @@ internal sealed partial class McpTracking
         var map = Continuations(r);
         lock (gate)
         {
+            if (r.State.Ended) return;
             foreach (var pair in requests)
             {
                 if (pair.Value is JsonObject input && McpValues.Text(input["method"]) == "elicitation/create")

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
@@ -16,30 +17,33 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     internal RudderStackMcpOptions Options { get; set; } = options;
     private static readonly object gate = new();
     private readonly ConditionalWeakTable<object, ServerState> servers = [];
-    private readonly BoundedMap<WeakReference<ServerState>> sessions = [];
+    // SDK 2.x message wrappers hold the physical McpServerImpl in this field.
+    private static readonly FieldInfo? DestinationOwner = typeof(McpServer).Assembly
+        .GetType("ModelContextProtocol.Server.DestinationBoundMcpServer")?
+        .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+        .SingleOrDefault(f => typeof(McpServer).IsAssignableFrom(f.FieldType));
     private static readonly BoundedMap<DateTimeOffset> seen = [];
     private static readonly BoundedMap<(McpClientInfo Client, DateTimeOffset Until, long Sequence)> remembered = [];
     private static readonly BoundedMap<Counter> counters = [];
     private static long initializeSequence;
-    private static readonly BoundedMap<Catalog> catalogs = [];
+    private readonly BoundedMap<Catalog> catalogs = [];
     private static readonly TimeSpan DefaultClientSeenWindow = TimeSpan.FromDays(1);
     private static readonly AsyncLocal<Request?> current = new();
     private const int MaxEntries = 10_000;
     private static readonly TimeSpan WriteBound = TimeSpan.FromSeconds(10);
     internal static Request? Current => current.Value;
-    internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); continuations.Clear(); catalogs.Clear(); initializeSequence = 0; } }
+    internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); continuations.Clear(); initializeSequence = 0; } }
     internal static readonly ConditionalWeakTable<McpServerOptions, McpTracking> Owners = [];
 
     internal sealed class ServerState
     {
         internal WeakReference<object>? Key;
         internal int LifetimeRegistered;
+        internal bool Ended;
         internal readonly BoundedMap<Request> Pending = [];
         internal readonly BoundedMap<Counter> Counters = [];
         internal readonly BoundedMap<(Request Request, DateTimeOffset Until)> Continuations = [];
-        internal readonly Dictionary<string, Tool> Tools = new(StringComparer.Ordinal);
         internal Catalog Catalog = new();
-        internal long? ToolsLearnedAt;
         internal long InitializeSequence;
         internal McpClientInfo? Client;
         internal string? Owner;
@@ -47,6 +51,9 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     internal sealed class Catalog
     {
+        internal readonly BoundedMap<Tool> Tools = [];
+        internal long? ToolsLearnedAt;
+        internal long? NativeNamesCheckedAt;
         internal readonly BoundedMap<string> Resources = [];
         internal readonly BoundedMap<string> Templates = [];
         internal readonly HashSet<string> Prompts = new(StringComparer.Ordinal);
@@ -101,30 +108,11 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         Owners.GetValue(server.ServerOptions, _ => this);
         var http = server.Services?.GetService<IHttpContextAccessor>()?.HttpContext;
-        // The SDK exposes a new destination wrapper for each message, but the HTTP feature is the session owner.
-        var owner = http?.Features.Get<McpServer>();
+        var owner = DestinationOwner?.DeclaringType?.IsInstanceOfType(server) == true
+            ? (McpServer)DestinationOwner.GetValue(server)!
+            : http?.Features.Get<McpServer>() ?? server;
         ServerState state;
-        lock (gate)
-        {
-            if (owner is not null)
-            {
-                state = servers.GetValue(owner, key => new() { Key = new(key) });
-                if (server.SessionId is { } id) { sessions[id] = new(state); Bound(sessions); }
-            }
-            else if (server.SessionId is { } id && sessions.TryGetValue(id, out var weak) && weak.TryGetTarget(out var existing))
-            {
-                state = existing;
-            }
-            else if (server.SessionId is { } rawSession)
-            {
-                state = servers.GetValue(server, key => new() { Key = new(key) });
-                sessions[rawSession] = new(state); Bound(sessions);
-            }
-            else
-            {
-                state = servers.GetValue(server.ServerOptions, key => new() { Key = new(key) });
-            }
-        }
+        lock (gate) state = servers.GetValue(owner, key => new() { Key = new(key) });
         var name = McpValues.Opaque(Options.ServerName) ?? McpValues.Opaque(server.ServerOptions.ServerInfo?.Name) ?? "unknown";
         lock (gate)
         {
@@ -133,16 +121,16 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         }
         return state;
     }
-    private void EndSession(ServerState state, string? sessionId)
+    private static void EndSession(ServerState state)
     {
         KeyValuePair<string, Request>[] pending;
         lock (gate)
         {
+            if (state.Ended) return;
+            state.Ended = true;
             pending = [.. state.Pending];
-            state.Pending.Clear(); state.Counters.Clear(); state.Continuations.Clear(); state.Tools.Clear();
+            state.Pending.Clear(); state.Counters.Clear(); state.Continuations.Clear();
             state.Client = null; state.Owner = null; state.Protocol = null;
-            if (state.Key?.TryGetTarget(out var key) == true) servers.Remove(key);
-            if (sessionId is not null) sessions.Remove(sessionId);
         }
         foreach (var entry in pending)
         {
@@ -159,14 +147,15 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         try
         {
+            if (BackgroundRunner.ShuttingDown) return null;
             var state = State(context.Server);
+            lock (gate) if (state.Ended) return null;
             if (context.JsonRpcMessage is not JsonRpcRequest message)
             {
                 // SDK notifications carry the session lifetime token, unlike individual request tokens.
                 if (context.JsonRpcMessage is JsonRpcNotification && ct.CanBeCanceled && Interlocked.CompareExchange(ref state.LifetimeRegistered, 1, 0) == 0)
                 {
-                    var sessionId = context.Server.SessionId;
-                    ct.Register(() => EndSession(state, sessionId));
+                    ct.Register(() => EndSession(state));
                 }
                 if (context.JsonRpcMessage is JsonRpcNotification { Method: not "notifications/cancelled" }) return null;
                 var wire = Wire(context.JsonRpcMessage);
@@ -214,13 +203,14 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 var toolName = McpValues.Text(pars["name"]) ?? "";
                 lock (gate)
                 {
-                    foreach (var tool in context.Server.ServerOptions.ToolCollection ?? []) state.Tools[tool.ProtocolTool.Name] = tool.ProtocolTool;
-                    state.Tools.TryGetValue(toolName, out r.Tool);
+                    foreach (var tool in context.Server.ServerOptions.ToolCollection ?? []) state.Catalog.Tools[tool.ProtocolTool.Name] = tool.ProtocolTool;
+                    Bound(state.Catalog.Tools);
+                    state.Catalog.Tools.TryGetValue(toolName, out r.Tool);
                 }
                 if (!(context.Server.ServerOptions.ToolCollection?.Any(t => t.ProtocolTool.Name == toolName) ?? false))
                 {
-                    await LearnTools(context.Server, message, state, ct).ConfigureAwait(false);
-                    lock (gate) state.Tools.TryGetValue(toolName, out r.Tool);
+                    await LearnTools(context.Server, message, state.Catalog, IsInjected(o, state, toolName), ct).ConfigureAwait(false);
+                    lock (gate) state.Catalog.Tools.TryGetValue(toolName, out r.Tool);
                 }
                 r.Name = McpValues.Opaque(r.Tool?.Name) ?? "unknown";
                 r.Injected = IsInjected(o, state, toolName);
@@ -257,8 +247,9 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 var prompt = McpValues.Text(pars["name"]) ?? "";
                 lock (gate) r.Name = state.Catalog.Prompts.Contains(prompt) || (context.Server.ServerOptions.PromptCollection?.Any(p => p.ProtocolPrompt.Name == prompt) ?? false) ? McpValues.Opaque(prompt) ?? "unknown" : "unknown";
             }
-            lock (gate) { state.Pending[Id(message.Id)] = r; Bound(state.Pending); }
             r.Ready = PrepareIdentity(r, identify, identityTask, sessionClient);
+            if (!BackgroundRunner.TrackPending(() => r.Ready)) return null;
+            lock (gate) { if (state.Ended) return null; state.Pending[Id(message.Id)] = r; Bound(state.Pending); }
             if (r.Injected)
             {
                 var feedback = Feedback(r);
@@ -323,6 +314,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         var map = r.Server.SessionId is not null ? r.State.Counters : counters;
         lock (gate)
         {
+            if (r.State.Ended) return;
             if (!map.TryGetValue(key, out var c)) map[key] = c = new();
             Bound(map); r.Counter = c;
             r.Extra["call_index"] = c.Index++;
@@ -356,13 +348,14 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         try
         {
             var state = State(context.Server);
+            lock (gate) if (state.Ended) return null;
             if (context.JsonRpcMessage is JsonRpcRequest { Method: "elicitation/create" } request)
             {
                 var parent = current.Value;
                 parent ??= Standalone(context.Server);
                 {
                     parent.ElicitationSends++;
-                    var r = new Request { Server = parent.Server, State = parent.State, Options = parent.Options, Message = request, Params = [], Identity = parent.Identity, Base = parent.Base.DeepClone().AsObject(), Scope = parent.Scope, Owner = parent.Owner, ClientKey = parent.ClientKey, Name = parent.Name };
+                    var r = new Request { Server = parent.Server, State = parent.State, Options = parent.Options, Message = request, Params = [], Identity = new(), Base = [], Scope = parent.Scope, Owner = parent.Owner, ClientKey = parent.ClientKey, Name = parent.Name };
                     r.Ready = InheritIdentity(r, parent);
                     if (parent.Message.Method == "tools/call") r.Extra["request_id"] = McpValues.RequestId(parent.Message.Id.Id);
                     lock (gate)
@@ -388,6 +381,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             if (id is null) return null;
             lock (gate) state.Pending.TryGetValue(id, out pending);
             if (pending is null) return null;
+            if (Interlocked.CompareExchange(ref pending.Finished, 2, 0) != 0) return null;
             // Initialization is remembered after identity resolves and the final response is written.
             if (wire["result"] is JsonObject result && pending.Message.Method != "initialize")
                 lock (gate) Learn(pending.State.Catalog, pending.Message.Method, result);
@@ -413,7 +407,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             catch (Exception e) { Report(e); }
             return;
         }
-        if (c is null || Interlocked.CompareExchange(ref c.Request.Finished, 1, 0) != 0) return;
+        if (c is null || Interlocked.CompareExchange(ref c.Request.Finished, 1, 2) != 2) return;
         FinishClaimed(c, accepted);
     }
     private static void FinishClaimed(Completion c, bool accepted)
@@ -423,8 +417,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             var id = Id(c.Request.Message.Id);
             if (c.Request.State.Pending.TryGetValue(id, out var pending) && ReferenceEquals(pending, c.Request)) c.Request.State.Pending.Remove(id);
         }
-        var finish = CompleteReady(c, accepted);
-        FlushCoordinator.TrackPending(finish);
+        FlushCoordinator.TrackPending(CompleteReady(c, accepted));
     }
     private static async Task CompleteReady(Completion c, bool accepted)
     {
@@ -436,6 +429,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         lock (gate)
         {
+            if (r.State.Ended) return;
             if (r.InitializeSequence > r.State.InitializeSequence)
             {
                 r.State.InitializeSequence = r.InitializeSequence;
