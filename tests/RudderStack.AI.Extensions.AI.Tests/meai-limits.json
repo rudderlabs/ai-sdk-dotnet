@@ -15,7 +15,7 @@
     "fixture": "conformance-v0.4.json",
     "case": "gateway_litellm_proxy_headers",
     "field": "cost_usd",
-    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
+    "reason": "IChatClient does not expose response headers, so the cost and served model a gateway reports in x-litellm-* headers are lost (usage.cost in the body is read)"
   },
   {
     "fixture": "conformance-v0.4.json",
