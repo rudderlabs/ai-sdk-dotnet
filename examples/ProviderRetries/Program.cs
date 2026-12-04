@@ -44,6 +44,7 @@ InteractionOptions Options(string scenario) => new()
     PromptText = question,
 };
 
+var exitCode = 0;
 async Task<string> Ask(string scenario, Func<Task<string>> call)
 {
     try
@@ -52,6 +53,9 @@ async Task<string> Ask(string scenario, Func<Task<string>> call)
     }
     catch (Exception ex)
     {
+        // Under --live nothing is throttled on purpose, so any failure (bad key, no connection) is a real one.
+        // Under --check the scripted 429s are expected and verified from the recorded events instead.
+        if (host.Live) exitCode = 1;
         return ex.GetType().Name;
     }
 }
@@ -105,4 +109,4 @@ if (retried is not null && used is not null && loop is not null)
 }
 host.Check(host.Requests.Count == 7, $"seven requests on the wire, got {host.Requests.Count}");
 
-return host.Finish(0);
+return host.Finish(exitCode);

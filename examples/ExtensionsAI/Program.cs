@@ -27,7 +27,8 @@ host.Script(
 // A plain OpenAI client: tracking happens in the IChatClient pipeline (AddRudderStack here too would count each call twice).
 var openAI = new ChatClient(host.Chat.Model, new ApiKeyCredential(host.ApiKey),
     new OpenAIClientOptions { Endpoint = new Uri(host.BaseUrl), Transport = new HttpClientPipelineTransport(host.Http) });
-var provider = Environment.GetEnvironmentVariable("OPENAI_PROVIDER") ?? "openai";
+// Only --live reads OPENAI_PROVIDER: --check stays deterministic whatever the environment holds.
+var provider = host.Live ? Environment.GetEnvironmentVariable("OPENAI_PROVIDER") ?? "openai" : "openai";
 
 var chat = openAI.AsIChatClient()
     .AsBuilder()

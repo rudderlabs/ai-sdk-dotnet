@@ -86,6 +86,7 @@ async Task<string> Run(string scenario, Func<IAsyncEnumerable<StreamingChatCompl
         return ex.GetType().Name;
     }
 }
+// Only scenario 1 runs under --live and it ends by leaving the loop, so an exception there is a real failure.
 
 // 1. The user presses stop while the second tool call streams in: leaving the loop disposes the stream.
 var stopped = await Run("stop", async stream =>
@@ -98,7 +99,11 @@ var stopped = await Run("stop", async stream =>
     }
 });
 Console.WriteLine($"stop: {stopped}");
-if (host.Live) { await host.FlushAsync(); return host.Finish(0); }
+if (host.Live)
+{
+    await host.FlushAsync();
+    return host.Finish(stopped == "finished" ? exitCode : 1);
+}
 
 // 2. The provider sends an error event mid-stream. The OpenAI .NET client ignores SSE error events, so the app sees a normal end
 //    (the line below prints "finished"); the SDK still records the call as an error.
