@@ -30,9 +30,10 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
     {
         TrackedCall? call = null;
         byte[] body = [];
+        var asked = false;
         try
         {
-            (call, body) = await Begin(message, async).ConfigureAwait(false);
+            (call, body, asked) = await Begin(message, async).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -46,9 +47,8 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
         }
 
         var host = message.Request.Uri?.Host ?? "";
-        var injected = call.Streamed && call.IsChat && WithUsage(call, body, host) is not null;
         var original = body;
-        var sent = injected ? WithUsage(call, body, host) : null;
+        var sent = call.Streamed && call.IsChat ? WithUsage(body, host, asked) : null;
         try
         {
             using (SpanEmitter.Enter(call.Span))
@@ -73,21 +73,21 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
     }
 
     // Reads the request and decides whether to track it: the call, and the body as sent.
-    private async ValueTask<(TrackedCall? Call, byte[] Body)> Begin(PipelineMessage message, bool async)
+    private async ValueTask<(TrackedCall? Call, byte[] Body, bool Asked)> Begin(PipelineMessage message, bool async)
     {
         var request = message.Request;
-        if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase)) return (null, []);
+        if (!string.Equals(request.Method, "POST", StringComparison.OrdinalIgnoreCase)) return (null, [], false);
         var path = request.Uri?.AbsolutePath.TrimEnd('/') ?? "";
         var chat = path.EndsWith("/chat/completions", StringComparison.Ordinal);
-        if (!chat && !path.EndsWith("/responses", StringComparison.Ordinal)) return (null, []);
+        if (!chat && !path.EndsWith("/responses", StringComparison.Ordinal)) return (null, [], false);
         // Seen by an outer copy of this policy (client options wrapped twice): tracked once.
-        if (message.TryGetProperty(typeof(RudderStackOpenAIPolicy), out _)) return (null, []);
+        if (message.TryGetProperty(typeof(RudderStackOpenAIPolicy), out _)) return (null, [], false);
         message.SetProperty(typeof(RudderStackOpenAIPolicy), NoTrack);
-        if (Ambient.Untracked.Value) return (null, []);
+        if (Ambient.Untracked.Value) return (null, [], false);
 
         // The body is read once and put back as the app wrote it.
         var original = request.Content;
-        if (original is null) return (null, []);
+        if (original is null) return (null, [], false);
         byte[] bytes;
         using (var buffer = new MemoryStream())
         {
@@ -106,19 +106,17 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
         }
         catch (JsonException)
         {
-            return (null, bytes);
+            return (null, bytes, false);
         }
-        if (!root.IsObject()) return (null, bytes);
+        if (!root.IsObject()) return (null, bytes, false);
         var streamed = root.P("stream").IsTrue();
         // A non-streamed background response is only queued: its outcome comes from polling, which is not tracked.
-        if (!chat && !streamed && root.P("background").IsTrue()) return (null, bytes);
+        if (!chat && !streamed && root.P("background").IsTrue()) return (null, bytes, false);
 
         var (interaction, ephemeral) = RudderStackAI.InteractionForCall(options.Analytics, TrackedCall.Integration);
         var startedAt = RudderStackAI.Clock.GetUtcNow();
         var model = root.P("model").Str() ?? DeploymentOf(path);
         var content = Wants(interaction);
-        Action? close = null;
-        if (streamed) close = interaction.StreamOpened();
         var call = new TrackedCall
         {
             Interaction = interaction,
@@ -128,7 +126,6 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
             Options = options,
             IsChat = chat,
             Streamed = streamed,
-            Request = root,
             Model = model,
             ForcedTool = StructuredOutput.ForcedToolName(root),
             StartedAt = startedAt,
@@ -136,10 +133,11 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
             KeptMessages = KeepsText ? (chat ? root.P("messages") : root.P("input")) : null,
             WantsContent = content,
             WantsText = content || interaction.Capture.AnswerText,
-            CloseStream = close,
         };
-        RecordToolResults(call);
-        return (call, bytes);
+        RecordToolResults(call, root, chat);
+        // Opened last: nothing after it can fail and leave the count raised.
+        if (streamed) call.CloseStream = interaction.StreamOpened();
+        return (call, bytes, root.P("stream_options").P("include_usage").IsTrue());
     }
 
     private static bool KeepsText => RudderStackAI.Options.Classifier is not null || RudderStackAI.Options.Evaluator is not null;
@@ -160,13 +158,13 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
     }
 
     // Outputs of earlier tool calls this request sends back (no error flag: the outcome stays unknown, unless the output says it failed).
-    private static void RecordToolResults(TrackedCall call)
+    private static void RecordToolResults(TrackedCall call, JsonElement request, bool chat)
     {
         try
         {
-            var results = call.IsChat
-                ? call.Request.P("messages").Items().Where(m => m.P("role").Str() == "tool").Select(m => (m.P("tool_call_id").Str(), m.P("content")))
-                : call.Request.P("input").Items().Where(i => i.P("type").Str()?.EndsWith("_call_output", StringComparison.Ordinal) == true).Select(i => (i.P("call_id").Str(), i.P("output")));
+            var results = chat
+                ? request.P("messages").Items().Where(m => m.P("role").Str() == "tool").Select(m => (m.P("tool_call_id").Str(), m.P("content")))
+                : request.P("input").Items().Where(i => i.P("type").Str()?.EndsWith("_call_output", StringComparison.Ordinal) == true).Select(i => (i.P("call_id").Str(), i.P("output")));
             foreach (var (id, output) in results)
             {
                 if (string.IsNullOrEmpty(id) || output.ValueKind == JsonValueKind.Undefined) continue;
@@ -190,10 +188,9 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
     }
 
     // The request with usage asked for; null when the caller asked, the host refused before, or the app opted out.
-    private byte[]? WithUsage(TrackedCall call, byte[] body, string host)
+    private byte[]? WithUsage(byte[] body, string host, bool asked)
     {
         if (options.StreamUsage == false || IsRejected(host)) return null;
-        var asked = call.Request.P("stream_options").P("include_usage").IsTrue();
         return asked ? null : StreamOptionsInjector.Inject(body);
     }
 
@@ -265,6 +262,7 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
 
     private static async ValueTask Respond(TrackedCall call, PipelineMessage message, bool injected, bool async)
     {
+        var rethrown = false;
         try
         {
             var response = message.Response;
@@ -272,7 +270,18 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
             if (response.Status >= 400)
             {
                 call.CloseStream?.Invoke();
-                var raw = await Buffer(response, async, message.CancellationToken).ConfigureAwait(false);
+                BinaryData raw;
+                try
+                {
+                    raw = await Buffer(response, async, message.CancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // The error body could not be read: the call fails with that error, which the app sees too.
+                    Failed(call, message, ex);
+                    rethrown = true;
+                    throw;
+                }
                 var error = ParseOrDefault(raw);
                 call.RecordFailure(OpenAIErrors.TypeOfBody(response.Status, error));
                 return;
@@ -287,17 +296,18 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
             call.CloseStream?.Invoke();
             var body = await Buffer(response, async, message.CancellationToken).ConfigureAwait(false);
             using var document = JsonDocument.Parse(body);
-            var recorded = call.IsChat
+            _ = call.IsChat
                 ? OpenAIExtract.RecordChat(call, document.RootElement, Gateway.Of(response))
                 : OpenAIExtract.RecordResponses(call, document.RootElement, Gateway.Of(response));
-            if (recorded) call.EndEphemeral();
+            // Ended even when nothing was recorded (a queued response), so the span and interaction do not leak.
+            call.EndEphemeral();
         }
         catch (JsonException)
         {
             // A 2xx body that is not JSON: the client fails to read it too.
             call.RecordFailure("api_error");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!rethrown)
         {
             ErrorReporter.Report(ErrorKind.Internal, "openai.response", ex);
             call.EndEphemeral();

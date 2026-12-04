@@ -13,8 +13,10 @@ internal abstract class StreamObserver : ISseObserver
     private readonly Dictionary<string, StreamTool> toolKeys = new(StringComparer.Ordinal);
     private readonly StringBuilder text = new();
     private readonly bool keepText = RudderStackAI.Options.Classifier is not null || RudderStackAI.Options.Evaluator is not null;
+    private readonly Action removeHook;
     private bool finished;
     private bool seenFirst;
+    private string? pendingError;
 
     protected StreamObserver(TrackedCall call, Gateway gateway)
     {
@@ -22,7 +24,7 @@ internal abstract class StreamObserver : ISseObserver
         Gateway = gateway;
         Model = call.Model;
         // A stream the interaction outlives is cancelled with the answer, unless the terminal event already arrived.
-        call.Interaction.OnBeforeEnd(() => Finish(Complete ? StreamEnd.Completed : StreamEnd.Cancelled, null));
+        removeHook = call.Interaction.OnBeforeEnd(() => Finish(Complete ? StreamEnd.Completed : StreamEnd.Cancelled, null));
     }
 
     protected TrackedCall Call { get; }
@@ -57,10 +59,17 @@ internal abstract class StreamObserver : ISseObserver
 
     public bool OnEvent(string? name, string data)
     {
+        bool hide;
+        string? failure;
         lock (gate)
         {
-            return !finished && Handle(name, data);
+            hide = !finished && Handle(name, data);
+            failure = pendingError;
+            pendingError = null;
         }
+        // App code (hooks, analytics) runs outside the lock.
+        if (failure is not null) Finish(StreamEnd.Errored, failure);
+        return hide;
     }
 
     public void Finish(StreamEnd end, string? errorType)
@@ -70,6 +79,7 @@ internal abstract class StreamObserver : ISseObserver
             if (finished) return;
             finished = true;
         }
+        removeHook();
         try
         {
             Report(end, errorType);
@@ -84,14 +94,14 @@ internal abstract class StreamObserver : ISseObserver
         }
     }
 
-    // Under the observer's lock; true hides the event from the app.
+    // Under the observer's lock, so it runs no app code; true hides the event from the app.
     protected abstract bool Handle(string? name, string data);
 
     // Records the call when the terminal event gave its response, as a non-streamed call would be; false uses the default.
     protected virtual bool RecordFinal(StreamEnd end) => false;
 
-    // A failed event ends the stream early; whatever the app reads after it is not reported again.
-    protected void Fail(string errorType) => Finish(StreamEnd.Errored, errorType);
+    // A failed event ends the stream early (reported once the lock is left); whatever the app reads after it is not reported again.
+    protected void Fail(string errorType) => pendingError = errorType;
 
     protected void FirstToken()
     {

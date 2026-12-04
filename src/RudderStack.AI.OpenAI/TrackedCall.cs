@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace RudderStack.AI.OpenAI;
 
 // One tracked HTTP exchange: the interaction it reports into, its span, and what it records (Go kit.Call).
@@ -22,9 +20,7 @@ internal sealed class TrackedCall
 
     internal required bool Streamed { get; init; }
 
-    // The request: its model, forced tool and messages.
-    internal required JsonElement Request { get; init; }
-
+    // The request's model and forced tool (the body itself is not kept).
     internal string? Model { get; init; }
 
     internal string? ForcedTool { get; init; }
@@ -41,7 +37,7 @@ internal sealed class TrackedCall
     internal bool WantsContent { get; init; }
 
     // Closes the open-stream count of a streamed request.
-    internal Action? CloseStream { get; init; }
+    internal Action? CloseStream { get; set; }
 
     internal DateTimeOffset? FirstTokenAt { get; set; }
 
