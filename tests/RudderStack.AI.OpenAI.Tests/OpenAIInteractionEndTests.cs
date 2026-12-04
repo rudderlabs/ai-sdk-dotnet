@@ -6,8 +6,8 @@ using static RudderStack.AI.OpenAI.Tests.Wire;
 
 namespace RudderStack.AI.OpenAI.Tests;
 
-// Review round: Denis's findings on the OpenAI policy.
-public sealed class OpenAIDenisRoundTests : IDisposable
+// Calls and stream filtering when the interaction ends before the call settles.
+public sealed class OpenAIInteractionEndTests : IDisposable
 {
     private readonly Rig rig = new();
 
