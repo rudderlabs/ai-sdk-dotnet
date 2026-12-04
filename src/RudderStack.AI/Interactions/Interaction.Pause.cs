@@ -58,10 +58,15 @@ public sealed partial class Interaction
     }
 
     // Runs once before the answer is finalized (a pause or the final end); adapters flush buffered reports here.
-    internal void OnBeforeEnd(Action fn)
+    // Returns a remover: a hook whose work finished early takes itself out (Node beforeEnd).
+    internal Action OnBeforeEnd(Action fn)
     {
         ArgumentNullException.ThrowIfNull(fn);
         lock (gate) beforeEnd.Add(fn);
+        return () =>
+        {
+            lock (gate) beforeEnd.Remove(fn);
+        };
     }
 
     // Keeps the ancestry of spans that are not model calls, so a nested span call is recognised later (Node recordSpanAncestry).
