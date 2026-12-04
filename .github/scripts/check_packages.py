@@ -7,7 +7,7 @@ check_packages.py floors <base-ref> <head-ref>
     CI fails on any output unless the PR has the floor-bump label.
 
 check_packages.py nupkgs <dir>
-    Checks every .nupkg in <dir>: one per project in src/, all at one version, and each dependency
+    Checks every .nupkg in <dir>: exactly one per project in src/ and none else, all at one version, and each dependency
     as Global Constraints set it. A provider ships [<floor>, <upper>) with the floor from
     Directory.Packages.props, a package of this repo is pinned at exactly [<version>], and any other
     dependency fails until it is added here.
@@ -127,6 +127,7 @@ def nupkg_problems(directory, root="."):
             if actual != want:
                 problems.append(f"{package_id}: {name} is {actual}, want {want}")
     problems += [f"no package for src project {i}" for i in sorted(expected_ids - ids)]
+    problems += [f"unexpected package {i}: no src project builds it" for i in sorted(ids - expected_ids)]
     if len(versions) > 1:
         problems.append("packages have different versions: " + ", ".join(sorted(versions)))
     return problems
