@@ -1,17 +1,121 @@
 # Integrations
 
-## Microsoft.Extensions.AI (`RudderStack.AI.Extensions.AI`)
+- [OpenAI](#openai)
+- [Microsoft.Extensions.AI](#microsoftextensionsai)
+- [Manual recording](#manual-recording)
+- [Deduplication](#deduplication)
+- [Compatibility](#compatibility)
+- [Platform limits](#platform-limits)
 
-`UseRudderStack()` is `IChatClient` middleware (integration `microsoft-extensions-ai`). Place it after `UseFunctionInvocation()`: `inner.AsBuilder().UseFunctionInvocation().UseRudderStack().Build()`.
+An integration records each model call (provider, model, tokens, timing, finish reason, tool calls and results, errors) into the current interaction. It never changes the request or the response your code sees, apart from the OpenAI `stream_options` injection below. Wrap the turn in `RunInteractionAsync` so the calls of one turn become one answer.
 
-### Limits
+## OpenAI
 
-The shared `openai.chat` conformance cases run through the real OpenAI client's `AsIChatClient()` and `UseRudderStack()`. The cases that cannot pass, because `IChatClient` or the OpenAI .NET client does not expose a field, are listed with the field and the reason in [`tests/RudderStack.AI.Extensions.AI.Tests/meai-limits.json`](../tests/RudderStack.AI.Extensions.AI.Tests/meai-limits.json); the test fails when a listed case starts to pass. In short:
+Package `RudderStack.AI.OpenAI`. `AddRudderStack` adds a pipeline policy to any `System.ClientModel` client options:
 
-- Gateway headers (`x-litellm-*`): `IChatClient` does not expose response headers, so the cost and served model a gateway reports there are lost. `usage.cost` in the body is read, so a gateway that reports cost in the body is priced.
-- A rejected `stream_options.include_usage`: the OpenAI wrapper retries without it, but the Microsoft.Extensions.AI OpenAI adapter always sends it and has no such retry, so the 400 reaches the app.
-- A custom (non-function) tool call: the OpenAI .NET client throws, so the response never reaches the middleware.
-- A streamed tool call without an ID: the Microsoft.Extensions.AI OpenAI adapter throws (`FunctionCallContent` needs a call ID).
-- Cut-off streamed tool arguments (invalid JSON): the adapter parses them itself, so they reach the middleware as no arguments.
+```csharp
+var options = new OpenAIClientOptions { Endpoint = new Uri("https://openrouter.ai/api/v1") }
+    .AddRudderStack(new RudderStackOpenAIOptions(Provider: "openrouter"));
+var chat = new ChatClient("openrouter/auto", new ApiKeyCredential(key), options);
+```
+
+`RudderStackOpenAIOptions(Provider, Analytics, CallPurpose, FallbackUsed, Byok, StreamUsage)`; every argument is optional.
+
+- Tracked: POST requests whose path ends in `/chat/completions` or `/responses`. Everything else passes through. Non-streamed Responses with `background: true` are not tracked.
+- The policy sits at the per-call position, so one SDK method is one call and a successful retry is not counted. Applying `AddRudderStack` twice still tracks each call once.
+- `Provider` defaults to `openai`. A `*.openai.azure.com` host means `azure.ai.openai`, priced through `AzureDeploymentModels`. Set `Provider` for `openrouter`, `litellm` or another OpenAI-compatible endpoint. A reported `usage.cost` or `x-litellm-*` header wins over registered prices.
+- Streaming: the response stream is wrapped and the call is recorded when it ends. Stopping early or a cancelled token before the terminal event records `cancelled` (tokens seen are kept, unpriced); a deadline records `timeout`; a provider or read error records the mapped error with the tokens seen. A Responses stream without a terminal event is `api_error`; a Chat Completions stream that ends without `[DONE]` is not. If the interaction ends while a stream is open, the call is `cancelled` unless the terminal event was already seen.
+- Streamed Chat Completions need `stream_options.include_usage` for token counts. By default the policy adds it unless you already set it to true (a `false` is replaced by `true`), removes the usage-only chunk it caused from what your code reads, and resends once without it only when the endpoint rejects the parameter with a 400 or 422 that names it or carries no error code. The rejection is remembered per host only when it named the parameter and the resend succeeded. `StreamUsage = true` always injects and never resends; set `StreamUsage = false` to never inject (a `false` in your own body does not opt out).
+- Convenience streaming of the OpenAI .NET client (`CompleteChatStreamingAsync`) sets `include_usage` itself. The SDK injects it only for protocol-level calls.
+- The OpenAI .NET client ignores an SSE `error` event: your code sees a normal end. The SDK records the call as failed.
+- Azure OpenAI: `Azure.AI.OpenAI` 2.1.0, the latest stable release, fails at runtime (`MissingMethodException`) with the OpenAI 2.6+ client this package needs. Use a newer `Azure.AI.OpenAI`; the [example](../examples/AzureOpenAI) uses 2.9.0-beta.1.
+- A stream created outside an interaction and first read inside one belongs to the interaction current at the first read.
+- Tool calls come from `tool_calls` of every choice and Responses `*_call` items (`mcp_call` with its server). Results are matched from the next request by ID. OpenAI reports no tool error flag, so the status stays `unknown`, except a Responses output with `successful: false`, which is `api_error`. Server tools are counted by kind. A request that forces one named function marks its response tool call as a structured-output candidate: with no result and no event rule it is not counted at the end.
+- A `refusal` finish reason stays a `success`.
+
+## Microsoft.Extensions.AI
+
+Package `RudderStack.AI.Extensions.AI`. `UseRudderStack` wraps an `IChatClient`. Add it after `UseFunctionInvocation()`, so it sits next to the provider and sees every model call of the tool loop:
+
+```csharp
+IChatClient client = inner.AsBuilder().UseFunctionInvocation().UseRudderStack().Build();
+```
+
+Placed outside `UseFunctionInvocation()`, the whole tool loop is one call, and a wrapped client called from a tool runs untracked. Options are `Provider`, `Analytics`, `CallPurpose`, `FallbackUsed` and `Byok`.
+
+To label each answer with a model, pass `ClassifierOptions.FromChatClient(client, "model-name", intents: [...])` as `AIOptions.Classifier`. The classifier call is never tracked.
+
+- Provider is the option, else the client's `ChatClientMetadata.ProviderName`, normalised. Model is the response's `ModelId`, else `ChatOptions.ModelId`, else the metadata default; `requested_model` is `ChatOptions.ModelId`.
+- Usage comes from `UsageDetails`. Cached input tokens are a subset of input and reasoning tokens a subset of output; neither is added again. Without usage the call is unpriced and has no `cost_usd`.
+- `finish_reason` maps `stop`, `length`, `tool_calls` and `content_filter`. `ContentFilter` fails the answer with `error_type: content_filter`; `Length` leaves it `incomplete`.
+- Tool calls come from `FunctionCallContent` in the response, results from `FunctionResultContent` in the next request, matched by `CallId`. `ChatToolMode.RequireSpecific(name)` marks matching calls as structured-output candidates.
+- Streaming wraps the update stream, takes time to first token from the first update and aggregates at the end. Endings follow the OpenAI rules above. Cancellation of the request token is `cancelled`.
+- Do not stack `UseRudderStack` over a client that already has `AddRudderStack` on its options: both would record the call.
+
+### Limits of the `IChatClient` path
+
+The shared `openai.chat` conformance cases run through the OpenAI client's `AsIChatClient()` and `UseRudderStack()`. The cases that cannot pass are listed with the field and the reason in [`meai-limits.json`](../tests/RudderStack.AI.Extensions.AI.Tests/meai-limits.json); the test fails when a listed case starts to pass.
+
+| Case | Field | Reason |
+| --- | --- | --- |
+| `openai_chat_stream_usage_param_rejected` | `stream_options` | The OpenAI wrapper retries a rejected `stream_options.include_usage` without it. The Microsoft.Extensions.AI OpenAI adapter always sends it and has no retry, so the 400 reaches the app. |
+| `gateway_litellm_proxy_headers` | `cost_usd` | `IChatClient` does not expose response headers, so the cost and served model a gateway reports in `x-litellm-*` headers are lost (`usage.cost` in the body is read). |
+| `gateway_litellm_proxy_stream_usage_cost` | `model` | The served model and its provider come from the `x-litellm-model-name` header, which `IChatClient` does not expose (`usage.cost` is read from the raw chunk). |
+| `openai_custom_tool_streamed_args` | `tool_call` | The OpenAI .NET client throws on a custom (non-function) tool call, so the response never reaches the middleware. |
+| `openai_chat_stream_tool_no_id_wrapped_twice` | `tool_call_id` | A streamed tool call without an ID makes the adapter throw (`FunctionCallContent` needs a call ID). |
+| `per_call_content_openai_chat_stream_error_partial_arguments` | `input_messages` | The adapter parses streamed tool arguments itself, so a cut-off (invalid JSON) argument string reaches the middleware as no arguments. |
 
 Raw SSE `error` events, refusals and tool calls from additional choices are read from the raw OpenAI chunks and recorded.
+
+## Manual recording
+
+Any other client is recorded by hand on the interaction:
+
+```csharp
+await RudderStackAI.RunInteractionAsync(new InteractionOptions { UserId = user.Id }, async interaction =>
+{
+    var reply = await myClient.CompleteAsync(prompt);
+    interaction.RecordCall(new LlmCall
+    {
+        Provider = "anthropic", Model = reply.Model,
+        InputTokens = reply.Usage.Input, OutputTokens = reply.Usage.Output, FinishReason = reply.StopReason,
+    });
+    interaction.RecordToolCall(new ToolCall { Id = "toolu_1", Name = "lookup_order" });
+    interaction.RecordToolResult(new ToolResult { Id = "toolu_1", Result = order });
+});
+```
+
+Follow the token convention in [events](events.md#totals-and-usage_breakdown). `LlmCall` also takes cache, service tier, server tool, timing, error and content fields (`InputMessages`, `OutputText`, `OutputToolCalls`). `RecordCall` returns false when the call was ignored: a repeated provider response ID, or the interaction already ended. These events carry `integration: manual`.
+
+## Deduplication
+
+A call reported twice, for example by a wrapper and by your own `RecordCall`, is ignored when it repeats a provider response ID. A repeat without a response ID counts again. Tool calls are de-duplicated by tool call ID; a repeat without one, or past `MaxCallsPerInteraction`, counts again. After a [pause](configuration.md#pauses-and-resumes), tool calls are still counted once by tool call ID, and model calls by response ID.
+
+## Compatibility
+
+- Target framework: net8.0. The packages run on later runtimes.
+- `RudderAnalytics`: a range from 2.0.3, the tested floor, up to but not including 3.0.0. It is the only client the SDK drives, through the `IRudderAnalyticsClient` interface. A client that cannot do what the SDK asks reports `ErrorKind.ClientOutdated`.
+- `RudderStack.AI.OpenAI` and `RudderStack.AI.Extensions.AI` depend on `RudderStack.AI` at exactly their own version, and on the provider package as a range with a tested floor: `OpenAI` from 2.6.0 up to but not including 3.0.0, `Microsoft.Extensions.AI` from 10.3.0 up to but not including 12.0.0. CI runs the tests against the floor and the newest tested version of each range (OpenAI 2.15.0, Microsoft.Extensions.AI 11.0.1).
+- The SDK is not trim or Native AOT compatible: captured values are serialized with reflection-based `System.Text.Json`.
+
+## Platform limits
+
+Every difference from the Node.js, Python and Go SDKs, with its reason.
+
+| Difference | Reason |
+| --- | --- |
+| A span's `messageId` is a random GUID. | RudderAnalytics 2.0.3 for .NET has no way to set a message ID. |
+| A full RudderAnalytics queue is not reported. | The client flushes instead of refusing when its queue is full, so the SDK cannot see it. Go has the same limit. |
+| Options are typed: no string-to-boolean coercion, no unknown keys. | `CaptureContent` holds booleans and policies; invalid objects do not compile. |
+| The `ProcessExit` flush is best effort. | The runtime bounds exit handlers and the client may already be disposed. Use `ShutdownAsync`. |
+| Captured POCOs are converted with `System.Text.Json`. | Newtonsoft attributes such as `[JsonIgnore]` are ignored and public fields are dropped. A cyclic reference is left out and the other properties are kept. No polymorphism discriminator is written. |
+| `long` values above 2^53 are kept as numbers; an unspecified `DateTime` is read as UTC. | JSON numbers have no integer type; `DateTimeKind.Unspecified` carries no zone. |
+| Serializer descriptors for .NET are not defined. | The shared spec has none for .NET yet; the serializer-capture conformance cases are skipped. |
+| Anthropic, Google Gen AI and Bedrock have no direct wrapper. | Not supported yet; use an `IChatClient` adapter (see the `AnthropicViaIChatClient` example) or [manual recording](#manual-recording). The conformance cases for these providers are skipped. |
+| No LangChain, OpenAI Agents, Claude Agent SDK or Vercel AI SDK integrations; no MCP server wrapper; no framework span integrations. | No integration package exists for them (Vercel is Node.js only). The matching conformance cases are skipped. |
+| No OpenTelemetry exporter. | Not supported yet. The SDK sends wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only. The tracing, span-dedup and `spans` conformance cases are skipped. |
+| `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
+| Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |
+| Third-party exception types are matched by name. | There is no shared provider error base type across .NET libraries. |
+| Time-bounded masking reads the SDK clock. | A clock that advances 100 ms or more per read times out every mask. This matters only when you replace the SDK clock in tests. |
+| `End` racing `Pause` from another thread keeps whichever the interaction accepts first. | Same guard as the Node.js SDK; unusual in practice. |
