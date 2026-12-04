@@ -83,7 +83,6 @@ catch (Exception ex)
 }
 
 await host.FlushAsync();
-if (host.Live) Console.WriteLine($"Sent ai_user_prompt_created and ai_response_received for {interaction.Id}");
 
 var prompts = host.EventsNamed("ai_user_prompt_created");
 var responses = host.EventsNamed("ai_response_received");
@@ -98,4 +97,4 @@ if (responses.Count == 1)
     host.Check(r.Str("outcome") == "answered" && r.Str("intent") == "order_status", "outcome and intent are set");
     host.Check(r.Str("response_text") == "Order 1234 has shipped and arrives in 2 days.", "the answer text is captured");
 }
-return host.Finish(exitCode);
+return host.Finish(exitCode, $"Sent ai_user_prompt_created and ai_response_received for {interaction.Id}");

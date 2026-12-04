@@ -48,7 +48,6 @@ catch (Exception ex)
 }
 
 await host.FlushAsync();
-if (host.Live && exitCode == 0) Console.WriteLine("Sent ai_response_received with total_cost_usd");
 
 var responses = host.EventsNamed("ai_response_received");
 host.Check(responses.Count == 1, "one response event");
@@ -56,4 +55,4 @@ host.Check(responses.Count == 1, "one response event");
 host.Check(cost is { } c && Math.Abs(c - 0.0006) < 1e-12, $"EstimateCost on the served model is $0.0006, got {Usd(cost)}");
 host.Check(whatIf is { } w && Math.Abs(w - 0.003) < 1e-12, $"the what-if on gpt-4.1 is $0.003, got {Usd(whatIf)}");
 host.Check(responses.Count == 1 && cost is not null && Math.Abs((responses[0].Num("total_cost_usd") ?? -1) - cost.Value) < 1e-12, "total_cost_usd equals EstimateCost");
-return host.Finish(exitCode);
+return host.Finish(exitCode, "Sent ai_response_received with total_cost_usd");

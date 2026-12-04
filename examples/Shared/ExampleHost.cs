@@ -122,11 +122,18 @@ public sealed class ExampleHost : IDisposable
 
     /// <summary>
     /// The exit code. In <c>--check</c> it validates every event against the schema first and is 1 on any failed
-    /// <see cref="Check"/> or invalid event; <paramref name="exitCode"/> (1 after a failed live call) wins under <c>--live</c>.
+    /// <see cref="Check"/> or invalid event. Under <c>--live</c>, flush failures return 1; otherwise <paramref name="exitCode"/>
+    /// wins, and <paramref name="deliveryMessage"/> is printed only on success. Call after <see cref="FlushAsync"/>.
     /// </summary>
-    public int Finish(int exitCode = 0)
+    public int Finish(int exitCode = 0, string? deliveryMessage = null)
     {
-        if (Live) return exitCode;
+        if (Live)
+        {
+            foreach (var failure in failures) Console.Error.WriteLine("FAIL: " + failure);
+            if (failures.Count > 0) return 1;
+            if (exitCode == 0 && deliveryMessage is not null) Console.WriteLine(deliveryMessage);
+            return exitCode;
+        }
         var events = Events;
         Check(events.Count > 0, "no events were emitted");
         foreach (var e in events)
