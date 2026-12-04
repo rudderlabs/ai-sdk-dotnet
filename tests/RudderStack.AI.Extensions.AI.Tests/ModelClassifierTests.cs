@@ -54,4 +54,22 @@ public sealed class ModelClassifierTests : IDisposable
         Assert.Contains("<user_prompt>Refund my order please</user_prompt>", llm.Requests[1].Body, StringComparison.Ordinal);
         Assert.Contains("[assistant] In transit.", llm.Requests[1].Body, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task ModelClassifier_WithoutIntentSummary_OmitsIt()
+    {
+        using var llm = new MockLlmHandler();
+        var recorder = Configure(o => o.Classifier = ClassifierOptions.FromChatClient(OpenAiOver(llm), "gpt-4.1-mini", intents: ["refund_request"]));
+        llm.Script(
+            "openai.chat",
+            Text("c1", "Refund started."),
+            Text("c2", """{"intent":"refund_request","outcome":"resolved","intent_summary":"Not asked for."}"""));
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, _ => OpenAiOver(llm).AsBuilder().UseRudderStack().Build().GetResponseAsync("Refund me", cancellationToken: Ct));
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        var labels = Assert.Single(recorder.Named("ai_interaction_classified"));
+        Assert.Equal("refund_request", (string?)labels["intent"]);
+        Assert.False(labels.ContainsKey("intent_summary"));
+    }
 }

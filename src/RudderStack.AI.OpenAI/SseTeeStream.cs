@@ -37,6 +37,7 @@ internal sealed class SseTeeStream : Stream
     private long readPosition;
     private string? eventName;
     private List<string>? data;
+    private int scanned;
     private bool sourceDone;
     private bool broken;
     private int ended;
@@ -77,7 +78,7 @@ internal sealed class SseTeeStream : Stream
             }
             catch (Exception ex)
             {
-                Fail(ex);
+                Fail(ex, CancellationToken.None);
                 throw;
             }
             Supply(n);
@@ -100,7 +101,7 @@ internal sealed class SseTeeStream : Stream
             }
             catch (Exception ex)
             {
-                Fail(ex);
+                Fail(ex, cancellationToken);
                 throw;
             }
             Supply(n);
@@ -155,9 +156,9 @@ internal sealed class SseTeeStream : Stream
     private void Settle() => End(Safe(() => observer.Complete) ? StreamEnd.Completed : StreamEnd.Cancelled, null);
 
     // A read failed: the app's own cancellation is a cancelled call, a client deadline a timeout.
-    private void Fail(Exception error)
+    private void Fail(Exception error, CancellationToken readToken)
     {
-        if (token.IsCancellationRequested) End(StreamEnd.Cancelled, null);
+        if (token.IsCancellationRequested || readToken.IsCancellationRequested) End(StreamEnd.Cancelled, null);
         else if (error is OperationCanceledException) End(StreamEnd.Errored, "timeout");
         else End(StreamEnd.Errored, RudderStackAI.ErrorTypeForError(error));
     }
@@ -182,6 +183,7 @@ internal sealed class SseTeeStream : Stream
             return;
         }
         sourceDone = true;
+        scanned = 0;
         if (line.Length > 0)
         {
             var rest = line.ToArray();
@@ -198,8 +200,15 @@ internal sealed class SseTeeStream : Stream
     private bool ProcessLine()
     {
         var waiting = line.GetBuffer().AsSpan(0, (int)line.Length);
-        var end = waiting.IndexOf((byte)'\n');
-        if (end < 0) return false;
+        // Only the bytes added since the last scan: a long line is not rescanned after every read.
+        var found = waiting[scanned..].IndexOf((byte)'\n');
+        if (found < 0)
+        {
+            scanned = waiting.Length;
+            return false;
+        }
+        var end = scanned + found;
+        scanned = 0;
         var complete = waiting[..(end + 1)].ToArray();
         var remaining = waiting[(end + 1)..].ToArray();
         line.SetLength(0);

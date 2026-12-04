@@ -284,4 +284,98 @@ public sealed class ChatClientTests : IDisposable
         Assert.Equal((string?)span["span_id"], (string?)call["span_id"]);
         Assert.NotNull(call["span_id"]);
     }
+
+    [Fact]
+    public async Task ChatClient_WrappedTwiceOutsideInteraction_RecordsOneAnswer()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Text("c1", "one"));
+        var client = OpenAiOver(llm).AsBuilder().UseRudderStack().UseRudderStack().Build();
+
+        await client.GetResponseAsync("a", cancellationToken: Ct);
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        var answer = recorder.Response();
+        Assert.Equal(1, (long)answer["llm_call_count"]!);
+        Assert.Equal(10, (long)answer["total_input_tokens"]!);
+    }
+
+    [Fact]
+    public async Task ChatClient_WrappedTwiceOutsideInteraction_FailureRecordsOneAnswerAndLeavesNothingOpen()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Element("""{"status":400,"json":{"error":{"message":"bad","type":"invalid_request_error"}}}"""));
+        var client = OpenAiOver(llm).AsBuilder().UseRudderStack().UseRudderStack().Build();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => client.GetResponseAsync("a", cancellationToken: Ct));
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        var answer = recorder.Response();
+        Assert.Equal(1, (long)answer["llm_call_count"]!);
+        Assert.Equal("error", (string?)answer["response_status"]);
+        Assert.Equal(0, InteractionRegistry.Count);
+    }
+
+    [Fact]
+    public async Task ChatClientStream_SseErrorEvent_RecordsFailedCallWithCostAndLeavesAppResultAlone()
+    {
+        var recorder = Configure();
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Stream(
+            "c1",
+            Delta("""{"role":"assistant","content":"Hi"}"""),
+            """
+            "choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0.5}
+            """,
+            """
+            "error":{"message":"Rate limit reached","type":"rate_limit_error","code":"rate_limit_exceeded"}
+            """));
+        var client = Tracked(llm);
+
+        var seen = 0;
+        await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) seen++;
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        Assert.True(seen > 0);
+        var answer = recorder.Response();
+        Assert.Equal("error", (string?)answer["response_status"]);
+        Assert.Equal("rate_limit", (string?)answer["error_type"]);
+        Assert.Equal(10, (long)answer["total_input_tokens"]!);
+        Assert.Equal(0.5, (double)answer["total_cost_usd"]!, 6);
+    }
+
+    [Fact]
+    public async Task ChatClient_RawRepresentationOfAnotherProvider_AddsNothing()
+    {
+        var recorder = Configure();
+        var inner = new FakeChatClient(token => FakeChatClient.Updates(
+            [new ChatResponseUpdate(ChatRole.Assistant, "Hi") { RawRepresentation = new { error = "x", usage = new { cost = 9 } } },
+             new ChatResponseUpdate { FinishReason = ChatFinishReason.Stop, RawRepresentation = "not a model" }],
+            token: token));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct))
+        {
+        }
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        Assert.Equal("success", (string?)recorder.Response()["response_status"]);
+    }
+
+    [Fact]
+    public void CallState_Release_DropsBufferedUpdates()
+    {
+        Configure();
+        var (interaction, _) = RudderStackAI.InteractionForCall(null, "t");
+        var state = new CallState(interaction, true, DateTimeOffset.UtcNow, null, new RudderStackChatClientOptions());
+        state.Observe(new ChatResponseUpdate(ChatRole.Assistant, "Hi"));
+        Assert.Single(state.Aggregate().Messages);
+
+        state.Release();
+
+        Assert.Empty(state.Aggregate().Messages);
+        interaction.End();
+    }
 }

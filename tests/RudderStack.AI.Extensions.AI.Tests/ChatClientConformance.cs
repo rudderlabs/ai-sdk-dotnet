@@ -170,10 +170,27 @@ internal static partial class ChatClientConformance
     {
         "text" => new TextContent(part.GetProperty("text").GetString()),
         "image_url" => part.GetProperty("image_url").GetProperty("url").GetString() is { } url
-            ? url.StartsWith("data:", StringComparison.Ordinal) ? new DataContent(url) : new UriContent(url, "image/*")
+            ? url.StartsWith("data:", StringComparison.Ordinal) ? FromDataUrl(url) : new UriContent(url, "image/*")
             : null,
+        "input_audio" => part.GetProperty("input_audio") is var audio
+            ? new DataContent(Bytes(audio.GetProperty("data").GetString()), "audio/" + (audio.GetProperty("format").GetString() == "mp3" ? "mpeg" : audio.GetProperty("format").GetString()))
+            : null,
+        "file" => part.GetProperty("file") is var file && file.TryGetProperty("file_id", out var id)
+            ? new HostedFileContent(id.GetString()!)
+            : part.GetProperty("file").TryGetProperty("file_data", out var data) ? FromDataUrl(data.GetString()!) : null,
         _ => null,
     };
+
+    // The fixtures' base64 is a placeholder ("SECRETB64"), so only the media type is real: use dummy bytes when it does not decode.
+    private static byte[] Bytes(string? base64) =>
+        base64 is not null && Convert.TryFromBase64String(base64, new byte[base64.Length], out var n) && n > 0 ? Convert.FromBase64String(base64) : [1, 2, 3];
+
+    private static DataContent FromDataUrl(string url)
+    {
+        var comma = url.IndexOf(',', StringComparison.Ordinal);
+        var type = url["data:".Length..url.IndexOf(';', StringComparison.Ordinal)];
+        return new DataContent(Bytes(url[(comma + 1)..]), type);
+    }
 
     private static ChatOptions ChatOptionsOf(JsonElement request)
     {

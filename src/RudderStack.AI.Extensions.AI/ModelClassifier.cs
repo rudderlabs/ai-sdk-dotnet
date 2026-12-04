@@ -48,6 +48,7 @@ public static class ModelClassifierExtensions
                     var response = await client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
                     if (Parse(response.Text) is not { } label) return null;
                     var served = response.ModelId ?? model;
+                    // Like Node: the summary only when asked for, and the model only when the response names one.
                     var usage = response.Usage;
                     var cost = usage is null
                         ? null
@@ -59,7 +60,13 @@ public static class ModelClassifierExtensions
                             OutputTokens = usage.OutputTokenCount ?? 0,
                             CachedInputTokens = usage.CachedInputTokenCount ?? 0,
                         });
-                    return label with { ModelBacked = true, ClassifierModel = served, ClassifierCostUsd = cost };
+                    return label with
+                    {
+                        ModelBacked = true,
+                        ClassifierModel = response.ModelId,
+                        ClassifierCostUsd = cost,
+                        IntentSummary = intentSummary ? label.IntentSummary : null,
+                    };
                 },
                 Intents = intents,
                 Outcomes = outcomes,

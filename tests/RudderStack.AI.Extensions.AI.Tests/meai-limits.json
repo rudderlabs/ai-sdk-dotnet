@@ -7,57 +7,9 @@
   },
   {
     "fixture": "conformance-v0.4.json",
-    "case": "openai_chat_stream_tool_then_error",
-    "field": "error_type",
-    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "openai_chat_stream_usage_then_error",
-    "field": "error_type",
-    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "per_call_content_openai_chat_stream_error",
-    "field": "error_type",
-    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "per_call_content_openai_chat_stream_error_partial_arguments",
-    "field": "error_type",
-    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "openai_chat_stream_error_wrapped_twice",
-    "field": "error_type",
-    "reason": "The OpenAI .NET client ignores an SSE error event instead of throwing, so the middleware never sees the stream fail"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "gateway_openrouter_reported_cost",
-    "field": "cost_usd",
-    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "gateway_openrouter_stream_final_usage_chunk",
-    "field": "cost_usd",
-    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
     "case": "gateway_litellm_proxy_headers",
     "field": "cost_usd",
-    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "gateway_litellm_proxy_stream_usage_cost",
-    "field": "cost_usd",
-    "reason": "IChatClient does not expose the gateway fields (response headers, usage.cost, the served model alias), so the call keeps the requested model and no reported cost"
+    "reason": "IChatClient does not expose response headers, so the cost and served model a gateway reports in x-litellm-* headers are lost (usage.cost in the body is read)"
   },
   {
     "fixture": "conformance-v0.4.json",
@@ -73,26 +25,14 @@
   },
   {
     "fixture": "conformance-v0.4.json",
-    "case": "per_call_content_openai_chat_media",
+    "case": "gateway_litellm_proxy_stream_usage_cost",
+    "field": "model",
+    "reason": "The served model and its provider come from the x-litellm-model-name response header, which IChatClient does not expose (usage.cost is read from the raw chunk)"
+  },
+  {
+    "fixture": "conformance-v0.4.json",
+    "case": "per_call_content_openai_chat_stream_error_partial_arguments",
     "field": "input_messages",
-    "reason": "IChatClient has no content part for OpenAI's input_audio and file parts, and the test driver cannot build image data from the fixture's placeholder base64"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "openai_chat_structured_refusal",
-    "field": "finish_reason",
-    "reason": "The adapter maps a refusal to ChatFinishReason.Stop; the refusal finish reason is not exposed"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "openai_chat_multi_choice",
-    "field": "tool_call_count",
-    "reason": "ChatResponse carries only the first choice, so tool calls of the other choices are not seen"
-  },
-  {
-    "fixture": "conformance-v0.4.json",
-    "case": "openai_chat_stream_refusal",
-    "field": "time_to_first_token_ms",
-    "reason": "The adapter does not surface a streamed refusal delta as content, so there is no first token"
+    "reason": "The Microsoft.Extensions.AI OpenAI adapter parses streamed tool arguments itself, so a cut-off (invalid JSON) argument string reaches the middleware as no arguments"
   }
 ]
