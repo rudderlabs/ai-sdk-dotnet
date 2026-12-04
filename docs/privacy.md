@@ -62,7 +62,9 @@ RudderStackAI.Configure(o =>
 
 ## Custom properties
 
-`EndOptions.ExtraProperties`, declared tool event properties and `ActionDetails` drop content-named keys when their kind of capture is off: `prompt_text`, `response_text`, `feedback_text`, `intent_summary`, `explanation`, `call_reason`, `error_message`, `input_messages`, `output_text` and `output_tool_calls`. The check recognises camelCase, PascalCase, uppercase, hyphens and spaces, and warns once per original key. Unrelated names such as `promptLength` are kept. Names the SDK owns are reserved under the same spellings even with capture on.
+`EndOptions.ExtraProperties`, declared tool event properties and `ActionDetails` check only top-level custom property names. They drop content-named keys when their kind of capture is off: `prompt_text`, `response_text`, `feedback_text`, `intent_summary`, `explanation`, `call_reason`, `error_message`, `input_messages`, `output_text` and `output_tool_calls`. The check recognises camelCase, PascalCase, uppercase, hyphens and spaces, and warns once per original key. Unrelated names such as `promptLength` are kept. Names the SDK owns are reserved under the same spellings even with capture on.
+
+Nested keys such as `metadata.prompt_text` are sent unchanged, including email addresses, even with capture off. Remove or mask nested text yourself.
 
 Message context and custom properties omit cyclic edges and containers past 64 levels (the supplied map is level 1); shared references and scalars in kept containers stay and the event is sent.
 

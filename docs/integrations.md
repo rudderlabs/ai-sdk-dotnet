@@ -14,8 +14,9 @@ An integration records each model call (provider, model, tokens, timing, finish 
 Package `RudderStack.AI.OpenAI`. `AddRudderStack` adds a pipeline policy to any `System.ClientModel` client options:
 
 ```csharp
-var options = new OpenAIClientOptions().AddRudderStack(new RudderStackOpenAIOptions(Provider: "openrouter"));
-var chat = new ChatClient("gpt-4.1-mini", new ApiKeyCredential(key), options);
+var options = new OpenAIClientOptions { Endpoint = new Uri("https://openrouter.ai/api/v1") }
+    .AddRudderStack(new RudderStackOpenAIOptions(Provider: "openrouter"));
+var chat = new ChatClient("openrouter/auto", new ApiKeyCredential(key), options);
 ```
 
 `RudderStackOpenAIOptions(Provider, Analytics, CallPurpose, FallbackUsed, Byok, StreamUsage)`; every argument is optional.

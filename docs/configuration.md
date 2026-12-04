@@ -178,7 +178,7 @@ RudderStackAI.Configure(o =>
 
 ## Sampling
 
-`SampleRates` maps an event name to a share from 0 to 1. The draw is keyed on `interaction_id`, so the sampled events of one interaction are kept or dropped together. Kept events carry `sample_rate`. Events not listed are all sent. Leave `ai_response_received` out: cost totals need every answer.
+`SampleRates` maps an event name to a share from 0 to 1. Events with the same `interaction_id` share one sampling draw. Each event compares that draw with its own rate. Events with the same rate are kept or dropped together; different rates can keep some events and drop others. Kept events with a rate below 1 carry `sample_rate`. A rate of 1 sends every event without `sample_rate`. Events not listed are all sent. Leave `ai_response_received` out: cost totals need every answer.
 
 ## Flush and shutdown
 
