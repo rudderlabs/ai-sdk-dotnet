@@ -378,4 +378,125 @@ public sealed class ChatClientTests : IDisposable
         Assert.Empty(state.Aggregate().Messages);
         interaction.End();
     }
+
+    [Fact]
+    public async Task ChatClient_CapturedFunctionResultBytes_NotSent()
+    {
+        var recorder = Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = true;
+        });
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", Text("c1", "hi"));
+        var client = Tracked(llm);
+        var messages = new List<ChatMessage>
+        {
+            new(ChatRole.User, "hi"),
+            new(ChatRole.Tool, [new FunctionResultContent("call_1", new { name = "x", image = new byte[] { 1, 2, 3, 4, 5, 6 } })]),
+        };
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, _ => client.GetResponseAsync(messages, cancellationToken: Ct));
+        await RudderStackAI.FlushAsync(ct: Ct);
+
+        var sent = Assert.Single(recorder.Named("ai_llm_response_received"))["input_messages"]!.ToJsonString();
+        Assert.Contains("\"name\"", sent);
+        Assert.DoesNotContain(Convert.ToBase64String(new byte[] { 1, 2, 3, 4, 5, 6 }), sent);
+    }
+
+    [Fact]
+    public async Task ChatClient_ModelOnInnerClient_RequestedModelIsTheDefault()
+    {
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+        var inner = new FakeChatClient(token => FakeChatClient.Updates(
+            [new ChatResponseUpdate(ChatRole.Assistant, "hi") { ResponseId = "r1", ModelId = "routed-model", FinishReason = ChatFinishReason.Stop }], null, token));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) { }
+        });
+
+        await RudderStackAI.FlushAsync(ct: Ct);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal("routed-model", (string?)call["model"]);
+        Assert.Equal("gpt-4.1-mini", (string?)call["requested_model"]);
+    }
+
+    [Fact]
+    public async Task ChatClientStream_SynchronousInitFailure_RecordsTheProviderError()
+    {
+        var recorder = Configure();
+        var inner = new FakeChatClient(_ => throw new HttpRequestException("boom", null, System.Net.HttpStatusCode.TooManyRequests));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) { }
+        }));
+
+        Assert.Equal("rate_limit", (string?)recorder.Response()["error_type"]);
+    }
+
+    [Fact]
+    public async Task ChatClientStream_DisposeThrows_StillRecordsAndPropagates()
+    {
+        var recorder = Configure();
+        var inner = new FakeChatClient(_ => Throwing());
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, async _ =>
+        {
+            await foreach (var unused in client.GetStreamingResponseAsync("hi", cancellationToken: Ct)) { }
+        }));
+
+        var p = recorder.Response();
+        Assert.Equal(1, (long)p["llm_call_count"]!);
+        Assert.Equal("rate_limit", (string?)p["error_type"]);
+
+        static IAsyncEnumerable<ChatResponseUpdate> Throwing() => new FailsOnDispose();
+    }
+
+    private sealed class FailsOnDispose : IAsyncEnumerable<ChatResponseUpdate>, IAsyncEnumerator<ChatResponseUpdate>
+    {
+        public ChatResponseUpdate Current => new(ChatRole.Assistant, "hi");
+
+        public IAsyncEnumerator<ChatResponseUpdate> GetAsyncEnumerator(CancellationToken cancellationToken = default) => this;
+
+        public ValueTask<bool> MoveNextAsync() => ValueTask.FromResult(false);
+
+        public ValueTask DisposeAsync() => throw new HttpRequestException("close", null, System.Net.HttpStatusCode.TooManyRequests);
+    }
+
+    [Fact]
+    public void CallState_WithoutContentCapture_KeepsNoStreamedText()
+    {
+        Configure();
+        var (interaction, _) = RudderStackAI.InteractionForCall(null, "t");
+        var state = new CallState(interaction, true, DateTimeOffset.UtcNow, null, new RudderStackChatClientOptions());
+        state.Observe(new ChatResponseUpdate(ChatRole.Assistant, "a long answer") { ResponseId = "r1" });
+        state.Observe(new ChatResponseUpdate(ChatRole.Assistant, [new UsageContent(new UsageDetails { InputTokenCount = 7 })]) { ResponseId = "r1" });
+
+        var response = state.Aggregate();
+
+        Assert.Equal("", response.Text);
+        Assert.Equal(7, response.Usage?.InputTokenCount);
+        interaction.End();
+    }
+
+    [Fact]
+    public async Task CallState_CompetingFinalizer_WaitsForTheRecording()
+    {
+        Configure();
+        var (interaction, _) = RudderStackAI.InteractionForCall(null, "t");
+        var state = new CallState(interaction, true, DateTimeOffset.UtcNow, null, new RudderStackChatClientOptions());
+        Assert.True(state.TryFinish());
+        var waiter = Task.Run(state.AwaitRecorded, Ct);
+
+        Assert.NotSame(waiter, await Task.WhenAny(waiter, Task.Delay(200, Ct)));
+        state.Recorded();
+
+        await waiter.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        interaction.End();
+    }
 }

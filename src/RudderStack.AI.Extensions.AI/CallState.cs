@@ -8,6 +8,10 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     private readonly object gate = new();
     private readonly List<ChatResponseUpdate> updates = [];
     private int finished;
+    private readonly TaskCompletionSource recorded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int recorder;
+    private string? seenResponseId;
+    private string? seenModelId;
 
     // Set while the provider call runs: a RudderStack wrapper further in is then a pass-through, not a second recorder.
     private static readonly AsyncLocal<bool> InFlight = new();
@@ -63,7 +67,21 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
         lock (gate) updates.Clear();
     }
 
-    internal bool TryFinish() => Interlocked.Exchange(ref finished, 1) == 0;
+    internal bool TryFinish()
+    {
+        if (Interlocked.Exchange(ref finished, 1) != 0) return false;
+        recorder = Environment.CurrentManagedThreadId;
+        return true;
+    }
+
+    /// <summary>The winner's report is recorded (or failed): set once, so the interaction does not close under it.</summary>
+    internal void Recorded() => recorded.TrySetResult();
+
+    /// <summary>A competing finalizer waits for the winner to record, except from inside the winner's own callbacks.</summary>
+    internal void AwaitRecorded()
+    {
+        if (recorder != Environment.CurrentManagedThreadId) recorded.Task.Wait(TimeSpan.FromSeconds(5));
+    }
 
     private DateTimeOffset? FirstTokenAt { get; set; }
 
@@ -78,7 +96,7 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
             {
                 // A refusal delta is a first token too.
                 content |= Raw.Add(update.RawRepresentation);
-                updates.Add(update);
+                Buffer(update);
                 StreamedUpdates = true;
                 if (update.FinishReason is not null) FinalSeen = true;
                 if (!content || FirstTokenAt is not null) return;
@@ -90,6 +108,32 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
         {
             ErrorReporter.Report(ErrorKind.Internal, "chat stream", ex);
         }
+    }
+
+    // Text is kept only when content is captured or classified; usage, ids, finish reason and tool calls are always kept.
+    private void Buffer(ChatResponseUpdate update)
+    {
+        if (InputMessages is not null)
+        {
+            updates.Add(update);
+            return;
+        }
+        var contents = update.Contents.Where(c => c is not (TextContent or TextReasoningContent)).ToList();
+        var newIds = (update.ResponseId is not null && update.ResponseId != seenResponseId) || (update.ModelId is not null && update.ModelId != seenModelId);
+        seenResponseId = update.ResponseId ?? seenResponseId;
+        seenModelId = update.ModelId ?? seenModelId;
+        if (contents.Count == 0 && update.FinishReason is null && !newIds && updates.Count > 0) return;
+        updates.Add(new ChatResponseUpdate
+        {
+            Role = update.Role,
+            AuthorName = update.AuthorName,
+            ResponseId = update.ResponseId,
+            MessageId = update.MessageId,
+            ModelId = update.ModelId,
+            CreatedAt = update.CreatedAt,
+            FinishReason = update.FinishReason,
+            Contents = contents,
+        });
     }
 
     /// <summary>What the stream delivered so far, as one response.</summary>
@@ -107,15 +151,15 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
         {
             // A response that was not streamed: its raw completion is read here (streamed updates were read as they came).
             if (!streamed) Raw.Add(response?.RawRepresentation);
+            calls.AddRange(ExtraCalls(calls));
         }
-        calls.AddRange(ExtraCalls(calls));
         var text = response?.Text;
         return new LlmCall
         {
             Integration = RudderStackChatClient.Integration,
             Provider = Provider,
             Model = response?.ModelId ?? chatOptions?.ModelId ?? DefaultModel,
-            RequestedModel = chatOptions?.ModelId,
+            RequestedModel = chatOptions?.ModelId ?? DefaultModel,
             InputTokens = usage?.InputTokenCount ?? 0,
             OutputTokens = usage?.OutputTokenCount ?? 0,
             CachedInputTokens = usage?.CachedInputTokenCount ?? 0,
@@ -144,7 +188,7 @@ internal sealed class CallState(Interaction interaction, bool ephemeral, DateTim
     {
         var forced = ChatMapping.ForcedToolName(chatOptions);
         var calls = FunctionCalls(response);
-        calls.AddRange(ExtraCalls(calls));
+        lock (gate) calls.AddRange(ExtraCalls(calls));
         foreach (var call in calls)
         {
             Interaction.RecordToolCall(new ToolCall

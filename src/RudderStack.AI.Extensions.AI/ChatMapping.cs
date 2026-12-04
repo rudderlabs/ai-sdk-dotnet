@@ -47,8 +47,8 @@ internal static class ChatMapping
     {
         TextContent { Text: { Length: > 0 } text } => new JsonObject { ["type"] = "text", ["content"] = text },
         TextReasoningContent { Text: { Length: > 0 } text } => new JsonObject { ["type"] = "reasoning", ["content"] = text },
-        FunctionCallContent call => new JsonObject { ["type"] = "tool_call", ["id"] = call.CallId, ["name"] = call.Name, ["arguments"] = Node(call.Arguments) },
-        FunctionResultContent result => new JsonObject { ["type"] = "tool_call_response", ["id"] = result.CallId, ["response"] = Node(result.Result) },
+        FunctionCallContent call => new JsonObject { ["type"] = "tool_call", ["id"] = call.CallId, ["name"] = call.Name, ["arguments"] = Captured(call.Arguments) },
+        FunctionResultContent result => new JsonObject { ["type"] = "tool_call_response", ["id"] = result.CallId, ["response"] = Captured(result.Result) },
         UriContent uri => new JsonObject { ["type"] = "uri", ["modality"] = Modality(uri.MediaType), ["uri"] = uri.Uri.ToString() },
         HostedFileContent file => new JsonObject { ["type"] = "file", ["modality"] = Modality(file.MediaType), ["file_id"] = file.FileId },
         DataContent data => new JsonObject { ["type"] = "blob", ["modality"] = Modality(data.MediaType), ["mime_type"] = data.MediaType },
@@ -62,6 +62,9 @@ internal static class ChatMapping
         _ when mediaType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true => "video",
         _ => "document",
     };
+
+    // Request content is captured: inline binary (byte arrays, data: URIs) is removed before the value becomes JSON text.
+    private static JsonNode? Captured(object? value) => ValueCapture.Capture(value, new CaptureBudget());
 
     private static JsonNode? Node(object? value)
     {

@@ -74,25 +74,31 @@ internal abstract class StreamObserver : ISseObserver
 
     public void Finish(StreamEnd end, string? errorType)
     {
+        IDisposable inFlight;
         lock (gate)
         {
             if (finished) return;
             finished = true;
             // An error event handled first wins over a concurrent end.
             if (pendingError is not null) (end, errorType) = (StreamEnd.Errored, pendingError);
+            // Registered with the finish itself: an End on another thread waits for this report, even while a hook blocks.
+            inFlight = Call.Interaction.BeginReport();
         }
-        removeHook?.Invoke();
-        try
+        using (inFlight)
         {
-            Report(end, errorType);
-        }
-        catch (Exception ex)
-        {
-            ErrorReporter.Report(ErrorKind.Internal, "openai.stream", ex);
-        }
-        finally
-        {
-            Call.CloseStream?.Invoke();
+            removeHook?.Invoke();
+            try
+            {
+                Report(end, errorType);
+            }
+            catch (Exception ex)
+            {
+                ErrorReporter.Report(ErrorKind.Internal, "openai.stream", ex);
+            }
+            finally
+            {
+                Call.CloseStream?.Invoke();
+            }
         }
     }
 
@@ -327,18 +333,22 @@ internal sealed class ResponsesStreamObserver : StreamObserver
         {
             var e = document.RootElement;
             // The OpenAI client fails the stream on any event with an error key.
-            if (e.Has("error"))
+            var type = e.P("type").Str();
+            // Or a flat error event: type "error" with code and message at the top level.
+            if (e.Has("error") || type == "error")
             {
                 Fail(OpenAIErrors.TypeOfStreamError(e));
                 return false;
             }
-            var type = e.P("type").Str();
             if (type?.EndsWith(".delta", StringComparison.Ordinal) == true) FirstToken();
             if (type == "response.output_text.delta")
             {
                 textObserved = true;
                 NoteText(e.P("delta").Str());
             }
+            // Tool arguments stream in by item id: kept, so a failure before the item is done still reports them.
+            if (type is "response.function_call_arguments.delta" or "response.custom_tool_call_input.delta" && e.P("item_id").Str() is { } itemId)
+                NoteToolArguments(itemId, e.P("delta").Str());
             // Tool items count as they arrive, so a stream that fails later still reports them.
             var item = e.P("item");
             if (item.IsObject() && OpenAIExtract.IsToolCall(item))
