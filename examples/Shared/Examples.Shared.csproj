@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>RudderStack.AI.Examples</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception. -->
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/RudderStack.AI/RudderStack.AI.csproj" />
+    <ProjectReference Include="../../tests/RudderStack.AI.TestKit/RudderStack.AI.TestKit.csproj" />
+  </ItemGroup>
+</Project>
