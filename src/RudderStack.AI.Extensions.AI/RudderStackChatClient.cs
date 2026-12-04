@@ -67,6 +67,8 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             yield break;
         }
 
+        // The interaction stays open until the call is recorded, even when its handler returns before the stream is drained.
+        call.CloseStream = call.Interaction.StreamOpened();
         // An interaction that ends while the stream is open counts the call as cancelled unless it had finished.
         var removeHook = call.Interaction.OnBeforeEnd(() => CompleteStream(call, error: null, completed: call.FinalSeen, cancellationToken));
         IAsyncEnumerator<ChatResponseUpdate>? enumerator = null;
@@ -135,7 +137,15 @@ public sealed class RudderStackChatClient : DelegatingChatClient
                 }
                 finally
                 {
-                    removeHook();
+                    try
+                    {
+                        removeHook();
+                    }
+                    finally
+                    {
+                        // Released after recording: the last open stream lets the interaction end.
+                        call.CloseStream?.Invoke();
+                    }
                 }
             }
         }
