@@ -13,6 +13,28 @@ namespace RudderStack.AI;
 /// </summary>
 public sealed partial class Interaction
 {
+    private Interaction? successor;
+
+    internal void RedirectTo(Interaction restored)
+    {
+        lock (gate)
+        {
+            lock (restored.gate)
+            {
+                restored.bindings += bindings;
+                bindings = 0;
+                Volatile.Write(ref successor, restored);
+            }
+        }
+    }
+
+    internal Interaction Resolve()
+    {
+        var current = this;
+        while (Volatile.Read(ref current.successor) is { } next) current = next;
+        return current;
+    }
+
     private const string PromptEvent = "ai_user_prompt_created";
     private const string ResponseEvent = "ai_response_received";
     private const string CallEvent = "ai_llm_response_received";
@@ -130,8 +152,8 @@ public sealed partial class Interaction
             Disconnected = disconnected,
             IdentityFromCookies = false,
         };
-        var takenOver = snap is not null && InteractionRegistry.TakeOver(this, SnapshotText.Of(snap, "pause_token"));
-        Untracked = !takenOver && !InteractionRegistry.Admit(this);
+        var takenOver = snap is not null ? InteractionRegistry.TakeOver(this, SnapshotText.Of(snap, "pause_token")) : null;
+        Untracked = takenOver is null && !InteractionRegistry.Admit(this);
         if (snap is not null && !Untracked)
         {
             try
@@ -144,6 +166,8 @@ public sealed partial class Interaction
             }
         }
         KeepPrompt(options.PromptText);
+        // Publish to existing scopes only after the restored accumulator is initialized.
+        takenOver?.RedirectTo(this);
     }
 
     // A stand-in when construction failed: never tracked, so it sends nothing, but the app's work still runs.

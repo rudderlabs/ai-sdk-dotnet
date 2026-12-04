@@ -45,9 +45,9 @@ internal static class CostCalculator
             var used = serverToolCalls?.Where(c => c.Value > 0).ToList() ?? [];
             if (used.Count > 0 && price.ServerTools is { } serverTools && used.TrueForAll(c => serverTools.ContainsKey(c.Key)))
             {
-                fees = Round8(used.Sum(c => c.Value * serverTools[c.Key]));
+                fees = used.Sum(c => c.Value * serverTools[c.Key]);
             }
-            return new CallCost(Round8((tokens * multiplier) + (fees ?? 0)), fees);
+            return new CallCost(Round8((tokens * multiplier) + (fees ?? 0)), fees is { } f ? Round8(f) : null);
         }
         catch (OverflowException)
         {

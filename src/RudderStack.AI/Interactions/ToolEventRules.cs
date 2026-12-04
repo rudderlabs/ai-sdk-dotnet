@@ -684,6 +684,7 @@ internal static class ValueSize
                 {
                     IDictionary map => Map(map, path, depth),
                     ICollection list => List(list, path, depth),
+                    IEnumerable list when IsCollection(value.GetType()) => List(list, path, depth),
                     // A lazy or one-shot sequence is never enumerated: the app still has to read it.
                     IEnumerable => null,
                     _ => Element(JsonSerializer.SerializeToElement(value, value.GetType(), JsonSerializerOptions.Default), depth),
@@ -696,6 +697,9 @@ internal static class ValueSize
                 path.Remove(value);
             }
         }
+
+        private static bool IsCollection(Type type) => type.GetInterfaces().Any(i => i.IsGenericType
+            && (i.GetGenericTypeDefinition() == typeof(ICollection<>) || i.GetGenericTypeDefinition() == typeof(IReadOnlyCollection<>)));
 
         private long Map(IDictionary map, HashSet<object> path, int depth)
         {

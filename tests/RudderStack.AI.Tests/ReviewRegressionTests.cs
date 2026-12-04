@@ -1,0 +1,429 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace RudderStack.AI.Tests;
+
+public sealed class ReviewRegressionTests : IDisposable
+{
+    public ReviewRegressionTests() => RudderStackAI.ResetForTests();
+
+    public void Dispose() => RudderStackAI.ResetForTests();
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ManualSpan_DeclaredOperationControlsCapture(bool later, bool dispose)
+    {
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitSpans = true;
+            o.CaptureContent = new() { Spans = new() { Messages = false, ToolCalls = true } };
+        });
+        foreach (var discriminator in new[] { "gen_ai.operation.name", "openinference.span.kind", "traceloop.span.kind", "ai.operationId", "langsmith.span.kind" })
+        {
+            foreach (var representation in new[] { 0, 1, 2 })
+            {
+                var text = discriminator switch
+                {
+                    "gen_ai.operation.name" => "execute_tool",
+                    "openinference.span.kind" => "TOOL",
+                    "ai.operationId" => "ai.toolCall",
+                    _ => "tool",
+                };
+                object value = representation switch
+                {
+                    1 => JsonValue.Create(text)!,
+                    2 => JsonSerializer.SerializeToElement(text),
+                    _ => text,
+                };
+                var attributes = new Dictionary<string, object?> { [discriminator] = value, ["gen_ai.input.messages"] = "private agent input" };
+                var span = RudderStackAI.StartSpan(new() { Name = "agent", Operation = SpanOperation.InvokeAgent, Attributes = later ? null : attributes });
+                if (later) span.SetAttributes(attributes);
+                if (dispose) span.Dispose();
+                else span.End();
+            }
+        }
+        Assert.All(recorder.Named("ai_otel_span"), properties =>
+        {
+            Assert.DoesNotContain("private agent input", properties.ToJsonString(), StringComparison.Ordinal);
+            Assert.Equal("invoke_agent", (string?)properties["gen_ai"]!["operation_name"]);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ManualSpan_DisabledPayloadIsNotRead(bool later, bool dispose)
+    {
+        Captured.Configure(o => o.EmitSpans = true);
+        var payload = new Payload(() => { });
+        var attributes = SpanContentKeys.AttributeKeys.Concat(SpanContentKeys.AlwaysStrippedKeys)
+            .ToDictionary(key => key, _ => (object?)payload);
+        var span = RudderStackAI.StartSpan(new() { Name = "agent", Operation = SpanOperation.InvokeAgent, Attributes = later ? null : attributes });
+        if (later) span.SetAttributes(attributes);
+        if (dispose) span.Dispose();
+        else span.End();
+        Assert.Equal(0, payload.Reads);
+    }
+
+    [Theory]
+    [InlineData("active")]
+    [InlineData("resume")]
+    [InlineData("restore")]
+    [InlineData("json")]
+    public async Task ManualSpan_CapturePolicyAppliesInAsyncAndRestoredScopes(string mode)
+    {
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitSpans = true;
+            o.CaptureContent = new() { Spans = new() { Messages = false, ToolCalls = true } };
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        if (mode != "active")
+        {
+            var snapshot = interaction.Pause();
+            if (mode == "resume")
+            {
+                interaction.Resume();
+            }
+            else
+            {
+                if (mode == "json") { Assert.True(PausedInteraction.TryParse(snapshot!.ToJson(), out var parsed, out _)); snapshot = parsed; }
+                interaction = RudderStackAI.StartInteraction(new() { Resume = snapshot });
+            }
+        }
+        var payload = new Payload(() => { });
+        await interaction.RunAsync(async () =>
+        {
+            await Task.Yield();
+            using var span = RudderStackAI.StartSpan(new()
+            {
+                Name = "agent",
+                Operation = SpanOperation.InvokeAgent,
+                Attributes = new Dictionary<string, object?> { ["gen_ai.operation.name"] = "execute_tool", ["gen_ai.input.messages"] = payload },
+            });
+            span.SetAttributes(new Dictionary<string, object?> { ["openinference.span.kind"] = "TOOL" });
+        });
+        Assert.Equal(0, payload.Reads);
+        Assert.DoesNotContain("private payload", Assert.Single(recorder.Named("ai_otel_span")).ToJsonString(), StringComparison.Ordinal);
+        interaction.End();
+    }
+
+    [Fact]
+    public void ManualSpan_DisabledErrorMessageIsNotRead()
+    {
+        Captured.Configure(o => o.EmitSpans = true);
+        var error = new CountingError();
+        RudderStackAI.StartSpan(new() { Name = "agent", Operation = SpanOperation.InvokeAgent }).End(error);
+        Assert.Equal(0, error.Reads);
+    }
+
+    private sealed class CountingError : InvalidOperationException
+    {
+        public int Reads;
+        public override string Message { get { Reads++; return "private error"; } }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManualSpan_EndTimePrecedesPayloadCapture(bool dispose)
+    {
+        var clock = new FakeTimeProvider();
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure(o => o.EmitSpans = true);
+        var payload = new Payload(() => clock.Advance(TimeSpan.FromSeconds(1)));
+        var span = RudderStackAI.StartSpan(new() { Name = "agent", Operation = SpanOperation.InvokeAgent, Attributes = new Dictionary<string, object?> { ["custom"] = payload } });
+        clock.Advance(TimeSpan.FromMilliseconds(5));
+        if (dispose) span.Dispose();
+        else span.End();
+        Assert.Equal(1, payload.Reads);
+        Assert.Equal(5, (double?)Assert.Single(recorder.Named("ai_otel_span"))["duration_ms"]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Restore_ExistingScopeAndQueuedWorkFollowTakeover(bool json, bool join)
+    {
+        var recorder = Captured.Configure();
+        var original = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        using var scope = join ? RudderStackAI.JoinInteraction(original.Id) : original.Activate();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = Task.Run(async () =>
+        {
+            await release.Task;
+            RudderStackAI.CurrentInteraction!.RecordCall(new() { Model = "m", InputTokens = 20 });
+            return RudderStackAI.CurrentInteraction;
+        });
+        var snapshot = original.Pause();
+        if (json)
+        {
+            Assert.True(PausedInteraction.TryParse(snapshot!.ToJson(), out var parsed, out _));
+            snapshot = parsed!;
+        }
+        var restored = RudderStackAI.StartInteraction(new() { Resume = snapshot });
+        release.SetResult();
+        Assert.Same(restored, await queued);
+        Assert.Same(restored, RudderStackAI.CurrentInteraction);
+        RudderStackAI.CurrentInteraction!.RecordCall(new() { Model = "m", InputTokens = 10 });
+        restored.End();
+        Assert.Equal(30, (long?)recorder.Named("ai_response_received").Last()["total_input_tokens"]);
+    }
+
+    [Theory]
+    [InlineData("bind")]
+    [InlineData("interaction")]
+    [InlineData("task")]
+    [InlineData("stream")]
+    public async Task Stream_AcquisitionFailureEndsAndReleasesSlot(string entry)
+    {
+        var recorder = Captured.Configure(o => o.Limits = new(MaxOpenInteractions: 1));
+        var failure = new InvalidOperationException("acquire failed");
+        var source = new TestStream(acquisition: failure);
+        var stream = await Bind(entry, source);
+        var caught = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in stream) { }
+        });
+        Assert.Same(failure, caught);
+        Assert.Equal(0, InteractionRegistry.Count);
+        Assert.Equal("error", (string?)recorder.Response()["response_status"]);
+        RudderStackAI.StartInteraction(new() { UserId = "u" }).End();
+        Assert.Equal(2, recorder.Named("ai_response_received").Count);
+    }
+
+    [Theory]
+    [InlineData("bind", false)]
+    [InlineData("bind", true)]
+    [InlineData("interaction", false)]
+    [InlineData("interaction", true)]
+    [InlineData("task", false)]
+    [InlineData("task", true)]
+    [InlineData("stream", false)]
+    [InlineData("stream", true)]
+    public async Task Stream_DisposalRecordsUsageBeforeEndAndPreservesFailure(string entry, bool early)
+    {
+        var recorder = Captured.Configure();
+        var failure = new InvalidOperationException("dispose failed");
+        var source = new TestStream(disposal: failure, recordOnDispose: true);
+        var stream = await Bind(entry, source);
+        var caught = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var _ in stream) { if (early) break; }
+        });
+        Assert.Same(failure, caught);
+        Assert.NotNull(source.DisposalOwner);
+        Assert.Equal(12, (long?)recorder.Response()["total_input_tokens"]);
+        Assert.Equal(early ? "cancelled" : "error", (string?)recorder.Response()["response_status"]);
+        Assert.Equal(0, InteractionRegistry.Count);
+    }
+
+    [Fact]
+    public async Task Stream_MoveFailureWinsOverDisposalFailure()
+    {
+        var recorder = Captured.Configure();
+        var failure = new InvalidOperationException("move failed");
+        var stream = RudderStackAI.StartInteraction(new() { UserId = "u" }).Bind(new TestStream(move: failure, disposal: new InvalidOperationException("dispose failed"), recordOnDispose: true));
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(async () => { await foreach (var _ in stream) { } }));
+        Assert.Equal(12, (long?)recorder.Response()["total_input_tokens"]);
+    }
+
+    [Fact]
+    public async Task Background_DeadlineCoversSynchronousDelegate()
+    {
+        var clock = new FakeTimeProvider();
+        RudderStackAI.Clock = clock;
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = Task.Run(() => BackgroundRunner.WithTimeout(_ =>
+        {
+            entered.SetResult();
+            release.Wait(TimeSpan.FromSeconds(5), CancellationToken.None);
+            return Task.FromResult(1);
+        }, TimeSpan.FromSeconds(1)));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            await Assert.ThrowsAsync<TimeoutException>(() => result.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
+            Assert.True(result.IsCompleted); // WaitAsync timing out is not the SDK deadline.
+        }
+        finally { release.Set(); await Observe(result); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Background_SuccessDoesNotCancelWork(bool throwing)
+    {
+        var cancelled = false;
+        var result = await BackgroundRunner.WithTimeout(token =>
+        {
+            token.Register(() => { cancelled = true; if (throwing) throw new InvalidOperationException("callback"); });
+            return Task.FromResult(7);
+        }, TimeSpan.FromSeconds(1));
+        Assert.Equal(7, result);
+        Assert.False(cancelled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Background_TimeoutDoesNotAwaitOrThrowCancellationCallbacks(bool throwing)
+    {
+        var clock = new FakeTimeProvider();
+        RudderStackAI.Clock = clock;
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var work = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var result = BackgroundRunner.WithTimeout(token =>
+        {
+            token.Register(() => { if (throwing) throw new InvalidOperationException("callback"); release.Wait(TimeSpan.FromSeconds(5), CancellationToken.None); });
+            entered.SetResult();
+            return work.Task;
+        }, TimeSpan.FromSeconds(1));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            await Assert.ThrowsAsync<TimeoutException>(() => result.WaitAsync(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
+            Assert.True(result.IsCompleted);
+        }
+        finally { release.Set(); work.SetException(new InvalidOperationException("late failure")); await Observe(result); }
+    }
+
+    [Fact]
+    public void Pricing_RoundsTotalAfterAddingUnroundedToolFees()
+    {
+        RudderStackAI.RegisterPrice("tiny", new(0.004m, 0, ServerToolFees: new Dictionary<string, decimal> { ["search"] = 0.000000004m }));
+        var cost = CostCalculator.Price(null, "tiny", 1, 0, 0, 0, 0, null, new Dictionary<string, int> { ["search"] = 1 });
+        Assert.NotNull(cost);
+        Assert.Equal(0.00000001m, cost.Value.CostUsd);
+        Assert.Equal(0m, cost.Value.ServerToolCostUsd);
+    }
+
+    [Theory]
+    [InlineData("set")]
+    [InlineData("segment")]
+    public void ToolResult_MaterializedGenericCollectionHasSize(string kind)
+    {
+        var recorder = Captured.Configure(o => o.EventRules = new Dictionary<string, ToolEventRule> { ["lookup"] = "looked_up" });
+        object result = kind == "set" ? new HashSet<string> { "a" } : new ArraySegment<string>(["a"]);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordToolCall(new ToolCall { Id = "tool", Name = "lookup" });
+        interaction.RecordToolResult(new() { Id = "tool", Result = result });
+        interaction.End();
+        Assert.Equal(5, (long?)Assert.Single(recorder.Named("looked_up"))["result_size_bytes"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stream_IteratorFinallyRecordsUsageEvenOnBreak(bool early)
+    {
+        var recorder = Captured.Configure();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        static async IAsyncEnumerable<int> Items()
+        {
+            try { await Task.Yield(); yield return 1; }
+            finally { RudderStackAI.CurrentInteraction!.RecordCall(new() { Model = "m", InputTokens = 9 }); }
+        }
+        await foreach (var _ in interaction.Bind(Items())) { if (early) break; }
+        Assert.Equal(9, (long?)recorder.Response()["total_input_tokens"]);
+        Assert.Equal(early ? "cancelled" : "success", (string?)recorder.Response()["response_status"]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Stream_BindingBeforeRestoreFollowsTakeover(bool json, bool run)
+    {
+        var recorder = Captured.Configure();
+        var original = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var source = new TestStream(recordOnDispose: true);
+        var bound = original.Bind(source);
+        var snapshot = original.Pause();
+        if (json) { Assert.True(PausedInteraction.TryParse(snapshot!.ToJson(), out var parsed, out _)); snapshot = parsed; }
+        Interaction? restored = null;
+        if (run)
+        {
+            bound = await RudderStackAI.RunInteractionAsync(new() { Resume = snapshot }, interaction =>
+            {
+                restored = interaction;
+                return Task.FromResult(bound);
+            });
+        }
+        else
+        {
+            restored = RudderStackAI.StartInteraction(new() { Resume = snapshot });
+        }
+
+        await foreach (var _ in bound) { }
+        Assert.Same(restored, source.DisposalOwner);
+        Assert.True(restored!.Ended);
+        Assert.Equal(12, (long?)recorder.Named("ai_response_received").Last()["total_input_tokens"]);
+        Assert.Equal(0, InteractionRegistry.Count);
+    }
+
+    [Fact]
+    public void ToolResult_GenericCollectionsNestedAndReadonlyHaveSizeWithoutReadingLazySequences()
+    {
+        Assert.Equal(7, ValueSize.Of(new List<object> { new HashSet<string> { "a" } }));
+        Assert.Equal(11, ValueSize.Of(new Dictionary<string, object> { ["x"] = new HashSet<string> { "a" } }));
+        Assert.Equal(5, ValueSize.Of(new ReadOnlyItems()));
+        var reads = 0;
+        IEnumerable<string> Lazy() { reads++; yield return "a"; }
+        ValueSize.Of(Lazy());
+        Assert.Equal(0, reads);
+    }
+
+    private sealed class ReadOnlyItems : IReadOnlyCollection<string>
+    {
+        private static readonly string[] Items = ["a"];
+        public int Count => Items.Length;
+        public IEnumerator<string> GetEnumerator() => ((IEnumerable<string>)Items).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static async Task<IAsyncEnumerable<int>> Bind(string entry, TestStream source) => entry switch
+    {
+        "interaction" => await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, interaction => Task.FromResult(interaction.Bind(source))),
+        "task" => await RudderStackAI.RunTaskAsync("work", new() { Flush = false }, interaction => Task.FromResult(interaction.Bind(source))),
+        "stream" => RudderStackAI.RunInteractionStream(new() { UserId = "u" }, _ => source),
+        _ => RudderStackAI.StartInteraction(new() { UserId = "u" }).Bind(source),
+    };
+
+    private static async Task Observe(Task task) { try { await task; } catch (Exception) { } }
+
+    private sealed class Payload(Action read)
+    {
+        public int Reads;
+        public string Secret { get { Reads++; read(); return "private payload"; } }
+    }
+
+    private sealed class TestStream(Exception? acquisition = null, Exception? move = null, Exception? disposal = null, bool recordOnDispose = false) : IAsyncEnumerable<int>, IAsyncEnumerator<int>
+    {
+        private int moves;
+        public Interaction? DisposalOwner { get; private set; }
+        public int Current => 1;
+        public IAsyncEnumerator<int> GetAsyncEnumerator(CancellationToken cancellationToken = default) => acquisition is null ? this : throw acquisition;
+        public ValueTask<bool> MoveNextAsync() => move is null ? ValueTask.FromResult(moves++ == 0) : ValueTask.FromException<bool>(move);
+        public ValueTask DisposeAsync()
+        {
+            DisposalOwner = RudderStackAI.CurrentInteraction;
+            if (recordOnDispose) DisposalOwner?.RecordCall(new() { Model = "m", InputTokens = 12 });
+            return disposal is null ? ValueTask.CompletedTask : ValueTask.FromException(disposal);
+        }
+    }
+}

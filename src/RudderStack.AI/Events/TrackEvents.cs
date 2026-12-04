@@ -119,7 +119,7 @@ internal static class TrackEvents
 
     // The capture in force: the current interaction's, else the configured one.
     private static ResolvedCapture CurrentCapture() =>
-        Ambient.Interaction.Value?.Capture ?? CapturePolicyResolver.Resolve(RudderStackAI.Options.CaptureContent);
+        RudderStackAI.CurrentInteraction?.Capture ?? CapturePolicyResolver.Resolve(RudderStackAI.Options.CaptureContent);
 
     // The conversation, interaction and scope fields score and classification events share.
     private static JsonObject Envelope(

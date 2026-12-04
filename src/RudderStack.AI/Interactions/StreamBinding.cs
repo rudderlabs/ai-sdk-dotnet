@@ -33,8 +33,26 @@ public sealed partial class Interaction
     public IAsyncEnumerable<T> Bind<T>(IAsyncEnumerable<T> stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        lock (gate) bindings++;
+        ChangeBindings(1);
         return BindCore(stream);
+    }
+
+    // Takeover moves existing bindings atomically; later retirement follows the same owner.
+    private void ChangeBindings(int delta)
+    {
+        var owner = this;
+        while (true)
+        {
+            lock (owner.gate)
+            {
+                if (owner.successor is not { } next)
+                {
+                    owner.bindings += delta;
+                    return;
+                }
+                owner = next;
+            }
+        }
     }
 
     // A tracked provider stream opened; call the returned action once its report is recorded.
@@ -103,60 +121,81 @@ public sealed partial class Interaction
         }
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2219:Do not raise an exception from within a finally clause", Justification = "Async iterator cleanup must rethrow source disposal failures, including on consumer break; an earlier read failure is preserved.")]
     private async IAsyncEnumerable<T> BindCore<T>(IAsyncEnumerable<T> source, [EnumeratorCancellation] CancellationToken token = default)
     {
-        var retired = 0;
-        void Retire()
-        {
-            if (Interlocked.Exchange(ref retired, 1) == 0)
-            {
-                lock (gate) bindings--;
-            }
-        }
         var completed = false;
+        Exception? streamError = null;
         IAsyncEnumerator<T> iterator;
-        using (Activate()) iterator = source.GetAsyncEnumerator(token);
+        try
+        {
+            using (Resolve().Activate()) iterator = source.GetAsyncEnumerator(token);
+        }
+        catch (Exception ex)
+        {
+            ChangeBindings(-1);
+            Resolve().EndWithError(ex);
+            throw;
+        }
         try
         {
             while (true)
             {
                 bool more;
+                T item = default!;
                 try
                 {
                     // Activated per read: a value set inside an iterator does not survive its yield.
-                    using (Activate()) more = await iterator.MoveNextAsync().ConfigureAwait(false);
+                    using (Resolve().Activate())
+                    {
+                        more = await iterator.MoveNextAsync().ConfigureAwait(false);
+                        if (more) item = iterator.Current;
+                    }
                 }
                 catch (Exception ex)
                 {
-                    Retire();
-                    EndWithError(ex);
+                    streamError = ex;
                     throw;
                 }
                 if (!more) break;
-                yield return iterator.Current;
+                yield return item;
             }
             completed = true;
         }
         finally
         {
-            Retire();
-            if (completed)
-            {
-                if (!Paused) EndCore(new EndOptions(), wait: false);
-            }
-            else
-            {
-                // The consumer stopped reading early: the client went away. Never waits for a report in flight.
-                ClientGone();
-                EndCore(new EndOptions { Status = "cancelled" }, wait: false);
-            }
+            var consumerStopped = !completed && streamError is null;
             try
             {
-                await iterator.DisposeAsync().ConfigureAwait(false);
+                using (Resolve().Activate()) await iterator.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                DebugLog.Write("error closing the bound stream: " + ex.GetType().Name);
+                // A cleanup failure must not replace the exception from reading the stream.
+                if (streamError is null)
+                {
+                    streamError = ex;
+                    throw;
+                }
+                DebugLog.Write("error closing the bound stream", ex);
+            }
+            finally
+            {
+                ChangeBindings(-1);
+                var owner = Resolve();
+                if (consumerStopped)
+                {
+                    owner.ClientGone();
+                    owner.EndCore(new EndOptions { Status = "cancelled" }, wait: false);
+                }
+                else if (streamError is not null)
+                {
+                    owner.EndWithError(streamError);
+                }
+                else if (!owner.Paused)
+                {
+                    owner.EndCore(new EndOptions(), wait: false);
+                }
             }
         }
     }

@@ -8,7 +8,7 @@ namespace RudderStack.AI;
 public static partial class RudderStackAI
 {
     /// <summary>The interaction current on this flow, or <see langword="null"/> outside one.</summary>
-    public static Interaction? CurrentInteraction => Ambient.Interaction.Value;
+    public static Interaction? CurrentInteraction => Ambient.Interaction.Value?.Resolve();
 
     /// <summary>
     /// Creates an interaction and, for <c>user</c> ones, sends <c>ai_user_prompt_created</c> (held until the first model

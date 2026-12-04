@@ -7,6 +7,7 @@ internal sealed class ManualSpan : ISpan
 {
     private readonly SdkSpan span;
     private readonly string name;
+    private readonly bool toolSpan;
     private readonly SdkSpan? previous;
     private readonly Dictionary<string, object?> attributes = new(StringComparer.Ordinal);
     private readonly object gate = new();
@@ -15,6 +16,7 @@ internal sealed class ManualSpan : ISpan
     {
         this.span = span;
         name = options.Name;
+        toolSpan = options.Operation == SpanOperation.ExecuteTool;
         previous = Ambient.Span.Value;
         attributes["gen_ai.operation.name"] = Operation(options.Operation);
         attributes["rudderstack.span_source"] = "manual";
@@ -42,6 +44,7 @@ internal sealed class ManualSpan : ISpan
     public void End(Exception? error = null)
     {
         if (!span.TryEnd()) return;
+        var endedAt = RudderStackAI.Clock.GetUtcNow();
         if (ReferenceEquals(Ambient.Span.Value, span)) Ambient.Span.Value = previous;
         try
         {
@@ -51,17 +54,19 @@ internal sealed class ManualSpan : ISpan
             lock (gate) snapshot = new(attributes, StringComparer.Ordinal);
             foreach (var (key, value) in snapshot)
             {
+                if (!SpanContentKeys.Keeps(key, span.Kinds, toolSpan, RudderStackAI.LibraryName)) continue;
                 if (ValueCapture.TryCapture(value, new CaptureBudget(), out var node, report)) captured[key] = node;
             }
             var failed = error is not null;
             var draft = new SpanDraft(
                 name,
                 captured,
-                RudderStackAI.Clock.GetUtcNow(),
+                endedAt,
                 failed,
                 failed ? error!.GetType().Name : null,
-                failed ? SpanEmitter.SafeMessage(error!) : null,
-                ContentMasked: false);
+                failed && span.Kinds.Messages ? SpanEmitter.SafeMessage(error!) : null,
+                ContentMasked: false,
+                ToolSpan: toolSpan);
             SpanEmitter.Send(span, draft);
         }
         catch (Exception ex)
@@ -79,7 +84,11 @@ internal sealed class ManualSpan : ISpan
         var copy = values.ToList();
         lock (gate)
         {
-            foreach (var (key, value) in copy) attributes[key] = value;
+            foreach (var (key, value) in copy)
+            {
+                if (key is "gen_ai.operation.name" or "rudderstack.span_source") continue;
+                attributes[key] = value;
+            }
         }
     }
 

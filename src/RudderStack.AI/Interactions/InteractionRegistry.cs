@@ -33,14 +33,14 @@ internal static class InteractionRegistry
     }
 
     /// <summary>Admits a restored interaction that carried the pause token of a live paused object: that object's slot becomes its.</summary>
-    internal static bool TakeOver(Interaction restored, string? token)
+    internal static Interaction? TakeOver(Interaction restored, string? token)
     {
         lock (Gate)
         {
-            if (token is null || !Paused.Remove(token, out var paused) || !paused.Ref.TryGetTarget(out _)) return false;
+            if (token is null || !Paused.Remove(token, out var paused) || !paused.Ref.TryGetTarget(out var original)) return null;
             Open[restored] = paused.Order; // keeps the paused object's admission order
 
-            return true;
+            return original;
         }
     }
 

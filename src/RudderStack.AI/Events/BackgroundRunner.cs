@@ -81,21 +81,50 @@ internal static class BackgroundRunner
     /// <exception cref="TimeoutException">Time ran out. The abandoned work's later failure is observed.</exception>
     internal static async Task<T> WithTimeout<T>(Func<CancellationToken, Task<T>> work, TimeSpan timeout)
     {
-        using var stop = new CancellationTokenSource();
-        var task = work(stop.Token);
-        var expired = Task.Delay(timeout, RudderStackAI.Clock, stop.Token);
-        if (await Task.WhenAny(task, expired).ConfigureAwait(false) == task)
+        using var timerStop = new CancellationTokenSource();
+        var stop = new CancellationTokenSource();
+        var token = stop.Token;
+        var expired = Task.Delay(timeout, RudderStackAI.Clock, timerStop.Token);
+        var task = Task.Run(() => work(token), CancellationToken.None);
+        var winner = await Task.WhenAny(task, expired).ConfigureAwait(false);
+        if (winner == task && !expired.IsCompleted)
         {
-            await stop.CancelAsync().ConfigureAwait(false); // stops the timer
+            stop.Dispose();
+            await timerStop.CancelAsync().ConfigureAwait(false);
             return await task.ConfigureAwait(false);
         }
-        await stop.CancelAsync().ConfigureAwait(false);
+        // Observe before cancellation: app callbacks may throw or never return.
         _ = task.ContinueWith(
             static t => _ = t.Exception,
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+        _ = CancelAndDispose(stop, task);
         throw new TimeoutException($"timed out after {(long)timeout.TotalMilliseconds} ms");
+    }
+
+    private static async Task CancelAndDispose(CancellationTokenSource stop, Task work)
+    {
+        try
+        {
+            try
+            {
+                await stop.CancelAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                DebugLog.Write("background cancellation callback failed", ex);
+            }
+            try
+            {
+                await work.ConfigureAwait(false);
+            }
+            catch (Exception) { } // Already observed by WithTimeout.
+        }
+        finally
+        {
+            stop.Dispose();
+        }
     }
 
     internal static void ResetForTests()

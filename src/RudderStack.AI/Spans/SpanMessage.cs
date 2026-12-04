@@ -14,6 +14,7 @@ namespace RudderStack.AI;
 /// <param name="Failed">Its status is error.</param>
 /// <param name="ErrorType">The <c>exception.type</c> of a failed span.</param>
 /// <param name="ErrorMessage">The <c>exception.message</c> and status message of a failed span; kept only with span message capture on.</param>
+/// <param name="ToolSpan">A manual span's declared operation determines its content kind.</param>
 /// <param name="ContentMasked">The content attributes were masked already (a wrapper's call content).</param>
 internal sealed record SpanDraft(
     string Name,
@@ -22,7 +23,8 @@ internal sealed record SpanDraft(
     bool Failed,
     string? ErrorType,
     string? ErrorMessage,
-    bool ContentMasked);
+    bool ContentMasked,
+    bool? ToolSpan = null);
 
 /// <summary>The <c>ai_otel_span</c> track call, as plain values the client serialises.</summary>
 internal sealed record SpanWire(
@@ -57,7 +59,7 @@ internal static class SpanMessage
         if (anonymousId is not null) attributes["rudderstack.anonymous_id"] = anonymousId;
 
         var client = Text(attributes, "gen_ai.operation.name") == "chat";
-        var toolSpan = SpanContentKeys.IsToolSpan(attributes);
+        var toolSpan = draft.ToolSpan ?? SpanContentKeys.IsToolSpan(attributes);
         const string scope = RudderStackAI.LibraryName;
         var kept = SpanContentKeys.Capture(attributes, span.Kinds, draft.ContentMasked, toolSpan, scope);
         var message = span.Kinds.Messages && !string.IsNullOrEmpty(draft.ErrorMessage) ? SpanContentKeys.Mask(draft.ErrorMessage) : null;

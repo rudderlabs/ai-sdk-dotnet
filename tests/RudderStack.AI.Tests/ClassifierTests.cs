@@ -88,7 +88,8 @@ public sealed class ClassifierTests : IDisposable
         {
             await gate.Task;
             return null;
-        }));
+        }) with
+        { Timeout = TimeSpan.FromMinutes(2) });
         for (var i = 0; i < BackgroundRunner.MaxInFlight + BackgroundRunner.MaxQueued + 2; i++) Answer();
         Assert.Single(warnings, w => w.Contains("queue full", StringComparison.Ordinal));
 

@@ -36,7 +36,7 @@ internal static class SpanEmitter
         if (!RudderStackAI.Options.EmitSpans || Ambient.Untracked.Value) return NoopSpan.Instance;
         try
         {
-            var ambient = Ambient.Interaction.Value ?? Ambient.Span.Value?.Interaction;
+            var ambient = RudderStackAI.CurrentInteraction ?? Ambient.Span.Value?.Interaction?.Resolve();
             var interaction = ambient is { Ended: false } ? ambient : null;
             if (interaction is { Untracked: true }) return NoopSpan.Instance;
             return new ManualSpan(Begin(interaction, SdkParent(interaction), RudderStackAI.Clock.GetUtcNow(), call: false), options);
