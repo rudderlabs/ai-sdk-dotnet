@@ -9,10 +9,9 @@
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="[18.12.0]" />
     <PackageVersion Include="xunit.v3" Version="[4.0.3]" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="[4.0.1]" />
-    <!-- Test-only: the real OpenAI client and its IChatClient adapter drive the middleware tests. -->
-    <PackageVersion Include="OpenAI" Version="[2.15.0]" />
     <!-- Transport: a range with a tested floor (Global Constraints). -->
     <PackageVersion Include="RudderAnalytics" Version="[2.0.3, 3.0.0)" />
+    <PackageVersion Include="OpenAI" Version="[2.6.0, 3.0.0)" />
     <!-- ChatClientBuilder (UseRudderStack) lives in Microsoft.Extensions.AI; it brings the Abstractions. -->
     <PackageVersion Include="Microsoft.Extensions.AI" Version="[10.3.0, 12.0.0)" />
     <!-- Test-only, but a range: the adapter must match the Microsoft.Extensions.AI release under test (mixed majors fail at load time). -->
@@ -23,8 +22,9 @@
     to each range's lower bound, latest to the newest version tested, recorded here.
   -->
   <PropertyGroup>
-    <ProviderPackages>RudderAnalytics;Microsoft.Extensions.AI;Microsoft.Extensions.AI.OpenAI</ProviderPackages>
+    <ProviderPackages>RudderAnalytics;OpenAI;Microsoft.Extensions.AI;Microsoft.Extensions.AI.OpenAI</ProviderPackages>
     <RudderAnalyticsLatest>2.0.3</RudderAnalyticsLatest>
+    <OpenAILatest>2.15.0</OpenAILatest>
     <MicrosoftExtensionsAILatest>11.0.1</MicrosoftExtensionsAILatest>
   </PropertyGroup>
   <ItemGroup Condition="'$(ProviderVersions)' == 'floor'">
@@ -32,6 +32,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(ProviderVersions)' == 'latest'">
     <PackageVersion Update="RudderAnalytics" Version="[$(RudderAnalyticsLatest)]" />
+    <PackageVersion Update="OpenAI" Version="[$(OpenAILatest)]" />
     <PackageVersion Update="Microsoft.Extensions.AI" Version="[$(MicrosoftExtensionsAILatest)]" />
     <PackageVersion Update="Microsoft.Extensions.AI.OpenAI" Version="[$(MicrosoftExtensionsAILatest)]" />
   </ItemGroup>
