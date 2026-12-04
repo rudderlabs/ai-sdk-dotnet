@@ -16,5 +16,7 @@
     <InternalsVisibleTo Include="RudderStack.AI.OpenAI" />
     <InternalsVisibleTo Include="RudderStack.AI.OpenAI.Tests" />
     <InternalsVisibleTo Include="RudderStack.AI.Tests" />
+    <InternalsVisibleTo Include="RudderStack.AI.Extensions.AI" />
+    <InternalsVisibleTo Include="RudderStack.AI.Extensions.AI.Tests" />
   </ItemGroup>
 </Project>

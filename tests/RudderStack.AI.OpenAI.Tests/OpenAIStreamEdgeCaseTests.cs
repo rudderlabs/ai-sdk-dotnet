@@ -8,8 +8,8 @@ using static RudderStack.AI.OpenAI.Tests.Wire;
 
 namespace RudderStack.AI.OpenAI.Tests;
 
-// Review round: Copilot's findings on the OpenAI policy.
-public sealed class OpenAICopilotRoundTests : IDisposable
+// Edge cases in the OpenAI policy: SSE line endings, error events, tool inputs and body-read failures.
+public sealed class OpenAIStreamEdgeCaseTests : IDisposable
 {
     private readonly Rig rig = new();
 
