@@ -33,7 +33,7 @@ public static partial class RudderStackMcpExtensions
                 var completion = tracking.BeforeOutgoing(context);
                 var accepted = false;
                 try { await next(context, ct).ConfigureAwait(false); accepted = true; }
-                finally { McpTracking.OutgoingFinished(completion, accepted); }
+                finally { McpTracking.OutgoingFinished(completion is { ElicitationSend: false } ? completion with { Wire = McpTracking.Wire(context.JsonRpcMessage) } : completion, accepted); }
             });
             o.Filters.Request.ListToolsFilters.Add(next => async (context, ct) =>
             {

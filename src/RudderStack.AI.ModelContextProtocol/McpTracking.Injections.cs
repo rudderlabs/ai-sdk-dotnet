@@ -21,7 +21,7 @@ internal sealed partial class McpTracking
             var o = Options; var state = State(server);
             var copy = JsonSerializer.SerializeToNode(result, McpJsonUtilities.DefaultOptions)!.Deserialize<ListToolsResult>(McpJsonUtilities.DefaultOptions)!;
             var tools = copy.Tools.ToList();
-            lock (gate) foreach (var t in result.Tools) state.Tools[t.Name] = t;
+            lock (gate) { state.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp(); foreach (var t in result.Tools) state.Tools[t.Name] = t; }
             if (o.RequestContext?.Enabled == true)
             {
                 foreach (var t in tools)

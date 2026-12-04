@@ -30,7 +30,8 @@ internal static partial class McpValues
         return SafeCut(Redactor.Apply(s, global).Text, max);
     }
     internal static string? ClientId(string? s) => s is not null && Match(s.Trim(), @"\A(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\z") && s.Any(c => c is (>= '1' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F')) ? s.Trim() : null;
-    internal static string? SessionId(JsonNode? issued, JsonNode? header) => Opaque(Text(issued)) ?? ClientId(Text(header));
+    internal static string? SessionId(JsonNode? issued, JsonNode? header) => SessionId(Text(issued), Text(header));
+    internal static string? SessionId(string? issued, string? header) => Opaque(issued) ?? ClientId(header);
     internal static JsonObject Joins(JsonNode? meta)
     {
         var p = new JsonObject();
@@ -73,7 +74,7 @@ internal static partial class McpValues
     internal static string RequestId(object? id) => id switch { string { Length: > 0 } s => "sha256:" + Hash(s)[..16], long n when n is >= -9007199254740991 and <= 9007199254740991 => n.ToString(CultureInfo.InvariantCulture), _ => "unknown" };
     internal static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
     internal static string Protocol(string? s) => s is not null && Match(s, @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z") ? s : "unknown";
-    internal static bool Match(string s, string pattern) => Regex.IsMatch(s, pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    internal static bool Match(string s, string pattern) => Regex.IsMatch(s, pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
     internal static void Put(JsonObject p, string key, string? s) { if (!string.IsNullOrEmpty(s)) p[key] = s; }
     internal static string[] Closed(IReadOnlyList<string>? values) => [.. (values ?? []).Select(s => s.Trim()).Where(s => s.Length > 0).Append("other").Distinct(StringComparer.Ordinal)];
     internal static readonly IComparer<string> CodePointOrder = Comparer<string>.Create((a, b) =>

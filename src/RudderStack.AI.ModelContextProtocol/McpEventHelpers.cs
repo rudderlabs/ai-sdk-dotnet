@@ -77,6 +77,7 @@ public static partial class RudderStackMcpExtensions
         ArgumentNullException.ThrowIfNull(server);
         var parent = McpTracking.Current;
         if (parent is null && McpTracking.Owners.TryGetValue(server.ServerOptions, out var tracker)) parent = tracker.Standalone(server);
+        using var scope = McpTracking.Enter(parent);
         var sent = parent?.ElicitationSends;
         var start = Stopwatch.GetTimestamp();
         try { return await server.ElicitAsync(parameters, cancellationToken).ConfigureAwait(false); }

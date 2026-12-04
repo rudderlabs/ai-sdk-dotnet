@@ -9,6 +9,11 @@ internal sealed partial class McpTracking
     private static async ValueTask LearnTools(McpServer server, JsonRpcRequest message, ServerState state, CancellationToken ct)
     {
         if (server.ServerOptions.Handlers.ListToolsHandler is not { } handler) return;
+        lock (gate)
+        {
+            if (state.ToolsLearnedAt is { } last && System.Diagnostics.Stopwatch.GetElapsedTime(last) < TimeSpan.FromMinutes(1)) return;
+            state.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
         try
         {
             string? cursor = null;
@@ -38,7 +43,7 @@ internal sealed partial class McpTracking
             }
             if ((property.ContainsKey("type") && !MatchesType(property["type"], pair.Value)) || (property["enum"] is JsonArray values && !values.Any(v => JsonNode.DeepEquals(v, pair.Value))) || (property.ContainsKey("const") && !JsonNode.DeepEquals(property["const"], pair.Value))) bad.Add(pair.Key);
         }
-        return [.. bad.Select(k => props.ContainsKey(k) ? k : "unknown").OrderBy(k => k, McpValues.CodePointOrder).Distinct(StringComparer.Ordinal).Take(100)];
+        return [.. bad.OrderBy(k => k, McpValues.CodePointOrder).Select(k => props.ContainsKey(k) ? k : "unknown").Distinct(StringComparer.Ordinal).Take(100)];
     }
     private static bool MatchesType(JsonNode? type, JsonNode? value)
     {

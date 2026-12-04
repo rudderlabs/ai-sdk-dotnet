@@ -14,7 +14,7 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class BoundaryTests
 {
-    internal static async Task Stream(Func<McpServer, McpClient, Recorder, CancellationToken, Task> run, bool elicit = true, string protocol = "2025-11-25", Action<IMcpServerBuilder>? configure = null)
+    internal static async Task Stream(Func<McpServer, McpClient, Recorder, CancellationToken, Task> run, bool elicit = true, string protocol = "2025-11-25", Action<IMcpServerBuilder>? configure = null, Action<McpClientOptions>? clientConfigure = null)
     {
         var recorder = ServerTests.Recorder(); var toServer = new Pipe(); var toClient = new Pipe();
         var services = new ServiceCollection(); services.AddLogging();
@@ -25,7 +25,7 @@ public sealed class BoundaryTests
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(15));
         var running = server.RunAsync(stop.Token);
-        var options = ServerTests.ClientOptions(elicit); options.ProtocolVersion = protocol;
+        var options = ServerTests.ClientOptions(elicit); options.ProtocolVersion = protocol; clientConfigure?.Invoke(options);
         await using var client = await McpClient.CreateAsync(new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()), options, cancellationToken: stop.Token);
         try { await run(server, client, recorder, stop.Token); }
         finally { await stop.CancelAsync(); await running; }
