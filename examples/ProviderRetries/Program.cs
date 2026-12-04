@@ -3,7 +3,8 @@
 //      with the usage and cost of the reply that answered.
 //   2. The retries are used up (three 429s): one call, response_status error, error_type rate_limit.
 //   3. The app's own retry loop calls the client twice (429, then success): two calls, and the last one decides the outcome.
-// `--check` runs offline with scripted 429s; `--live` calls OpenAI (a real run is
+//   4. Invalid credentials (401) fail immediately: one failed call, no app retry.
+// `--check` runs offline with scripted 429s and a 401; `--live` calls OpenAI (a real run is
 // usually not throttled, so no retry happens).
 using System.ClientModel;
 using System.ClientModel.Primitives;
@@ -24,11 +25,13 @@ RudderStackAI.RegisterPrice(host.Chat.Model, new ModelPrice(0.4m, 1.6m) { Provid
 
 // retry-after: 0 keeps the client's backoff short, so the example does not wait.
 const string throttled = """{"status":429,"headers":{"retry-after":"0"},"json":{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}}""";
+const string unauthorized = """{"status":401,"json":{"error":{"message":"Invalid API key","type":"invalid_request_error","code":"invalid_api_key"}}}""";
 string Answer(string id) => $$"""{"json":{{Replies.Text(id, "Your refund was issued on 2 March.", 52, 11).ToJsonString()}}}""";
 host.ScriptRoute("openai.chat",
     throttled, Answer("chatcmpl-1"), // 1: retried inside the client
     throttled, throttled, throttled, // 2: more 429s than the client retries
-    throttled, Answer("chatcmpl-3")); // 3: the app retries
+    throttled, Answer("chatcmpl-3"), // 3: the app retries
+    unauthorized); // 4: the app does not retry invalid credentials
 
 ChatClient Client(int maxRetries) => new(host.Chat.Model, new ApiKeyCredential(host.ApiKey),
     new OpenAIClientOptions { Endpoint = new Uri(host.BaseUrl), Transport = new HttpClientPipelineTransport(host.Http), RetryPolicy = new ClientRetryPolicy(maxRetries) }
@@ -54,7 +57,7 @@ async Task<string> Ask(string scenario, Func<Task<string>> call)
     catch (Exception ex)
     {
         // Under --live nothing is throttled on purpose, so any failure (bad key, no connection) is a real one.
-        // Under --check the scripted 429s are expected and verified from the recorded events instead.
+        // Under --check the scripted 429s and 401 are expected and verified from the recorded events instead.
         if (host.Live) exitCode = 1;
         return ex.GetType().Name;
     }
@@ -69,7 +72,7 @@ var exhausted = await Ask("exhausted", async () => (await Client(2).CompleteChat
 Console.WriteLine($"retries used up: {exhausted}");
 
 // 3. The app retries: the client does not (maxRetries 0), so each attempt is its own call.
-var inApp = await Ask("app_retry", async () =>
+async Task<string> AppRetry()
 {
     var client = Client(0);
     for (var attempt = 1; ; attempt++)
@@ -78,13 +81,23 @@ var inApp = await Ask("app_retry", async () =>
         {
             return (await client.CompleteChatAsync(question)).Value.Content[0].Text;
         }
-        catch (ClientResultException) when (attempt < 3)
+        // Retry throttling, server failures and timeouts; permanent errors (such as 401) fail immediately.
+        catch (Exception ex) when (attempt < 3 &&
+            (ex is ClientResultException { Status: 429 or (>= 500 and <= 599) } || RudderStackAI.ClassifyError(ex) == "timeout"))
         {
             await Task.Delay(1);
         }
     }
-});
+}
+var inApp = await Ask("app_retry", AppRetry);
 Console.WriteLine($"app retry: {inApp}");
+
+// 4. Exercise the same loop with a permanent error, without an extra live call.
+if (!host.Live)
+{
+    var invalidKey = await Ask("invalid_key", AppRetry);
+    Console.WriteLine($"invalid key: {invalidKey}");
+}
 
 await host.FlushAsync();
 
@@ -107,6 +120,8 @@ if (retried is not null && used is not null && loop is not null)
     host.Check(loop.Properties["usage_breakdown"] is JsonArray breakdown && breakdown.Sum(b => b!["error_count"]!.GetValue<int>()) == 1, "app retry: the first attempt is one error in usage_breakdown");
     host.Check(loop.Num("total_cost_usd") == 0.0000384, "app retry: only the answering call is priced");
 }
-host.Check(host.Requests.Count == 7, $"seven requests on the wire, got {host.Requests.Count}");
+var rejected = responses.GetValueOrDefault("provider_retries_invalid_key");
+host.Check(rejected is not null && rejected.Str("response_status") == "error" && rejected.Str("error_type") == "auth_error" && rejected.Num("llm_call_count") == 1, "invalid key: auth_error, one call, no retry");
+host.Check(host.Requests.Count == 8, $"eight requests on the wire, got {host.Requests.Count}");
 
 return host.Finish(exitCode);

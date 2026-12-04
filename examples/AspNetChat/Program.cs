@@ -1,8 +1,9 @@
 // A minimal ASP.NET Core chat endpoint: one RunInteractionAsync per request, the identity taken from the request with
-// UseContext, and RudderStackAI.ShutdownAsync() when the host stops so the last events are delivered.
+// UseContext, and RudderStackAI.ShutdownAsync() after the host drains requests so the last events are delivered.
 //   POST /chat   body: {"message":"..."}   cookies: rl_anonymous_id, rl_user_id (the RudderStack JavaScript SDK's)
 // `--check` starts the app in-process on a free port with a scripted model, sends two requests as two users and asserts
-// the events; `--live` serves on http://localhost:5080 (override with ASPNETCORE_URLS) until Ctrl+C.
+// the events, including a model response pending at shutdown; `--live` serves on http://localhost:5080
+// (override with ASPNETCORE_URLS) until Ctrl+C.
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using OpenAI;
@@ -22,16 +23,19 @@ host.Script(
     Replies.Text("chatcmpl-1", "Your refund was issued on 2 March.", 52, 11),
     Replies.Text("chatcmpl-2", "Your order ships tomorrow.", 48, 8));
 
+// In --check, hold the second model response until the host starts stopping.
+var pendingResponse = new PendingResponsePolicy();
 var builder = WebApplication.CreateSlimBuilder();
 builder.WebHost.UseUrls(host.Live ? Environment.GetEnvironmentVariable("ASPNETCORE_URLS") ?? "http://localhost:5080" : "http://127.0.0.1:0");
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 // One client for the app: AddRudderStack() reports every call it makes inside a request's interaction.
-builder.Services.AddSingleton(new ChatClient(host.Chat.Model, new ApiKeyCredential(host.ApiKey),
-    new OpenAIClientOptions { Endpoint = new Uri(host.BaseUrl), Transport = new HttpClientPipelineTransport(host.Http) }.AddRudderStack()));
+var clientOptions = new OpenAIClientOptions { Endpoint = new Uri(host.BaseUrl), Transport = new HttpClientPipelineTransport(host.Http) }.AddRudderStack();
+if (!host.Live) clientOptions.AddPolicy(pendingResponse, PipelinePosition.PerTry);
+builder.Services.AddSingleton(new ChatClient(host.Chat.Model, new ApiKeyCredential(host.ApiKey), clientOptions));
 var app = builder.Build();
 
-// Deliver what is still queued when the host stops (Ctrl+C, SIGTERM, a deploy).
-app.Lifetime.ApplicationStopping.Register(() => RudderStackAI.ShutdownAsync().GetAwaiter().GetResult());
+// Deliver what is still queued after the host drains active requests (Ctrl+C, SIGTERM, a deploy).
+app.Lifetime.ApplicationStopped.Register(() => RudderStackAI.ShutdownAsync().GetAwaiter().GetResult());
 
 // The request's identity for every event sent while it runs: the RudderStack cookies give anonymousId and userId, the
 // header names the conversation. The scope ends with the request.
@@ -81,12 +85,18 @@ async Task<string> Send(string user, string conversation, string message)
 }
 
 var first = await Send("user_ana", "conv_a", "Where is my refund?");
-var second = await Send("user_ben", "conv_b", "When does my order ship?");
+var secondRequest = Send("user_ben", "conv_b", "When does my order ship?");
+await pendingResponse.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+// StopAsync starts draining while the model response is still pending. Only then let the provider finish.
+var stopping = app.StopAsync();
+host.Check(app.Lifetime.ApplicationStopping.IsCancellationRequested && !stopping.IsCompleted, "shutdown waits for the in-flight request");
+pendingResponse.Release.SetResult();
+var second = await secondRequest;
+await stopping;
 Console.WriteLine(first);
 Console.WriteLine(second);
 
-// Stopping the host runs the ApplicationStopping hook: ShutdownAsync flushes the SDK and the client.
-await app.StopAsync();
+// ApplicationStopped has now run ShutdownAsync and flushed the SDK and the client.
 
 var prompts = host.EventsNamed("ai_user_prompt_created");
 var responses = host.EventsNamed("ai_response_received");
@@ -104,3 +114,26 @@ return host.Finish();
 internal sealed record ChatRequest(string Message);
 
 internal sealed record ChatReply(string Answer);
+
+// Local to --check: pause a model response without adding delays or changing the shared mock.
+internal sealed class PendingResponsePolicy : PipelinePolicy
+{
+    private int requests;
+
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public override void Process(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex) =>
+        ProcessAsync(message, pipeline, currentIndex).AsTask().GetAwaiter().GetResult();
+
+    public override async ValueTask ProcessAsync(PipelineMessage message, IReadOnlyList<PipelinePolicy> pipeline, int currentIndex)
+    {
+        await ProcessNextAsync(message, pipeline, currentIndex);
+        if (Interlocked.Increment(ref requests) == 2)
+        {
+            Started.SetResult();
+            await Release.Task.WaitAsync(message.CancellationToken);
+        }
+    }
+}

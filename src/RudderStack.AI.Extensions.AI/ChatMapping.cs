@@ -67,7 +67,7 @@ internal static class ChatMapping
     /// <summary>A tool result as the interaction records it: a framework failure, or a <c>successful: false</c> output, is an error.</summary>
     internal static ToolResult ResultOf(FunctionResultContent result)
     {
-        var failed = result.Exception is null && result.Result is not string && ErrorClassifier.ToolOutputFailed(result.Result);
+        var failed = result.Exception is null && ErrorClassifier.ToolOutputFailed(result.Result);
         return new ToolResult
         {
             Id = result.CallId,
