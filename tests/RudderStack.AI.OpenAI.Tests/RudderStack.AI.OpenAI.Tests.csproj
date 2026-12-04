@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>RudderStack.AI.OpenAI.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/RudderStack.AI.OpenAI/RudderStack.AI.OpenAI.csproj" />
+    <ProjectReference Include="../RudderStack.AI.TestKit/RudderStack.AI.TestKit.csproj" />
+  </ItemGroup>
+</Project>

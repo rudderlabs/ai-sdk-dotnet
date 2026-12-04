@@ -292,6 +292,7 @@ public static partial class CoreOps
             CookieHeader = header,
             IdentityFromCookies = Bool(o, Key("identity_from_cookies")),
             Classify = Bool(o, Key("classify")),
+            OneShot = Bool(o, Key("one_shot")) ?? false,
             Surface = Text(o, Key("surface")),
             TriggerEventId = Text(o, Key("trigger_event_id")),
             AttachmentCount = Int(o, Key("attachment_count")) is { } n ? (int)n : null,
@@ -479,6 +480,15 @@ public static partial class CoreOps
         Send(ctx);
         return Task.CompletedTask;
     };
+
+    /// <summary>Flushes the SDK and moves what the recorder got into the case's events, for ops that make calls outside any interaction step.</summary>
+    /// <param name="ctx">The running case.</param>
+    /// <returns>A task that completes when the events are in the case.</returns>
+    public static async Task SettleAsync(StepContext ctx)
+    {
+        await RudderStackAI.FlushAsync().ConfigureAwait(false);
+        Send(ctx);
+    }
 
     // Moves what the recorder got since the last step into the case's events.
     private static void Send(StepContext ctx)

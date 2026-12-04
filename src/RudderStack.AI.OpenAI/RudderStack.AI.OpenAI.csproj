@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>RudderStack.AI.OpenAI</PackageId>
+    <RootNamespace>RudderStack.AI.OpenAI</RootNamespace>
+    <Description>RudderStack AI events for the OpenAI .NET client: a pipeline policy that tracks Chat Completions and Responses calls.</Description>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="OpenAI" />
+    <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+    <ProjectReference Include="../RudderStack.AI/RudderStack.AI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RudderStack.AI.OpenAI.Tests" />
+  </ItemGroup>
+  <!-- The packed dependency on the core is exactly this version ([1.2.3], not >= 1.2.3): the two ship and bind together. -->
+  <Target Name="PinCoreVersion" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions>
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+</Project>
