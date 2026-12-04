@@ -60,6 +60,39 @@ public sealed class PipelineRegressionTests
         Assert.Equal("nested-account", McpValues.Text(track["properties"]?["account_id"]));
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task CallGapUsesCompletionWhenIdentityResolvesLate(bool deferred)
+    {
+        var requests = new List<McpTracking.Request>();
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            var tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            var identity = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!deferred) identity.SetResult(new() { UserId = "gap-user" });
+            tracker.Options.IdentifyAsync = (_, _) => new(identity.Task);
+            Task Call(int id) => client.SendRequestAsync(new JsonRpcRequest { Id = new(id), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject(), ["_meta"] = new JsonObject { ["com.rudderstack/interaction_id"] = "ca761232-ed42-11ce-bacd-00aa0057b223" } } }, ct);
+            try
+            {
+                await Call(100);
+                Assert.NotNull(requests[0].End);
+                if (deferred) Assert.Null(requests[0].Counter);
+            }
+            finally { identity.TrySetResult(new() { UserId = "gap-user" }); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            await Call(101);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called" && t["properties"]?["call_index"]?.GetValue<int>() == 1)["properties"]!;
+            Assert.Equal(Stopwatch.GetElapsedTime(requests[0].End!.Value, requests[1].Start).TotalMilliseconds, p["ms_since_previous_call"]!.GetValue<double>());
+        }, configure: b => b.WithRequestFilters(f => f.AddCallToolFilter(next => async (context, ct) =>
+        {
+            requests.Add(McpTracking.Current!);
+            await Task.Delay(100, ct);
+            return await next(context, ct);
+        })));
+    }
+
     [Fact]
     public Task FinalOutgoingFilterResultIsCaptured() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
     {

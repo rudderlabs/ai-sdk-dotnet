@@ -40,8 +40,8 @@ internal sealed partial class McpTracking
             }
             lock (gate)
             {
-                if (string.IsNullOrEmpty(copy.NextCursor) && IsInjected(o, state, "submit_feedback")) tools.Add(InjectedTool(o, true));
-                if (string.IsNullOrEmpty(copy.NextCursor) && IsInjected(o, state, "request_capability")) tools.Add(InjectedTool(o, false));
+                if (string.IsNullOrEmpty(copy.NextCursor) && !tools.Any(t => t.Name == "submit_feedback") && IsInjected(o, state, "submit_feedback")) tools.Add(InjectedTool(o, true));
+                if (string.IsNullOrEmpty(copy.NextCursor) && !tools.Any(t => t.Name == "request_capability") && IsInjected(o, state, "request_capability")) tools.Add(InjectedTool(o, false));
             }
             copy.Tools = tools;
             return copy;

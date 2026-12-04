@@ -330,7 +330,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             Bound(map); r.Counter = c;
             r.Extra["call_index"] = c.Index++;
             if (c.Last is { } last) r.Extra["ms_since_previous_call"] = Math.Max(0, Stopwatch.GetElapsedTime(last, r.Start).TotalMilliseconds);
-            c.Last = Math.Max(c.Last ?? r.Start, r.Start);
+            c.Last = Math.Max(c.Last ?? r.Start, r.End ?? r.Start);
             var hash = McpValues.Hash(McpValues.Text(r.Params["name"]) + ":" + McpValues.Canonical(r.Arguments)?.ToJsonString());
             r.Extra["retry_count"] = c.Hashes.GetValueOrDefault(hash);
             c.Hashes[hash] = c.Hashes.GetValueOrDefault(hash) + 1;

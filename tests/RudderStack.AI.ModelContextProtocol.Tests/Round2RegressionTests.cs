@@ -10,6 +10,31 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class Round2RegressionTests
 {
+    [Theory]
+    [InlineData("submit_feedback")]
+    [InlineData("request_capability")]
+    public Task NativeNameAtCatalogBound(string native)
+    {
+        var schema = JsonSerializer.SerializeToElement(new { type = "object" });
+        return BoundaryTests.Stream(async (server, client, _, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            tracking.Options.FeedbackRequests = null;
+            if (native == "submit_feedback") tracking.Options.FeedbackRequests = new();
+#pragma warning disable CS0618
+            else tracking.Options.CapabilityRequests = new();
+#pragma warning restore CS0618
+            var tools = await client.ListToolsAsync(cancellationToken: ct);
+            Assert.Single(tools, t => t.Name == native);
+        }, configure: b => b.WithListToolsHandler((context, _) =>
+        {
+            List<Tool> tools = context.Params?.Cursor is null
+                ? [new() { Name = "first_page", InputSchema = schema }]
+                : [.. Enumerable.Range(0, 10001).Select(i => new Tool { Name = i == 0 ? native : "tool" + i, InputSchema = schema })];
+            return ValueTask.FromResult(new ListToolsResult { Tools = tools, NextCursor = context.Params?.Cursor is null ? "last" : null });
+        }));
+    }
+
     [Fact]
     public Task DeferredIdentityLocalRejectionKeepsIdentity() => BoundaryTests.Stream(async (server, client, recorder, ct) =>
     {
