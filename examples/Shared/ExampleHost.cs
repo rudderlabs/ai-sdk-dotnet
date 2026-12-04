@@ -114,11 +114,10 @@ public sealed class ExampleHost : IDisposable
         failures.Add(what);
     }
 
-    /// <summary>Flushes the SDK, then the client, so every event has reached it. Call before reading <see cref="Events"/>.</summary>
+    /// <summary>Flushes the SDK (and the client within its timeout), so every event has reached it. Call before reading <see cref="Events"/>.</summary>
     public async Task FlushAsync()
     {
-        await RudderStackAI.FlushAsync().ConfigureAwait(false);
-        Client.Flush();
+        if (!await RudderStackAI.FlushAsync().ConfigureAwait(false)) failures.Add("the SDK flush did not finish in time");
     }
 
     /// <summary>
