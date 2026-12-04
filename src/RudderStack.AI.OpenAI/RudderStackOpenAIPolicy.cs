@@ -249,7 +249,6 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
     {
         try
         {
-            call.CloseStream?.Invoke();
             var type = message.CancellationToken.IsCancellationRequested
                 ? "cancelled"
                 : error is OperationCanceledException ? "timeout" : RudderStackAI.ErrorTypeForError(error);
@@ -259,18 +258,23 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
         {
             ErrorReporter.Report(ErrorKind.Internal, "openai.failure", ex);
         }
+        finally
+        {
+            // Released after the failure is recorded: the last open stream finalizes the answer.
+            call.CloseStream?.Invoke();
+        }
     }
 
     private static async ValueTask Respond(TrackedCall call, PipelineMessage message, bool injected, bool async)
     {
         var rethrown = false;
+        var observed = false;
         try
         {
             var response = message.Response;
             if (response is null) return;
             if (response.Status >= 400)
             {
-                call.CloseStream?.Invoke();
                 BinaryData raw;
                 try
                 {
@@ -292,9 +296,9 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
                 var gateway = Gateway.Of(response);
                 StreamObserver observer = call.IsChat ? new ChatStreamObserver(call, gateway, injected) : new ResponsesStreamObserver(call, gateway);
                 response.ContentStream = new SseTeeStream(response.ContentStream ?? Stream.Null, observer, call.IsChat && injected, message.CancellationToken);
+                observed = true;
                 return;
             }
-            call.CloseStream?.Invoke();
             BinaryData body;
             try
             {
@@ -323,6 +327,11 @@ internal sealed class RudderStackOpenAIPolicy(RudderStackOpenAIOptions options) 
         {
             ErrorReporter.Report(ErrorKind.Internal, "openai.response", ex);
             call.EndEphemeral();
+        }
+        finally
+        {
+            // The observer releases an observed stream; every other path releases it only now, after the result is recorded.
+            if (!observed) call.CloseStream?.Invoke();
         }
     }
 
