@@ -289,10 +289,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The examples target net8.0: the .NET 8 runtime (in its SDK) alongside the SDK from global.json.
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+          dotnet-version: 8.0.x
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
