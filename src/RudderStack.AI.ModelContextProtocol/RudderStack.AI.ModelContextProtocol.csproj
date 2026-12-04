@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>RudderStack.AI.ModelContextProtocol</PackageId>
+    <RootNamespace>RudderStack.AI.ModelContextProtocol</RootNamespace>
+    <Description>RudderStack AI events for MCP servers: server tracking for the official ModelContextProtocol SDK.</Description>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="ModelContextProtocol" />
+    <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
+    <ProjectReference Include="../RudderStack.AI/RudderStack.AI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RudderStack.AI.ModelContextProtocol.Tests" />
+  </ItemGroup>
+  <!-- The packed dependency on the core is exactly this version ([1.2.3], not >= 1.2.3): the two ship and bind together. -->
+  <Target Name="PinCoreVersion" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_ProjectReferencesWithVersions>
+        <ProjectVersion>[%(ProjectVersion)]</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
+</Project>

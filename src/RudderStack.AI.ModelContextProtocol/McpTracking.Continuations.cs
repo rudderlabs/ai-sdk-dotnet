@@ -1,0 +1,63 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace RudderStack.AI.ModelContextProtocol;
+
+internal sealed partial class McpTracking
+{
+    private static readonly Dictionary<string, (Request Request, DateTimeOffset Until)> continuations = new(StringComparer.Ordinal);
+    private static string InputKey(Request r, string key, string? state) => JsonSerializer.Serialize(new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope, state is null ? "tool" : "state", state ?? r.Name, key });
+    private static void InputRequired(Request r, JsonObject result)
+    {
+        if (result["inputRequests"] is not JsonObject requests) return;
+        lock (gate)
+        {
+            foreach (var pair in requests)
+            {
+                if (pair.Value is JsonObject input && McpValues.Text(input["method"]) == "elicitation/create")
+                    continuations[InputKey(r, pair.Key, McpValues.Text(result["requestState"]))] = (r, RudderStackAI.Clock.GetUtcNow() + TimeSpan.FromHours(1));
+            }
+
+            Bound(continuations);
+        }
+    }
+    private static bool InputResponses(Request r)
+    {
+        if (r.Params["inputResponses"] is not JsonObject responses) return false;
+        Request? position = null;
+        foreach (var pair in responses)
+        {
+            var action = pair.Value is JsonObject response ? McpValues.Text(response["action"]) : null;
+            if (action is not ("accept" or "decline" or "cancel")) continue;
+            Request? original = null;
+            lock (gate)
+            {
+                if (continuations.Remove(InputKey(r, pair.Key, McpValues.Text(r.Params["requestState"])), out var entry) && entry.Until > RudderStackAI.Clock.GetUtcNow()) original = entry.Request;
+            }
+            position ??= original;
+            var p = r.Base.DeepClone().AsObject(); p["tool_name"] = r.Name; p["elicitation_action"] = action;
+            if (original is not null)
+            {
+                p["request_id"] = McpValues.RequestId(original.Message.Id.Id);
+                p["duration_ms"] = Stopwatch.GetElapsedTime(original.End ?? original.Start).TotalMilliseconds;
+            }
+            Send(r, "mcp_elicitation_completed", p);
+        }
+        if (r.Scope.Length > 0)
+        {
+            if (position is null)
+            {
+                Position(r);
+            }
+            else
+            {
+                r.Counter = position.Counter;
+                foreach (var key in new[] { "call_index", "ms_since_previous_call" })
+                    if (position.Extra[key] is { } value) r.Extra[key] = value.DeepClone();
+            }
+            r.Extra.Remove("retry_count");
+        }
+        return true;
+    }
+}

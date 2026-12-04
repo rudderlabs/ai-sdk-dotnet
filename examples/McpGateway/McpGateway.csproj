@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>RudderStack.AI.Examples</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" VersionOverride="[2.4.1]" />
+    <ProjectReference Include="../Shared/Examples.Shared.csproj" />
+    <ProjectReference Include="../../src/RudderStack.AI.ModelContextProtocol/RudderStack.AI.ModelContextProtocol.csproj" />
+  </ItemGroup>
+</Project>

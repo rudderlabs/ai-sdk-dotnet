@@ -310,3 +310,20 @@ One event per score, from your evaluator after a successful answer or from `Trac
 ```
 
 `integration` is the one that started or recorded the interaction's first model call (`openai`, `microsoft-extensions-ai`), or `manual` for manual recording, `TrackAction`, `TrackScore` and interactions without calls. If your own message `Context` has a `wrapperLibrary`, it is nested inside the SDK's as `wrapperLibrary.wrapperLibrary`. Other keys of your context are sent as they are. An outer `wrapperLibrary` too large for the message is dropped last, before the event itself.
+
+## MCP server events
+
+`RudderStack.AI.ModelContextProtocol` emits these with `context.wrapperLibrary.integration = "mcp"`, independently of AI interactions:
+
+| Event | Trigger |
+| --- | --- |
+| `mcp_client_seen` | Successful initialization or eligible request, deduplicated by window |
+| `mcp_tool_called` | Tool completion, error or cancellation |
+| `mcp_resource_read`, `mcp_prompt_used` | Resource read or prompt retrieval |
+| `mcp_elicitation_completed` | Elicitation answer, failure or cancellation |
+| `mcp_feedback_submitted` | Valid call to the injected feedback tool |
+| `mcp_capability_requested` | Valid call to the deprecated missing-capability tool |
+| Customer-named declared event | A registered tool's event rule applies |
+| `mcp_event_subscription_changed`, `mcp_event_delivered` | Experimental subscription and webhook delivery helpers |
+
+Fields include request identity, sanitized client details, server and session IDs, status and timing. Tool arguments and results are never automatically sent. See [MCP integration options](integrations.md#mcp-servers) for content capture, joins and limits.

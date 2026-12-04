@@ -6,6 +6,7 @@ AI product events for .NET services, sent through your [RudderAnalytics](https:/
 
 - Each user turn produces track events for the prompt, the answer (models, tokens, cost, latency, status), feedback and scores, across all its model calls.
 - Background agents get the same events through tasks.
+- MCP servers report clients, tools, resources and prompts independently of LLM calls.
 
 ```
 your app ─ provider client + integration ─ RunInteractionAsync ─ RudderAnalytics ─ RudderStack ─ warehouse, destinations
@@ -23,6 +24,7 @@ Targets .NET 8 and later.
 dotnet add package RudderStack.AI
 dotnet add package RudderStack.AI.OpenAI        # OpenAI client integration
 dotnet add package RudderStack.AI.Extensions.AI # Microsoft.Extensions.AI integration
+dotnet add package RudderStack.AI.ModelContextProtocol # Official MCP server integration
 ```
 
 Install the integration package for each client you use. The core package pulls in `RudderAnalytics`; see [compatibility](docs/integrations.md#compatibility).
@@ -80,22 +82,37 @@ To label each answer with a model, use `ClassifierOptions.FromChatClient(client,
 | --- | --- | --- |
 | OpenAI (Chat Completions, Responses; Azure OpenAI, OpenRouter, LiteLLM through `Provider`) | `RudderStack.AI.OpenAI` | `AddRudderStack` on the client options |
 | Microsoft.Extensions.AI `IChatClient` | `RudderStack.AI.Extensions.AI` | `UseRudderStack` on a `ChatClientBuilder` |
+| MCP servers | `RudderStack.AI.ModelContextProtocol` | `WithRudderStack` on an `IMcpServerBuilder` |
 | Anything else | `RudderStack.AI` | `RecordCall` and `RecordToolCall` on the interaction |
 
-Anthropic, Google Gen AI and Bedrock have no direct wrapper: not supported yet; use an `IChatClient` adapter. There are also no LangChain, OpenAI Agents or Claude Agent SDK integrations, no MCP server wrapper and no OpenTelemetry exporter. Other limits, each with its reason, are in [integrations](docs/integrations.md#platform-limits). Two matter most:
+Anthropic, Google Gen AI and Bedrock have no direct wrapper: not supported yet; use an `IChatClient` adapter. There are also no LangChain, OpenAI Agents or Claude Agent SDK integrations and no OpenTelemetry exporter. Other limits, each with its reason, are in [integrations](docs/integrations.md#platform-limits). Two matter most:
 
 - The SDK is not trim or Native AOT compatible. It uses reflection-based JSON serialization of captured values.
 - A span event's `messageId` is a random GUID, not the `<trace_id>-<span_id>` of the other SDKs, because RudderAnalytics for .NET cannot set a message ID.
 
 ## Examples
 
-Sixteen runnable apps are listed in [`examples/README.md`](examples/README.md): core API, OpenAI, Azure OpenAI, OpenRouter, `IChatClient`, streaming failures, retries and ASP.NET Core.
+Seventeen runnable apps are listed in [`examples/README.md`](examples/README.md): core API, OpenAI, Azure OpenAI, OpenRouter, `IChatClient`, streaming failures, retries, ASP.NET Core and an MCP gateway.
+
+## MCP servers
+
+```csharp
+using RudderStack.AI.ModelContextProtocol;
+
+builder.Services.AddMcpServer()
+    .WithHttpTransport()
+    .WithTools<GatewayTools>()
+    .WithRudderStack();
+app.MapMcp("/mcp");
+```
+
+Configure the RudderStack client as above and call `ShutdownAsync` after requests drain. This emits MCP events with no LLM calls. See [MCP options and limits](docs/integrations.md#mcp-servers) and the [.NET 10 gateway](examples/McpGateway).
 
 ## Docs
 
 - [Configuration](docs/configuration.md): client, options, identity, flush and shutdown, pauses, pricing.
 - [Events](docs/events.md): payloads, size limits, status, cost, error types.
-- [Integrations](docs/integrations.md): OpenAI, Microsoft.Extensions.AI, manual recording, platform limits.
+- [Integrations](docs/integrations.md): OpenAI, Microsoft.Extensions.AI, MCP servers, manual recording, platform limits.
 - [Privacy](docs/privacy.md): content capture, masking, snapshots.
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security: [SECURITY.md](SECURITY.md). License: [LICENSE.md](LICENSE.md).

@@ -29,7 +29,10 @@ Every example has two modes, chosen by its first argument:
 | [`AnthropicViaIChatClient`](AnthropicViaIChatClient) | Anthropic's official SDK as an `IChatClient` under `UseRudderStack()`          |
 | [`StreamingFailures`](StreamingFailures)   | A stream stopped by the user, a stream that errors mid-way and a cancelled stream       |
 | [`ProviderRetries`](ProviderRetries)       | The client's own retries (one call) against an app retry loop (two calls)               |
+| [`McpGateway`](McpGateway) | .NET 10 ASP.NET Streamable HTTP MCP server: tools, a resource and a prompt, zero LLM calls |
 | [`AspNetChat`](AspNetChat)                 | One interaction per request, identity from the request, `ShutdownAsync` after requests drain (`ApplicationStopped`)         |
+
+`McpGateway` targets .NET 10; its `--live` mode serves `/mcp` and requires only the RudderStack environment variables. Its `--check` mode uses a real MCP client against a loopback server.
 
 ## Run
 

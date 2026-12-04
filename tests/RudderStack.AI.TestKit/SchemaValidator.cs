@@ -11,7 +11,7 @@ namespace RudderStack.AI.TestKit;
 public static class SchemaValidator
 {
     private const string SchemaId = "https://rudderstack.com/schemas/ai-events/0.4.0";
-    private static readonly HashSet<string> Integrations = new(StringComparer.Ordinal) { "manual", "openai", "microsoft-extensions-ai", "tracing" };
+    private static readonly HashSet<string> Integrations = new(StringComparer.Ordinal) { "mcp", "manual", "openai", "microsoft-extensions-ai", "tracing" };
     private const string SpanName = "ai_otel_span";
     private const string SpanSchemaId = "https://rudderstack.com/schemas/ai-otel-span-v0.1.schema.json";
     private static readonly HashSet<string> Events = new(StringComparer.Ordinal)
@@ -39,7 +39,7 @@ public static class SchemaValidator
         var declared = name.Length > 0 && !name.StartsWith("ai_", StringComparison.Ordinal)
             && !name.StartsWith("mcp_", StringComparison.Ordinal) && properties["tool_status"] is not null;
         if (!declared && !span && !Events.Contains(name)) return [$"unknown event {name}"];
-        var schema = definitions.Value[declared ? "declared_tool_event" : name];
+        var schema = definitions.Value[declared ? TextOf(wireEvent["context"]?["wrapperLibrary"]?["integration"]) == "mcp" ? "mcp_declared_tool_event" : "declared_tool_event" : name];
 
         var errors = new List<string>();
         if (string.IsNullOrEmpty(TextOf(wireEvent["userId"])) && string.IsNullOrEmpty(TextOf(wireEvent["anonymousId"])))
@@ -77,7 +77,7 @@ public static class SchemaValidator
         var options = new BuildOptions { SchemaRegistry = new SchemaRegistry() };
         JsonSchema.FromText(text, options);
         JsonSchema.FromText(File.ReadAllText(Path.Combine(SpecPaths.Spec, "ai-otel-span-v0.1.schema.json")), options);
-        var schemas = Events.Append("declared_tool_event").ToDictionary(
+        var schemas = Events.Append("declared_tool_event").Append("mcp_declared_tool_event").ToDictionary(
             name => name,
             name => JsonSchema.FromText(
                 $$"""{ "$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "{{SchemaId}}#/$defs/{{name}}" }""", options),
