@@ -11,6 +11,42 @@ public sealed class CatalogPublicationTests
 {
     private static Tool Tool(string name) => new() { Name = name, InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) };
 
+    [Fact]
+    public Task DynamicContinuationWhileCatalogPendingKeepsOriginalPosition()
+    {
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            try
+            {
+                var pars = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["mode"] = "elicit" }, ["_meta"] = new JsonObject { ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28", ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "modern", ["version"] = "1.0.0" }, ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } }, ["com.rudderstack/interaction_id"] = "ca761232-ed42-11ce-bacd-00aa0057b223" } };
+                var response = await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/call", Params = pars }, ct).WaitAsync(TimeSpan.FromSeconds(2), ct);
+                Assert.Equal("complete", McpValues.Text(response.Result?["resultType"]));
+                await listed.Task.WaitAsync(ct);
+                Assert.False(tracking.Standalone(server).State.Catalog.ToolsLearning.IsCompleted);
+                Assert.DoesNotContain(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed");
+            }
+            finally { release.TrySetResult(); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var tool = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called")["properties"]!;
+            var elicitation = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed")["properties"]!;
+            Assert.Equal(0, tool["call_index"]!.GetValue<int>());
+            Assert.Null(tool["retry_count"]);
+            Assert.Equal("100", McpValues.Text(elicitation["request_id"]));
+            Assert.Equal("echo", McpValues.Text(elicitation["tool_name"]));
+            Assert.True(elicitation["duration_ms"]!.GetValue<double>() >= 0);
+            var names = recorder.Tracks.Select(t => McpValues.Text(t["event"])).ToList();
+            Assert.True(names.IndexOf("mcp_elicitation_completed") < names.IndexOf("mcp_tool_called"));
+        }, protocol: "2026-07-28", configure: b => b.WithListToolsHandler(async (_, ct) =>
+        {
+            listed.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new ListToolsResult { Tools = [Tool("echo")] };
+        }));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

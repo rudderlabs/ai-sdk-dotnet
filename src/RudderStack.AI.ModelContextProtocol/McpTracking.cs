@@ -100,6 +100,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal long InitializeSequence;
         internal DateTimeOffset RememberUntil;
         internal bool EligibleClientSeen;
+        internal Task<Action?> IdentityReady = Task.FromResult<Action?>(null);
         internal Task Ready = Task.CompletedTask;
         internal TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -262,7 +263,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 lock (gate) r.Name = state.Catalog.Prompts.ContainsKey(prompt) || (context.Server.ServerOptions.PromptCollection?.Any(p => p.ProtocolPrompt.Name == prompt) ?? false) ? McpValues.Opaque(prompt) ?? "unknown" : "unknown";
                 if (r.Name == "unknown") catalogReady = LearnPrompts(context.Server, message, state.Catalog);
             }
-            r.Ready = PrepareRequest(r, catalogReady, identify, identityTask, sessionClient);
+            r.IdentityReady = PrepareIdentity(r, identify, identityTask, sessionClient);
+            r.Ready = PrepareRequest(r, catalogReady);
             if (!BackgroundRunner.TrackPending(() => r.Ready)) return null;
             lock (gate) { if (state.Ended) return null; state.Pending[Id(message.Id)] = r; Bound(state.Pending); }
             if (r.Injected)
@@ -290,10 +292,10 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         }
         catch (Exception ex) { CallbackError(ex, "identify"); return new() { AuthMethod = context.User?.Identity?.IsAuthenticated == true ? "oauth" : "none" }; }
     }
-    private static async Task PrepareRequest(Request r, Task catalogReady, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
+    private static async Task PrepareRequest(Request r, Task catalogReady)
     {
         // Catalog latency must not reorder calls whose identity is already ready.
-        var inputResponses = await PrepareIdentity(r, identify, identityTask, sessionClient).ConfigureAwait(false);
+        var inputResponses = await r.IdentityReady.ConfigureAwait(false);
         await catalogReady.ConfigureAwait(false);
         var name = McpValues.Text(r.Params["name"]) ?? "";
         lock (gate)
@@ -476,7 +478,15 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     private static async Task CompleteReady(Completion c, bool accepted)
     {
-        try { await c.Request.Ready.ConfigureAwait(false); Complete(c.Request, c.Wire, accepted); }
+        try
+        {
+            await c.Request.IdentityReady.ConfigureAwait(false);
+            // Register continuations before catalog discovery so automatic retries reuse the original position.
+            if (!c.Request.Injected && c.Request.Message.Method == "tools/call" && c.Wire["error"] is null && c.Wire["result"] is JsonObject result && McpValues.Text(result["resultType"]) == "input_required")
+                InputRequired(c.Request, result);
+            await c.Request.Ready.ConfigureAwait(false);
+            Complete(c.Request, c.Wire, accepted);
+        }
         catch (Exception e) { Report(e); }
         finally { c.Request.Done.TrySetResult(); }
     }
@@ -513,7 +523,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         }
         if (error is null && accepted && r.EligibleClientSeen) ClientSeen(r);
         if (r.Injected) { if (r.InjectedEvent is { } injectedEvent) { var injected = r.Base.DeepClone().AsObject(); Merge(injected, r.Extra); Send(r, injectedEvent, injected); } return; }
-        if (r.Message.Method == "tools/call" && error is null && McpValues.Text(result?["resultType"]) == "input_required") { InputRequired(r, result!); return; }
+        if (r.Message.Method == "tools/call" && error is null && McpValues.Text(result?["resultType"]) == "input_required") return;
         var names = r.Message.Method switch { "tools/call" => ("mcp_tool_called", "tool_name"), "resources/read" => ("mcp_resource_read", "resource_name"), "prompts/get" => ("mcp_prompt_used", "prompt_name"), _ => ("", "") };
         if (names.Item1.Length == 0) return;
         var p = r.Base.DeepClone().AsObject(); Merge(p, r.Extra);
