@@ -108,6 +108,17 @@ app.MapMcp("/mcp");
 
 Configure the RudderStack client as above and call `ShutdownAsync` after requests drain. This emits MCP events with no LLM calls. See [MCP options and limits](docs/integrations.md#mcp-servers) and the [.NET 10 gateway](examples/McpGateway).
 
+## Verify events
+
+Check a JSONL capture against the bundled AI events and browser schemas with the .NET 10 SDK; no tool installation is needed:
+
+```sh
+dnx RudderStack.AI.Check check events.jsonl
+dnx RudderStack.AI.Check what-changes before.jsonl after.jsonl
+```
+
+`check` validates events, content capture, identity, legacy sends and client/server joins. `what-changes` prints a redacted event table and before/after pairs. See [verifying events](docs/events.md#verify-a-capture) for flags, exit codes and the .NET 8/9 fallback.
+
 ## Docs
 
 - [Configuration](docs/configuration.md): client, options, identity, flush and shutdown, pauses, pricing.

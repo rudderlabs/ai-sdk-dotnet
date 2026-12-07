@@ -75,6 +75,10 @@
         {
           "type": "generic",
           "path": "src/RudderStack.AI/RudderStackAI.Version.cs"
+        },
+        {
+          "type": "generic",
+          "path": "docs/events.md"
         }
       ]
     }

@@ -64,6 +64,7 @@ jobs:
       - name: Test
         run: dotnet test --solution RudderStack.AI.slnx --no-restore
 
+      # Includes RudderStack.AI.Check (PackAsTool), at the shared Directory.Build.props version.
       # EnablePackageValidation (Directory.Build.props) validates each package as it is packed.
       - name: Pack
         run: dotnet pack RudderStack.AI.slnx -c Release --no-restore -o artifacts

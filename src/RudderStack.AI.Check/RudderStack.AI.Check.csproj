@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageId>RudderStack.AI.Check</PackageId>
+    <RootNamespace>RudderStack.AI.Check</RootNamespace>
+    <Description>Validate AI event captures and print redacted migration diffs.</Description>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>rudderstack-ai-check</ToolCommandName>
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../spec/*.schema.json" Link="spec/%(Filename)%(Extension)" LogicalName="spec.%(Filename)%(Extension)" />
+    <InternalsVisibleTo Include="RudderStack.AI.Check.Tests" />
+  </ItemGroup>
+</Project>

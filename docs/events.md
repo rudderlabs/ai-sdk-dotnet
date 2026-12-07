@@ -327,3 +327,46 @@ One event per score, from your evaluator after a successful answer or from `Trac
 | `mcp_event_subscription_changed`, `mcp_event_delivered` | Experimental subscription and webhook delivery helpers |
 
 Fields include request identity, sanitized client details, server and session IDs, status and timing. Tool arguments and results are never automatically sent. See [MCP integration options](integrations.md#mcp-servers) for content capture, joins and limits.
+
+## Verify a capture
+
+Save the events your app sends as UTF-8 JSONL: one analytics message per line, including `event`, `properties`, identity and `context`. The checker reads track messages and ignores other message types. It uses the schemas shipped with the tool.
+
+With the .NET 10 SDK, run without installing a tool:
+
+```sh
+dnx RudderStack.AI.Check check events.jsonl
+dnx RudderStack.AI.Check check events.jsonl --expect-legacy chatTurnCompleted --expect-joins
+dnx RudderStack.AI.Check what-changes before.jsonl after.jsonl
+```
+
+The equivalent entry point is:
+
+```sh
+dotnet tool exec RudderStack.AI.Check check events.jsonl
+```
+
+`check` exits 0 for `RESULT: PASS`, 1 for a failed check, and 2 for bad arguments or an unreadable capture or schema. It checks the same event rules and prints the same report as the Node.js, Go and Python event checkers. `--expect-joins` makes missing browser/server copies fail; without it, gaps are notes. Repeat list flags once per value. For the full flag list:
+
+```sh
+dnx RudderStack.AI.Check -- --help
+```
+
+`what-changes` compares captures with the switch off and on. It ignores envelope timestamps, compares run-dependent IDs and timings by type, and redacts identities, emails, traits and timestamps from examples. OTLP payloads are omitted. Review the remaining fields before sharing the output.
+
+For automated stdout comparisons, put `--verbosity quiet` before `--` to silence the SDK's package-resolution messages:
+
+```sh
+dnx RudderStack.AI.Check --verbosity quiet -- check events.jsonl
+```
+
+On .NET 8/9 SDKs, install the same package as a local tool in your app's directory (create the manifest once):
+
+```sh
+dotnet new tool-manifest
+dotnet tool install --local RudderStack.AI.Check --version 0.18.0 # x-release-please-version
+dotnet tool run rudderstack-ai-check -- check events.jsonl
+dotnet tool run rudderstack-ai-check -- what-changes before.jsonl after.jsonl
+```
+
+The tool targets .NET 8 and rolls forward to newer runtimes. `--spec` and `--client-schema` accept schema overrides; the checker supports the same draft 2020-12 keywords as the Node.js checker and rejects unsupported keywords with exit 2. Go and Python accept additional override keywords. Override patterns use .NET regular expressions, so Unicode and regex syntax can differ from the other engines; the bundled schemas use shared ASCII patterns.
