@@ -27,6 +27,7 @@ public sealed class CatalogPublicationTests
                 await listed.Task.WaitAsync(ct);
                 Assert.False(tracking.Standalone(server).State.Catalog.ToolsLearning.IsCompleted);
                 Assert.DoesNotContain(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed");
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
             }
             finally { release.TrySetResult(); }
             Assert.True(await RudderStackAI.FlushAsync(ct: ct));
@@ -36,7 +37,8 @@ public sealed class CatalogPublicationTests
             Assert.Null(tool["retry_count"]);
             Assert.Equal("100", McpValues.Text(elicitation["request_id"]));
             Assert.Equal("echo", McpValues.Text(elicitation["tool_name"]));
-            Assert.True(elicitation["duration_ms"]!.GetValue<double>() >= 0);
+            // The 1 s catalog hold after the retry must not count toward the user's response time.
+            Assert.InRange(elicitation["duration_ms"]!.GetValue<double>(), 0, 999);
             var names = recorder.Tracks.Select(t => McpValues.Text(t["event"])).ToList();
             Assert.True(names.IndexOf("mcp_elicitation_completed") < names.IndexOf("mcp_tool_called"));
         }, protocol: "2026-07-28", configure: b => b.WithListToolsHandler(async (_, ct) =>

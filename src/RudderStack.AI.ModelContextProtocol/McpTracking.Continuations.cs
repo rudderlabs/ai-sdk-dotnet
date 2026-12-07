@@ -66,7 +66,8 @@ internal sealed partial class McpTracking
                 if (original is not null)
                 {
                     p["request_id"] = McpValues.RequestId(original.Message.Id.Id);
-                    p["duration_ms"] = Stopwatch.GetElapsedTime(original.End ?? original.Start).TotalMilliseconds;
+                    // The retry's arrival ends the user's response interval; catalog discovery only delays publication.
+                    p["duration_ms"] = Stopwatch.GetElapsedTime(original.End ?? original.Start, r.Start).TotalMilliseconds;
                 }
                 Send(r, "mcp_elicitation_completed", p);
             }
