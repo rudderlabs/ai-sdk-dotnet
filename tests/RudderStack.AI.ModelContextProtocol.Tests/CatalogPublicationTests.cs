@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using ModelContextProtocol.Protocol;
 using Xunit;
 
@@ -9,6 +10,67 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 public sealed class CatalogPublicationTests
 {
     private static Tool Tool(string name) => new() { Name = name, InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task IncompleteScanRetainsNativeOwnershipAndRetries(bool timeout)
+    {
+        var pageTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FakeTimeProvider();
+        var recovered = false;
+        var lists = 0;
+        var nativeCalls = 0;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            Assert.NotNull(tracking.Options.FeedbackRequests);
+            var catalog = tracking.Standalone(server).State.Catalog;
+            for (var i = 0; i < 10000; i++) catalog.Tools["old-" + i] = Tool("old-" + i);
+            RudderStackAI.Clock = clock;
+            try
+            {
+                var call = client.CallToolAsync("submit_feedback", new Dictionary<string, object?> { ["category"] = "positive_feedback", ["feedback"] = "Works" }, cancellationToken: ct).AsTask();
+                await pageTwo.Task.WaitAsync(ct);
+                if (timeout) clock.Advance(TimeSpan.FromSeconds(10));
+                var result = await call.WaitAsync(ct);
+                Assert.Equal("native", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+                Assert.Equal(1, nativeCalls);
+                Assert.Equal(2, lists);
+                Assert.Equal(10000, catalog.Tools.Count);
+                Assert.True(catalog.Tools.ContainsKey("old-9999"));
+                Assert.True(catalog.Tools.ContainsKey("submit_feedback"));
+                Assert.Null(catalog.ToolsLearnedAt);
+                Assert.Null(catalog.NativeNamesCheckedAt);
+                recovered = true;
+                result = await client.CallToolAsync("submit_feedback", cancellationToken: ct);
+                Assert.Equal("native", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+                Assert.Equal(2, nativeCalls);
+                Assert.Equal(4, lists);
+                Assert.Equal(2, catalog.Tools.Count);
+                Assert.NotNull(catalog.ToolsLearnedAt);
+                Assert.NotNull(catalog.NativeNamesCheckedAt);
+                Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+                Assert.DoesNotContain(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_feedback_submitted");
+            }
+            finally { RudderStackAI.Clock = TimeProvider.System; }
+        }, configure: b => b.WithListToolsHandler(async (context, ct) =>
+        {
+            Interlocked.Increment(ref lists);
+            if (context.Params?.Cursor is null) return new ListToolsResult { Tools = [Tool("submit_feedback")], NextCursor = "next" };
+            if (!recovered)
+            {
+                pageTwo.TrySetResult();
+                if (timeout) await Task.Delay(Timeout.Infinite, ct);
+                throw new InvalidOperationException("second page failed");
+            }
+            return new ListToolsResult { Tools = [Tool("echo")] };
+        }).WithCallToolHandler((_, _) =>
+        {
+            Interlocked.Increment(ref nativeCalls);
+            return ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "native" }] });
+        }));
+    }
 
     [Fact]
     public Task AtomicPublicationMustPreserveInsertionAgeAtCapacity()

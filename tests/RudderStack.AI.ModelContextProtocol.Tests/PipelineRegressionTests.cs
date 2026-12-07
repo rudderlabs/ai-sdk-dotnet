@@ -15,6 +15,51 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 public sealed class PipelineRegressionTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PendingCatalogDoesNotReorderDynamicAndRegisteredCalls(bool inputResponses)
+    {
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            Task Call(int id, string name)
+            {
+                var pars = new JsonObject { ["name"] = name, ["arguments"] = new JsonObject(), ["_meta"] = new JsonObject { ["com.rudderstack/interaction_id"] = "ca761232-ed42-11ce-bacd-00aa0057b223" } };
+                if (inputResponses && id == 100) pars["inputResponses"] = new JsonObject { ["confirm"] = new JsonObject { ["action"] = "accept" } };
+                return client.SendRequestAsync(new JsonRpcRequest { Id = new(id), Method = "tools/call", Params = pars }, ct);
+            }
+            try
+            {
+                await Call(100, "dynamic").WaitAsync(TimeSpan.FromSeconds(1), ct);
+                await listed.Task.WaitAsync(ct);
+                Assert.False(tracking.Standalone(server).State.Catalog.ToolsLearning.IsCompleted);
+                await Call(101, "registered").WaitAsync(TimeSpan.FromSeconds(1), ct);
+                Assert.DoesNotContain(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed");
+            }
+            finally { release.TrySetResult(); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var dynamicCall = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called" && McpValues.Text(t["properties"]?["tool_name"]) == "dynamic")["properties"]!;
+            var registeredCall = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called" && McpValues.Text(t["properties"]?["tool_name"]) == "registered")["properties"]!;
+            Assert.Equal(0, dynamicCall["call_index"]!.GetValue<int>());
+            Assert.Equal(1, registeredCall["call_index"]!.GetValue<int>());
+            Assert.NotNull(registeredCall["ms_since_previous_call"]);
+            if (inputResponses)
+            {
+                var elicitation = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed");
+                Assert.Equal("dynamic", McpValues.Text(elicitation["properties"]?["tool_name"]));
+            }
+        }, configure: b => b.WithTools([McpServerTool.Create(() => "registered", new() { Name = "registered" })])
+            .WithListToolsHandler(async (_, ct) =>
+            {
+                listed.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return new ListToolsResult { Tools = [new Tool { Name = "dynamic", InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) }] };
+            }));
+    }
+
+    [Theory]
     [InlineData("tools/call")]
     [InlineData("prompts/get")]
     public Task ThrowingTimerCallbackCannotEscapeCatalogDeadline(string method)

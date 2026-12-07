@@ -7,7 +7,8 @@ namespace RudderStack.AI.ModelContextProtocol;
 internal sealed partial class McpTracking
 {
     private static readonly BoundedMap<(Request Request, DateTimeOffset Until)> continuations = [];
-    private static string InputKey(Request r, string key, string? state) => JsonSerializer.Serialize(new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope, state is null ? "tool" : "state", state ?? r.Name, key });
+    // Continuation ownership must resolve before catalog metadata is ready.
+    private static string InputKey(Request r, string key, string? state) => JsonSerializer.Serialize(new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope, state is null ? "tool" : "state", state ?? McpValues.Text(r.Params["name"]) ?? r.Name, key });
     private static BoundedMap<(Request Request, DateTimeOffset Until)> Continuations(Request r) => r.Server.SessionId is not null ? r.State.Continuations : continuations;
     private static void InputRequired(Request r, JsonObject result)
     {
@@ -25,10 +26,11 @@ internal sealed partial class McpTracking
             Bound(map);
         }
     }
-    private static bool InputResponses(Request r)
+    private static Action? InputResponses(Request r)
     {
-        if (r.Params["inputResponses"] is not JsonObject responses) return false;
+        if (r.Params["inputResponses"] is not JsonObject responses) return null;
         Request? position = null;
+        var completed = new List<(string Action, Request? Original)>();
         foreach (var pair in responses)
         {
             var action = pair.Value is JsonObject response ? McpValues.Text(response["action"]) : null;
@@ -39,13 +41,7 @@ internal sealed partial class McpTracking
                 if (Continuations(r).Remove(InputKey(r, pair.Key, McpValues.Text(r.Params["requestState"])), out var entry) && entry.Until > RudderStackAI.Clock.GetUtcNow()) original = entry.Request;
             }
             position ??= original;
-            var p = r.Base.DeepClone().AsObject(); p["tool_name"] = r.Name; p["elicitation_action"] = action;
-            if (original is not null)
-            {
-                p["request_id"] = McpValues.RequestId(original.Message.Id.Id);
-                p["duration_ms"] = Stopwatch.GetElapsedTime(original.End ?? original.Start).TotalMilliseconds;
-            }
-            Send(r, "mcp_elicitation_completed", p);
+            completed.Add((action, original));
         }
         if (r.Scope.Length > 0)
         {
@@ -61,6 +57,19 @@ internal sealed partial class McpTracking
             }
             r.Extra.Remove("retry_count");
         }
-        return true;
+        // Emit continuation metadata only after the catalog resolves the tool name.
+        return () =>
+        {
+            foreach (var (action, original) in completed)
+            {
+                var p = r.Base.DeepClone().AsObject(); p["tool_name"] = r.Name; p["elicitation_action"] = action;
+                if (original is not null)
+                {
+                    p["request_id"] = McpValues.RequestId(original.Message.Id.Id);
+                    p["duration_ms"] = Stopwatch.GetElapsedTime(original.End ?? original.Start).TotalMilliseconds;
+                }
+                Send(r, "mcp_elicitation_completed", p);
+            }
+        };
     }
 }

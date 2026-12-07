@@ -292,6 +292,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     private static async Task PrepareRequest(Request r, Task catalogReady, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
     {
+        // Catalog latency must not reorder calls whose identity is already ready.
+        var inputResponses = await PrepareIdentity(r, identify, identityTask, sessionClient).ConfigureAwait(false);
         await catalogReady.ConfigureAwait(false);
         var name = McpValues.Text(r.Params["name"]) ?? "";
         lock (gate)
@@ -308,9 +310,9 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 r.Name = McpValues.Opaque(name) ?? "unknown";
             }
         }
-        await PrepareIdentity(r, identify, identityTask, sessionClient).ConfigureAwait(false);
+        inputResponses?.Invoke();
     }
-    private static async Task PrepareIdentity(Request r, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
+    private static async Task<Action?> PrepareIdentity(Request r, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
     {
         var identity = r.Identity = await identityTask.ConfigureAwait(false);
         var o = r.Options; var state = r.State; var meta = r.Params["_meta"] as JsonObject;
@@ -328,7 +330,10 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         McpValues.Put(r.Base, "oauth_client_id", McpValues.Opaque(identity.OAuthClientId));
         McpValues.Put(r.Base, "auth_method", McpValues.Opaque(identity.AuthMethod, 64));
         McpValues.Put(r.Base, "client_name", client?.Name); McpValues.Put(r.Base, "client_version", client?.Version);
-        if (r.Message.Method == "tools/call" && !r.Injected && !InputResponses(r) && r.Scope.Length > 0) Position(r);
+        if (r.Message.Method != "tools/call" || r.Injected) return null;
+        var inputResponses = InputResponses(r);
+        if (inputResponses is null && r.Scope.Length > 0) Position(r);
+        return inputResponses;
     }
     internal static void Cancelled(Request? request)
     {

@@ -19,18 +19,21 @@ internal sealed partial class McpTracking
             if (checkNativeNames) catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt;
             return catalog.ToolsLearning = Task.Run(async () =>
             {
+                var tools = new BoundedMap<Tool>();
                 try
                 {
-                    var tools = await BackgroundRunner.WithTimeout(async token =>
+                    await BackgroundRunner.WithTimeout(async token =>
                     {
-                        var tools = new BoundedMap<Tool>();
                         string? cursor = null;
                         for (var page = 0; page < MaxListPages; page++)
                         {
                             var request = new RequestContext<ListToolsRequestParams>(server, new JsonRpcRequest { Id = message.Id, Method = "tools/list", Context = message.Context }, new() { Cursor = cursor });
                             var result = await handler(request, token).ConfigureAwait(false);
-                            foreach (var tool in result.Tools) tools[tool.Name] = tool;
-                            Bound(tools);
+                            lock (gate)
+                            {
+                                foreach (var tool in result.Tools) tools[tool.Name] = tool;
+                                Bound(tools);
+                            }
                             cursor = result.NextCursor;
                             if (string.IsNullOrEmpty(cursor)) break;
                         }
@@ -43,7 +46,17 @@ internal sealed partial class McpTracking
                         catalog.Tools = tools;
                     }
                 }
-                catch (Exception e) { Report(e, "mcp.catalog"); }
+                catch (Exception e)
+                {
+                    lock (gate)
+                    {
+                        // Retain confirmed ownership without throttling retries of an incomplete scan.
+                        foreach (var tool in tools) catalog.Tools[tool.Key] = tool.Value;
+                        Bound(catalog.Tools);
+                        catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt = null;
+                    }
+                    Report(e, "mcp.catalog");
+                }
             }, CancellationToken.None);
         }
     }
