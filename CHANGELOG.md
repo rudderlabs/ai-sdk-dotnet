@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.17.0...v0.18.0) (2026-12-07)
+
+
+### Features
+
+* **mcp:** track servers built on the official MCP C# SDK [SDK-7440] ([#10](https://github.com/rudderlabs/ai-sdk-dotnet/issues/10)) ([885012d](https://github.com/rudderlabs/ai-sdk-dotnet/commit/885012d3a2bac7201167aee4e10342b9f269608d))
+
+
+### Miscellaneous
+
+* **mcp:** stabilize timing and write expiry tests [SDK-7440] ([#12](https://github.com/rudderlabs/ai-sdk-dotnet/issues/12)) ([ca63555](https://github.com/rudderlabs/ai-sdk-dotnet/commit/ca63555df76e31436a3818bf3f1db971e341d2d9))
+
 ## 0.17.0 (2026-12-04)
 
 
