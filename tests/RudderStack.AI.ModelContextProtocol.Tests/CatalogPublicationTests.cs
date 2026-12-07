@@ -233,4 +233,29 @@ public sealed class CatalogPublicationTests
             return ValueTask.FromResult(new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = "native removed" }] });
         }));
     }
+
+    [Fact]
+    public Task ContextRetryDurationEndsAtArrivalNotOwnershipWait()
+    {
+        var scans = 0;
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            var pars = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["mode"] = "elicit", ["request_context"] = new JsonObject { ["intent"] = "lookup" } }, ["_meta"] = new JsonObject { ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28", ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "modern", ["version"] = "1.0.0" }, ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } }, ["com.rudderstack/interaction_id"] = "ca761232-ed42-11ce-bacd-00aa0057b223" } };
+            var response = await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/call", Params = pars }, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal("complete", McpValues.Text(response.Result?["resultType"]));
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            Assert.True(scans >= 2);
+            var elicitation = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed")["properties"]!;
+            Assert.Equal("100", McpValues.Text(elicitation["request_id"]));
+            // The retry's 1 s ownership wait must not count toward the user's response time.
+            Assert.InRange(elicitation["duration_ms"]!.GetValue<double>(), 0, 999);
+        }, protocol: "2026-07-28", configure: b => b.WithListToolsHandler(async (context, ct) =>
+        {
+            // The first scan fails on page two so the retry rescans; the retry's scan is slow.
+            if (Interlocked.Increment(ref scans) == 1) return new ListToolsResult { Tools = [Tool("echo")], NextCursor = "next" };
+            if (context.Params?.Cursor is not null) throw new InvalidOperationException("page two failed");
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            return new ListToolsResult { Tools = [Tool("echo")] };
+        }));
+    }
 }

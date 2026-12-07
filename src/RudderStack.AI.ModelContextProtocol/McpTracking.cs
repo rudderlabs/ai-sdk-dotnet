@@ -88,6 +88,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal string Name = "unknown";
         internal JsonObject Extra = [];
         internal long Start = Stopwatch.GetTimestamp();
+        // Start moves past an ownership wait; a retry's arrival must not.
+        internal readonly long Arrived = Stopwatch.GetTimestamp();
         internal long? End;
         internal DateTimeOffset? CompletedAt;
         internal long? Cancelled;
