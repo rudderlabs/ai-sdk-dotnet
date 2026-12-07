@@ -221,7 +221,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                     catalogReady = LearnTools(context.Server, message, state.Catalog, ownership);
                     if (ownership || contextArgument)
                     {
-                        await catalogReady.ConfigureAwait(false);
+                        await catalogReady.WaitAsync(ct).ConfigureAwait(false);
                         lock (gate) state.Catalog.Tools.TryGetValue(toolName, out r.Tool);
                         r.Start = Stopwatch.GetTimestamp();
                     }
@@ -298,7 +298,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             if (r.Message.Method == "tools/call")
             {
                 // Keep resolved metadata alive when a later listing replaces the catalog.
-                if (r.Tool is null) r.State.Catalog.Tools.TryGetValue(name, out r.Tool);
+                if (r.State.Catalog.Tools.TryGetValue(name, out var tool)) r.Tool = tool;
                 r.Name = McpValues.Opaque(r.Tool?.Name) ?? "unknown";
                 if (r.Params["arguments"] is JsonObject) r.Extra["argument_keys"] = ArgumentKeys(r.Arguments!, r.Tool);
             }
@@ -576,7 +576,6 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             foreach (var r in templates.OfType<JsonObject>()) if (McpValues.Text(r["uriTemplate"]) is { } uri) { state.Templates[uri] = McpValues.Opaque(uri) ?? "unknown"; Bound(state.Templates); }
         if (method == "prompts/list" && result["prompts"] is JsonArray prompts)
         {
-            state.PromptsLearnedAt = Stopwatch.GetTimestamp();
             foreach (var p in prompts.OfType<JsonObject>()) if (McpValues.Text(p["name"]) is { } name) { state.Prompts[name] = true; Bound(state.Prompts); }
         }
     }
@@ -652,6 +651,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     private static async Task InheritIdentity(Request r, Request parent)
     {
         await parent.Ready.ConfigureAwait(false);
+        r.Name = parent.Name;
         r.Identity = parent.Identity; r.Base = parent.Base.DeepClone().AsObject();
     }
     internal static void FinishElicitation(Request r, JsonObject wire)

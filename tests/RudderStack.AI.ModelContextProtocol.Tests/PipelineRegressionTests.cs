@@ -15,6 +15,105 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 public sealed class PipelineRegressionTests
 {
     [Theory]
+    [InlineData("tools/call")]
+    [InlineData("prompts/get")]
+    public Task ThrowingTimerCallbackCannotEscapeCatalogDeadline(string method)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FakeTimeProvider();
+        return BoundaryTests.Stream(async (_, client, _, ct) =>
+        {
+            RudderStackAI.Clock = clock;
+            try
+            {
+                await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = method, Params = new JsonObject { ["name"] = "summary", ["arguments"] = new JsonObject() } }, ct);
+                await started.Task.WaitAsync(ct);
+                clock.Advance(TimeSpan.FromSeconds(10));
+                RudderStackAI.Clock = TimeProvider.System;
+                Assert.True(await RudderStackAI.FlushAsync(timeout: TimeSpan.FromSeconds(1), ct: ct));
+            }
+            finally { RudderStackAI.Clock = TimeProvider.System; }
+        }, configure: b =>
+        {
+            async Task Wait(CancellationToken ct)
+            {
+                using var registration = ct.Register(() => throw new InvalidOperationException("bad cancellation callback"));
+                started.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            b.WithListToolsHandler(async (_, ct) => { await Wait(ct); return new ListToolsResult { Tools = [] }; });
+            b.WithListPromptsHandler(async (_, ct) => { await Wait(ct); return new ListPromptsResult { Prompts = [] }; });
+        });
+    }
+
+    [Theory]
+    [InlineData("tools/call")]
+    [InlineData("prompts/get")]
+    public Task SynchronousPromptListMustNotOutliveCatalogDeadline(string method)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        var clock = new FakeTimeProvider();
+        return BoundaryTests.Stream(async (_, client, _, ct) =>
+        {
+            RudderStackAI.Clock = clock;
+            try
+            {
+                await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = method, Params = new JsonObject { ["name"] = "summary", ["arguments"] = new JsonObject() } }, ct);
+                await started.Task.WaitAsync(ct);
+                clock.Advance(TimeSpan.FromSeconds(10));
+                RudderStackAI.Clock = TimeProvider.System;
+                Assert.True(await RudderStackAI.FlushAsync(timeout: TimeSpan.FromSeconds(1), ct: ct));
+            }
+            finally { release.Set(); RudderStackAI.Clock = TimeProvider.System; }
+        }, configure: b =>
+        {
+            void Wait() { started.TrySetResult(); release.Wait(CancellationToken.None); }
+            b.WithListToolsHandler((_, _) => { Wait(); return ValueTask.FromResult(new ListToolsResult { Tools = [] }); });
+            b.WithListPromptsHandler((_, _) => { Wait(); return ValueTask.FromResult(new ListPromptsResult { Prompts = [] }); });
+        });
+    }
+
+    [Fact]
+    public Task CancelledOwnershipWaitStopsBeforeCatalogCompletes()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, _, _, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var pending = tracking.BeforeIncoming(new(server, new JsonRpcRequest { Id = new(100), Method = "tools/call", Params = new JsonObject { ["name"] = "submit_feedback", ["arguments"] = new JsonObject() } }), cancel.Token).AsTask();
+            try
+            {
+                await started.Task.WaitAsync(ct);
+                await cancel.CancelAsync();
+                Assert.Null(await pending.WaitAsync(TimeSpan.FromSeconds(1), ct));
+            }
+            finally { release.TrySetResult(); await pending; }
+        }, configure: b => b.WithListToolsHandler(async (_, ct) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new ListToolsResult { Tools = [] };
+        }));
+    }
+
+    [Fact]
+    public Task PromptLaterPageIsVerifiedAfterPartialClientListing() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
+    {
+        await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "prompts/list", Params = new JsonObject() }, ct);
+        await client.GetPromptAsync("later", cancellationToken: ct);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_prompt_used")["properties"]!;
+        Assert.Equal("later", McpValues.Text(p["prompt_name"]));
+    }, configure: b => b.WithListPromptsHandler((context, _) => ValueTask.FromResult(new ListPromptsResult
+    {
+        Prompts = [new Prompt { Name = context.Params?.Cursor is null ? "summary" : "later" }],
+        NextCursor = context.Params?.Cursor is null ? "next" : null,
+    })));
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -325,5 +424,153 @@ public sealed class PipelineRegressionTests
         var watch = Stopwatch.StartNew();
         Assert.False(McpValues.Match(uri, @"\A(a+)+\z"));
         Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(500));
+    }
+
+    [Fact]
+    public Task ClientFirstPageDuringScanMustNotEraseTheScansNativeOwnership()
+    {
+        var laterPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reservedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, client, _, ct) =>
+        {
+            var tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            await client.ListToolsAsync(cancellationToken: ct);
+            tracker.Standalone(server).State.Catalog.ToolsLearnedAt = null;
+            var ordinary = client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject() } }, ct);
+            await laterPage.Task.WaitAsync(ct);
+            await client.SendRequestAsync(new JsonRpcRequest { Id = new(200), Method = "tools/list", Params = new JsonObject() }, ct);
+            tracker.Options.IdentifyAsync = (context, _) =>
+            {
+                if (context.ToolName == "submit_feedback") reservedStarted.TrySetResult();
+                return ValueTask.FromResult<McpIdentity?>(new() { UserId = "test" });
+            };
+            var reserved = client.CallToolAsync("submit_feedback", new Dictionary<string, object?> { ["category"] = "positive_feedback", ["feedback"] = "Works" }, cancellationToken: ct).AsTask();
+            try
+            {
+                await reservedStarted.Task.WaitAsync(ct);
+                await Task.Delay(50, ct);
+                release.TrySetResult();
+                var result = await reserved.WaitAsync(ct);
+                await ordinary.WaitAsync(ct);
+                Assert.Equal("native", Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+            }
+            finally { release.TrySetResult(); }
+        }, configure: b => b.WithListToolsHandler(async (context, ct) =>
+        {
+            var id = McpTracking.Id(((JsonRpcRequest)context.JsonRpcMessage).Id);
+            if (id == "100" && context.Params?.Cursor is not null)
+            {
+                laterPage.TrySetResult(); await release.Task.WaitAsync(ct);
+            }
+            var first = context.Params?.Cursor is null;
+            var name = id == "200" ? first ? "echo" : "submit_feedback" : first ? "submit_feedback" : "echo";
+            return new ListToolsResult { Tools = [new Tool { Name = name, InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) }], NextCursor = first ? "last" : null };
+        }).WithCallToolHandler((_, _) => ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "native" }] })));
+    }
+
+    [Fact]
+    public Task FreshFirstPageMustNotForgetCheckedNativeFeedback()
+    {
+        var nativeCalls = 0;
+        return BoundaryTests.Stream(async (_, client, _, ct) =>
+        {
+            var first = await client.CallToolAsync("submit_feedback", cancellationToken: ct);
+            Assert.Equal("native", Assert.IsType<TextContentBlock>(Assert.Single(first.Content)).Text);
+            await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/list", Params = new JsonObject() }, ct);
+            var second = await client.CallToolAsync("submit_feedback", new Dictionary<string, object?> { ["category"] = "positive_feedback", ["feedback"] = "Works" }, cancellationToken: ct);
+            Assert.Equal("native", Assert.IsType<TextContentBlock>(Assert.Single(second.Content)).Text);
+            Assert.Equal(2, nativeCalls);
+        }, configure: b => b.WithListToolsHandler((context, _) => ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = [new Tool { Name = context.Params?.Cursor is null ? "echo" : "submit_feedback", InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) }],
+            NextCursor = context.Params?.Cursor is null ? "last" : null,
+        })).WithCallToolHandler((_, _) =>
+        {
+            Interlocked.Increment(ref nativeCalls);
+            return ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "native" }] });
+        }));
+    }
+
+    [Fact]
+    public Task FreshFirstPageMustRetainOwnershipDecisionForSdkContextOnLaterPage()
+    {
+        var sawContext = false;
+        return BoundaryTests.Stream(async (_, client, _, ct) =>
+        {
+            await client.CallToolAsync("later", cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/list", Params = new JsonObject() }, ct);
+            await client.CallToolAsync("later", new Dictionary<string, object?> { ["request_context"] = new { intent = "lookup" } }, cancellationToken: ct);
+            Assert.False(sawContext);
+        }, configure: b => b.WithListToolsHandler((context, _) => ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = [new Tool { Name = context.Params?.Cursor is null ? "echo" : "later", InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { text = new { type = "string" } } }) }],
+            NextCursor = context.Params?.Cursor is null ? "last" : null,
+        })).WithCallToolHandler((context, _) =>
+        {
+            sawContext |= context.Params.Arguments?.ContainsKey("request_context") == true;
+            return ValueTask.FromResult(new CallToolResult { Content = [] });
+        }));
+    }
+
+    [Fact]
+    public Task CompletedRefreshMustUseLatestSchemaForValidation()
+    {
+        var fresh = false;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            await client.ListToolsAsync(cancellationToken: ct);
+            var tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            tracker.Options.RequestContext = null; tracker.Options.FeedbackRequests = null;
+            tracker.Standalone(server).State.Catalog.ToolsLearnedAt = null;
+            fresh = true;
+            await client.CallToolAsync("echo", new Dictionary<string, object?> { ["new_field"] = 42 }, cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called")["properties"]!;
+            Assert.True(McpValues.Text(Assert.Single(p["argument_keys"]!.AsArray())) == "new_field"
+                && p["invalid_arguments"] is JsonArray invalid && McpValues.Text(Assert.Single(invalid)) == "new_field"
+                && McpValues.Text(p["error_type"]) == "invalid_request", p.ToJsonString());
+        }, configure: b => b.WithListToolsHandler((_, _) => ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = [new Tool { Name = "echo", InputSchema = fresh ? JsonSerializer.SerializeToElement(new { type = "object", properties = new { new_field = new { type = "string" } } }) : JsonSerializer.SerializeToElement(new { type = "object", properties = new { old_field = new { type = "string" } } }) }],
+        })).WithCallToolHandler((_, _) => ValueTask.FromResult(new CallToolResult { IsError = true, Content = [] })));
+    }
+
+    [Fact]
+    public Task NativeElicitationInheritsResolvedToolName()
+    {
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            var call = client.CallToolAsync("echo", cancellationToken: ct).AsTask();
+            try
+            {
+                await listed.Task.WaitAsync(ct);
+                await replied.Task.WaitAsync(TimeSpan.FromSeconds(1), ct);
+            }
+            finally { release.TrySetResult(); }
+            await call;
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var tool = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called");
+            Assert.Equal("echo", McpValues.Text(tool["properties"]?["tool_name"]));
+            var elicitation = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed");
+            Assert.Equal("echo", McpValues.Text(elicitation["properties"]?["tool_name"]));
+        }, configure: b => b.WithListToolsHandler(async (_, ct) =>
+        {
+            listed.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new ListToolsResult { Tools = [new Tool { Name = "echo", InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) }] };
+        }).WithCallToolHandler(async (context, ct) =>
+        {
+            await context.Server.ElicitWithRudderStackAsync(new ElicitRequestParams { Message = "Confirm?", RequestedSchema = new() }, ct);
+            return new CallToolResult { Content = [new TextContentBlock { Text = "ok" }] };
+        }), clientConfigure: o => o.Handlers.ElicitationHandler = (_, _) =>
+        {
+            replied.TrySetResult();
+            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
+        });
     }
 }

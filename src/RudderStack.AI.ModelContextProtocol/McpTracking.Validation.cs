@@ -16,25 +16,30 @@ internal sealed partial class McpTracking
             if (last is { } learned && System.Diagnostics.Stopwatch.GetElapsedTime(learned) < TimeSpan.FromMinutes(1)) return Task.CompletedTask;
             catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             if (checkNativeNames) catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt;
-            var timeout = new CancellationTokenSource(WriteBound, RudderStackAI.Clock);
             return catalog.ToolsLearning = Task.Run(async () =>
             {
-                using var bound = timeout;
                 try
                 {
-                    string? cursor = null;
-                    for (var page = 0; page < MaxListPages; page++)
+                    var tools = await BackgroundRunner.WithTimeout(async token =>
                     {
-                        var request = new RequestContext<ListToolsRequestParams>(server, new JsonRpcRequest { Id = message.Id, Method = "tools/list", Context = message.Context }, new() { Cursor = cursor });
-                        var result = await handler(request, timeout.Token).AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
-                        lock (gate)
+                        var tools = new BoundedMap<Tool>();
+                        string? cursor = null;
+                        for (var page = 0; page < MaxListPages; page++)
                         {
-                            if (page == 0) catalog.Tools.Clear();
-                            foreach (var tool in result.Tools) catalog.Tools[tool.Name] = tool;
-                            Bound(catalog.Tools);
+                            var request = new RequestContext<ListToolsRequestParams>(server, new JsonRpcRequest { Id = message.Id, Method = "tools/list", Context = message.Context }, new() { Cursor = cursor });
+                            var result = await handler(request, token).ConfigureAwait(false);
+                            foreach (var tool in result.Tools) tools[tool.Name] = tool;
+                            Bound(tools);
+                            cursor = result.NextCursor;
+                            if (string.IsNullOrEmpty(cursor)) break;
                         }
-                        cursor = result.NextCursor;
-                        if (string.IsNullOrEmpty(cursor)) break;
+                        return tools;
+                    }, WriteBound).ConfigureAwait(false);
+                    lock (gate)
+                    {
+                        catalog.Tools.Clear();
+                        foreach (var tool in tools) catalog.Tools[tool.Key] = tool.Value;
+                        Bound(catalog.Tools);
                     }
                 }
                 catch (Exception e) { Report(e, "mcp.catalog"); }
@@ -49,23 +54,25 @@ internal sealed partial class McpTracking
             if (!catalog.PromptsLearning.IsCompleted) return catalog.PromptsLearning;
             if (catalog.PromptsLearnedAt is { } learned && System.Diagnostics.Stopwatch.GetElapsedTime(learned) < TimeSpan.FromMinutes(1)) return Task.CompletedTask;
             catalog.PromptsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-            var timeout = new CancellationTokenSource(WriteBound, RudderStackAI.Clock);
             return catalog.PromptsLearning = Task.Run(async () =>
             {
-                using var bound = timeout;
                 try
                 {
-                    var prompts = new BoundedMap<bool>();
-                    string? cursor = null;
-                    for (var page = 0; page < MaxListPages; page++)
+                    var prompts = await BackgroundRunner.WithTimeout(async token =>
                     {
-                        var request = new RequestContext<ListPromptsRequestParams>(server, new JsonRpcRequest { Id = message.Id, Method = "prompts/list", Context = message.Context }, new() { Cursor = cursor });
-                        var result = await handler(request, timeout.Token).AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
-                        foreach (var prompt in result.Prompts) prompts[prompt.Name] = true;
-                        Bound(prompts);
-                        cursor = result.NextCursor;
-                        if (string.IsNullOrEmpty(cursor)) break;
-                    }
+                        var prompts = new BoundedMap<bool>();
+                        string? cursor = null;
+                        for (var page = 0; page < MaxListPages; page++)
+                        {
+                            var request = new RequestContext<ListPromptsRequestParams>(server, new JsonRpcRequest { Id = message.Id, Method = "prompts/list", Context = message.Context }, new() { Cursor = cursor });
+                            var result = await handler(request, token).ConfigureAwait(false);
+                            foreach (var prompt in result.Prompts) prompts[prompt.Name] = true;
+                            Bound(prompts);
+                            cursor = result.NextCursor;
+                            if (string.IsNullOrEmpty(cursor)) break;
+                        }
+                        return prompts;
+                    }, WriteBound).ConfigureAwait(false);
                     lock (gate) { foreach (var prompt in prompts) catalog.Prompts[prompt.Key] = true; Bound(catalog.Prompts); }
                 }
                 catch (Exception e) { Report(e, "mcp.catalog"); }

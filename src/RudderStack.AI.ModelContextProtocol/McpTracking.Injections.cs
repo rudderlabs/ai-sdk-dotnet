@@ -22,7 +22,17 @@ internal sealed partial class McpTracking
             var o = Options; var state = State(server);
             var copy = JsonSerializer.SerializeToNode(result, McpJsonUtilities.DefaultOptions)!.Deserialize<ListToolsResult>(McpJsonUtilities.DefaultOptions)!;
             var tools = copy.Tools.ToList();
-            lock (gate) { state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp(); if (string.IsNullOrEmpty(cursor)) state.Catalog.Tools.Clear(); foreach (var t in result.Tools) state.Catalog.Tools[t.Name] = t; Bound(state.Catalog.Tools); }
+            lock (gate)
+            {
+                if (string.IsNullOrEmpty(cursor))
+                {
+                    state.Catalog.Tools.Clear();
+                    if (!string.IsNullOrEmpty(result.NextCursor)) state.Catalog.NativeNamesCheckedAt = state.Catalog.ToolsLearnedAt = null;
+                }
+                if (string.IsNullOrEmpty(result.NextCursor)) state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                foreach (var t in result.Tools) state.Catalog.Tools[t.Name] = t;
+                Bound(state.Catalog.Tools);
+            }
             if (o.RequestContext?.Enabled == true)
             {
                 foreach (var t in tools)

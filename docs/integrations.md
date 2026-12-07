@@ -153,6 +153,7 @@ Every difference from the Node.js, Python and Go SDKs, with its reason.
 | No LangChain, OpenAI Agents, Claude Agent SDK or Vercel AI SDK integrations; no framework span integrations. | No integration package exists for them (Vercel is Node.js only). The matching conformance cases are skipped. |
 | No OpenTelemetry exporter. | Not supported yet. The SDK sends wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only. The tracing, span-dedup and `spans` conformance cases are skipped. |
 | MCP requests rejected before message filters run are not tracked. | Authentication, session and built-in metadata validation can reject a request before the package sees it. |
+| MCP low-level list handlers may run after the triggering request has finished. | Read the caller from `RequestContext.User` rather than `IHttpContextAccessor`. |
 | Malformed JSON-RPC IDs are not tracked. | The C# SDK deserializer accepts strings and Int64 IDs; fractional, overflowing and other-shaped IDs are rejected before filters. |
 | Stdio has no HTTP headers or HTTP claims. | Supply identity and client resolvers for stdio. User-Agent and client session-header fallback apply only to HTTP requests. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
