@@ -45,6 +45,8 @@ public sealed class McpConformanceTests
     [Theory, MemberData(nameof(IdentityCases))]
     public Task Identity(string name, string json) => BoundaryTests.Stream(async (server, client, recorder, ct) =>
     {
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var initializedTracks = recorder.Tracks.Count;
         var c = Parse(json); var supplied = c["identity"]!.AsObject();
         var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
         tracking.Options.ClientSeenWindow = TimeSpan.Zero;
@@ -75,7 +77,7 @@ public sealed class McpConformanceTests
             }
         }, ct);
         Assert.True(await RudderStackAI.FlushAsync(ct: ct));
-        var track = recorder.Tracks.Last(t => McpValues.Text(t["event"]) == "mcp_client_seen");
+        var track = Assert.Single(recorder.Tracks.Skip(initializedTracks), t => McpValues.Text(t["event"]) == "mcp_client_seen");
         var actual = new JsonObject();
         foreach (var pair in supplied)
         {
