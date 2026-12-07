@@ -148,4 +148,51 @@ public sealed class CatalogPublicationTests
             return ValueTask.FromResult(new CallToolResult { IsError = removed, Content = [new TextContentBlock { Text = removed ? "native removed" : "native" }] });
         }));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task FailedScanMustNotOverrideNewerClientListing(bool timeout)
+    {
+        var pageTwo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FakeTimeProvider();
+        var nativeCalls = 0;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            var catalog = tracking.Standalone(server).State.Catalog;
+            RudderStackAI.Clock = clock;
+            try
+            {
+                var pending = client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/call", Params = new JsonObject { ["name"] = "submit_feedback", ["arguments"] = new JsonObject { ["category"] = "positive_feedback", ["feedback"] = "Works" } } }, ct);
+                await pageTwo.Task.WaitAsync(ct);
+                await client.SendRequestAsync(new JsonRpcRequest { Id = new(200), Method = "tools/list", Params = new JsonObject() }, ct);
+                Assert.Equal(1, catalog.ToolsClientGeneration);
+                Assert.False(catalog.Tools.ContainsKey("submit_feedback"));
+                if (timeout) clock.Advance(TimeSpan.FromSeconds(10));
+                else release.TrySetResult();
+                var result = await pending.WaitAsync(ct);
+                Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+                Assert.False(result.Result?["isError"]?.GetValue<bool>() == true, $"Native calls: {nativeCalls}; result: {result.Result}");
+                Assert.Equal(0, nativeCalls);
+                Assert.False(catalog.Tools.ContainsKey("submit_feedback"));
+                Assert.NotNull(catalog.ToolsLearnedAt);
+                Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_feedback_submitted");
+            }
+            finally { release.TrySetResult(); RudderStackAI.Clock = TimeProvider.System; }
+        }, configure: b => b.WithListToolsHandler(async (context, ct) =>
+        {
+            if (McpTracking.Id(((JsonRpcRequest)context.JsonRpcMessage).Id) == "200") return new ListToolsResult { Tools = [Tool("echo")] };
+            if (context.Params?.Cursor is null) return new ListToolsResult { Tools = [Tool("submit_feedback")], NextCursor = "next" };
+            pageTwo.TrySetResult();
+            if (timeout) await Task.Delay(Timeout.Infinite, ct);
+            else await release.Task.WaitAsync(ct);
+            throw new InvalidOperationException("stale scan page two failed");
+        }).WithCallToolHandler((_, _) =>
+        {
+            Interlocked.Increment(ref nativeCalls);
+            return ValueTask.FromResult(new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = "native removed" }] });
+        }));
+    }
 }

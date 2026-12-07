@@ -50,10 +50,13 @@ internal sealed partial class McpTracking
                 {
                     lock (gate)
                     {
-                        // Retain confirmed ownership without throttling retries of an incomplete scan.
-                        foreach (var tool in tools) catalog.Tools[tool.Key] = tool.Value;
-                        Bound(catalog.Tools);
-                        catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt = null;
+                        // Retain confirmed ownership without throttling retries of an incomplete scan; a newer complete client listing wins.
+                        if (catalog.ToolsClientGeneration == clientGeneration)
+                        {
+                            foreach (var tool in tools) catalog.Tools[tool.Key] = tool.Value;
+                            Bound(catalog.Tools);
+                            catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt = null;
+                        }
                     }
                     Report(e, "mcp.catalog");
                 }
