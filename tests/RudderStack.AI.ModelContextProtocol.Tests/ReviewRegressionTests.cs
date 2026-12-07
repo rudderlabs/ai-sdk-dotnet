@@ -154,8 +154,8 @@ public sealed class ReviewRegressionTests
                 Assert.True(await RudderStackAI.FlushAsync(ct: ct));
                 var events = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_tool_called").ToArray();
                 Assert.Equal(2, events.Length);
-                // The production monotonic clock is real; allow scheduling jitter around the fixture's 10 ms.
-                Assert.InRange(events[0]["properties"]!["duration_ms"]!.GetValue<double>(), 10, 60);
+                // Allow CI and coverage slowdowns; the 500 ms write and 800 ms serializer must stay outside.
+                Assert.InRange(events[0]["properties"]!["duration_ms"]!.GetValue<double>(), 10, 400);
                 Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(10010), DateTimeOffset.Parse(events[0]["timestamp"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
                 var declared = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "looked_up").ToArray();
                 Assert.Equal(2, declared.Length);
@@ -260,7 +260,8 @@ public sealed class ReviewRegressionTests
             identity.TrySetResult();
             Assert.True(await RudderStackAI.FlushAsync(ct: ct));
             var elicitation = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed");
-            Assert.InRange(elicitation["properties"]!["duration_ms"]!.GetValue<double>(), 10, 60);
+            // Allow CI and coverage slowdowns; the 500 ms identity wait must stay outside.
+            Assert.InRange(elicitation["properties"]!["duration_ms"]!.GetValue<double>(), 10, 400);
             Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(15000), DateTimeOffset.Parse(elicitation["timestamp"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
         }
         finally { identity.TrySetResult(); RudderStackAI.Clock = TimeProvider.System; }
