@@ -88,8 +88,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal string Name = "unknown";
         internal JsonObject Extra = [];
         internal long Start = Stopwatch.GetTimestamp();
-        // Start moves past an ownership wait; a retry's arrival must not.
-        internal readonly long Arrived = Stopwatch.GetTimestamp();
+        // Set on entry: identity work and the ownership wait must not move a retry's arrival.
+        internal long Arrived = Stopwatch.GetTimestamp();
         internal long? End;
         internal DateTimeOffset? CompletedAt;
         internal long? Cancelled;
@@ -155,6 +155,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
 
     internal async ValueTask<Request?> BeforeIncoming(McpMessageContext context, CancellationToken ct)
     {
+        var arrived = Stopwatch.GetTimestamp();
         try
         {
             if (BackgroundRunner.ShuttingDown) return null;
@@ -206,7 +207,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             McpValues.Put(p, "mcp_session_id", McpValues.SessionId(context.Server.SessionId, headers.GetValueOrDefault("Mcp-Session-Id")));
             var protocol = McpValues.Text(meta?["io.modelcontextprotocol/protocolVersion"]) ?? (message.Method == "initialize" ? McpValues.Text(pars["protocolVersion"]) : state.Protocol ?? context.Server.NegotiatedProtocolVersion ?? headers.GetValueOrDefault("Mcp-Protocol-Version"));
             if (protocol is not null) p["protocol_version"] = McpValues.Protocol(protocol);
-            var r = new Request { Server = context.Server, State = state, Options = o, Message = message, Params = pars, Identity = new(), Base = p, Owner = "", ClientKey = "", Http = http is not null, Scope = context.Server.SessionId ?? headers.GetValueOrDefault("Mcp-Session-Id") ?? suppliedInteraction ?? "", InitializeSequence = receiptSequence, RememberUntil = receiptUntil, EligibleClientSeen = meta?.ContainsKey("io.modelcontextprotocol/clientInfo") == true || meta?.ContainsKey("io.modelcontextprotocol/protocolVersion") == true };
+            var r = new Request { Server = context.Server, State = state, Options = o, Message = message, Params = pars, Identity = new(), Base = p, Owner = "", ClientKey = "", Http = http is not null, Scope = context.Server.SessionId ?? headers.GetValueOrDefault("Mcp-Session-Id") ?? suppliedInteraction ?? "", InitializeSequence = receiptSequence, RememberUntil = receiptUntil, Arrived = arrived, EligibleClientSeen = meta?.ContainsKey("io.modelcontextprotocol/clientInfo") == true || meta?.ContainsKey("io.modelcontextprotocol/protocolVersion") == true };
             var catalogReady = Task.CompletedTask;
             if (message.Method == "tools/call")
             {

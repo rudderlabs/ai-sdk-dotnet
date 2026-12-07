@@ -258,4 +258,24 @@ public sealed class CatalogPublicationTests
             return new ListToolsResult { Tools = [Tool("echo")] };
         }));
     }
+
+    [Fact]
+    public Task RetryDurationEndsBeforeSlowIdentityCallback() => BoundaryTests.Stream(async (server, client, recorder, ct) =>
+    {
+        var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        var echoCalls = 0;
+        tracking.Options.IdentifyAsync = (context, _) =>
+        {
+            // Synchronous identity work on the retry (the second echo call) only.
+            if (context.ToolName == "echo" && Interlocked.Increment(ref echoCalls) == 2) Thread.Sleep(TimeSpan.FromSeconds(1));
+            return ValueTask.FromResult<McpIdentity?>(new() { UserId = "user" });
+        };
+        var pars = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["mode"] = "elicit" }, ["_meta"] = new JsonObject { ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28", ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "modern", ["version"] = "1.0.0" }, ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } }, ["com.rudderstack/interaction_id"] = "ca761232-ed42-11ce-bacd-00aa0057b223" } };
+        var response = await client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = "tools/call", Params = pars }, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("complete", McpValues.Text(response.Result?["resultType"]));
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var elicitation = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed")["properties"]!;
+        Assert.Equal("100", McpValues.Text(elicitation["request_id"]));
+        Assert.InRange(elicitation["duration_ms"]!.GetValue<double>(), 0, 999);
+    }, protocol: "2026-07-28");
 }
