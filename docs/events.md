@@ -364,7 +364,7 @@ On .NET 8/9 SDKs, install the same package as a local tool in your app's directo
 
 ```sh
 dotnet new tool-manifest
-dotnet tool install --local RudderStack.AI.Check --version 0.18.0 # x-release-please-version
+dotnet tool install --local RudderStack.AI.Check --version 0.19.0 # x-release-please-version
 dotnet tool run rudderstack-ai-check -- check events.jsonl
 dotnet tool run rudderstack-ai-check -- what-changes before.jsonl after.jsonl
 ```
