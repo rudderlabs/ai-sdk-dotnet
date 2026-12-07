@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using static RudderStack.AI.Check.Json;
@@ -117,6 +118,23 @@ internal sealed class Schemas
     private (object? Schema, Uri Base) Resolve(string reference, Uri basis)
     {
         if (!Uri.TryCreate(basis, reference, out var uri)) throw new FormatException();
+        // Uri canonicalization repairs malformed escapes; validate the original fragment first.
+        var hash = reference.IndexOf('#');
+        var fragment = hash < 0 ? "" : reference[(hash + 1)..];
+        for (var i = 0; i < fragment.Length; i++)
+        {
+            if (fragment[i] != '%') continue;
+            var bytes = new List<byte>();
+            while (i < fragment.Length && fragment[i] == '%')
+            {
+                if (i + 2 >= fragment.Length || !byte.TryParse(fragment.AsSpan(i + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var b)) throw new FormatException();
+                bytes.Add(b);
+                i += 3;
+            }
+            try { _ = new UTF8Encoding(false, true).GetString([.. bytes]); }
+            catch (DecoderFallbackException e) { throw new FormatException("invalid UTF-8 fragment", e); }
+            i--;
+        }
         var pointer = Uri.UnescapeDataString(uri.Fragment.TrimStart('#'));
         var documentUri = new UriBuilder(uri) { Fragment = "" }.Uri;
         object? node = _documents.GetValueOrDefault(documentUri.AbsoluteUri);

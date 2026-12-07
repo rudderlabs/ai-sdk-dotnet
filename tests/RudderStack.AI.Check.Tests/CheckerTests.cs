@@ -177,6 +177,34 @@ public sealed class CheckerTests : IDisposable
         Assert.Empty(schemas.Errors(schemas.Spec, "e", Json.Parse("{}")));
         Assert.Equal("[NaN, Infinity, -Infinity]", Python.Dumps(Json.Parse("[NaN, Infinity, -Infinity]", true)));
     }
+    [Theory]
+    [InlineData("[", "]")]
+    [InlineData("{\"a\":", "}")]
+    public void ExcessiveCaptureNestingMatchesNode(string open, string close)
+    {
+        var capture = Write("deep.jsonl", string.Concat(Enumerable.Repeat(open, 30000)) + "0" + string.Concat(Enumerable.Repeat(close, 30000)) + "\n");
+        Assert.Equal((2, "", $"error: {capture}:1: not valid JSON\n"), Run("check", capture));
+    }
+    [Fact]
+    public void ArraySpansAndLargeScalarPoliciesMatchNode()
+    {
+        var expected = File.ReadAllText(Data("node-pass.expected"));
+        Assert.Equal((0, expected, ""), Run("check", Fixture("pass"), "--capture-policy", """{"spans":[]}"""));
+        Assert.Equal((0, expected, "[rudderstack-ai] captureContent number read as true; pass a boolean or an object\n"),
+            Run("check", Fixture("pass"), "--capture-policy", new string('1', 4301)));
+    }
+    [Theory]
+    [InlineData("bad%ZZ")]
+    [InlineData("bad%FF")]
+    public void InvalidReferenceFragmentMatchesNode(string name)
+    {
+        var schema = Write("schema.json", "{\"$id\":\"https://example.com/s\",\"$defs\":{\"ai_user_action\":{\"$ref\":\"#/$defs/" + name + "\"},\"" + name + "\":{}}}");
+        Assert.Equal((2, "", $"error: {schema}: cannot read schema\n"), Run("check", Fixture("pass"), "--client-schema", schema));
+    }
+    [Fact]
+    public void AstralNegativeDigitMatchesNode() =>
+        Assert.Equal((1, File.ReadAllText(Data("node-astral-digit.expected")), ""),
+            Run("check", Fixture("pass"), "--feature", "-𝟙"));
     [Fact]
     public void CaptureReadFailures()
     {

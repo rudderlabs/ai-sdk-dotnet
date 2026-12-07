@@ -44,7 +44,7 @@ internal static class Events
         internal Counter Server { get; } = [];
         internal Counter Client { get; } = [];
     }
-    internal static int Check(List<Dictionary<string, object?>> messages, Schemas schemas, Arguments opts, Action<string> print)
+    internal static int Check(List<Dictionary<string, object?>> messages, Schemas schemas, Arguments opts, Action<string> print, TextWriter stderr)
     {
         var problems = new List<string>();
         var notes = new List<string>();
@@ -80,7 +80,7 @@ internal static class Events
         static int At(Counter c, string name, string side) => c.CountOf(name + " " + side);
         var clientNames = Obj(Get(schemas.Client, "$defs")).Keys.Where(n => n.StartsWith("ai_", StringComparison.Ordinal)).ToHashSet();
         var browserEvents = 0;
-        var policy = opts.Policy();
+        var policy = opts.Policy(stderr);
         for (var i = 0; i < events.Count; i++)
         {
             var m = events[i];

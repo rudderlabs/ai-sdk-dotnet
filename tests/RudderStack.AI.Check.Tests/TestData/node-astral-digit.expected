@@ -1,0 +1,14 @@
+events: {'ai_user_prompt_created': 4, 'ai_response_received': 4, 'ai_user_action': 2}
+legacy or other events (no wrapperLibrary): {'chatTurnCompleted': 1}
+sdks: {'rudderstack-ai': 5}
+interactions: 2
+FAIL: #0 ai_user_prompt_created: feature 'support_bot' not in ['-𝟙']
+FAIL: #1 ai_response_received: feature 'support_bot' not in ['-𝟙']
+FAIL: #3 ai_user_prompt_created: feature 'support_bot' not in ['-𝟙']
+FAIL: #4 ai_response_received: feature 'support_bot' not in ['-𝟙']
+FAIL: #5 ai_user_prompt_created: feature 'support_bot' not in ['-𝟙']
+FAIL: #6 ai_response_received: feature 'support_bot' not in ['-𝟙']
+FAIL: #7 ai_user_prompt_created: feature 'support_bot' not in ['-𝟙']
+FAIL: #8 ai_response_received: feature 'support_bot' not in ['-𝟙']
+FAIL: #9 ai_user_action: feature 'support_bot' not in ['-𝟙']
+RESULT: FAIL

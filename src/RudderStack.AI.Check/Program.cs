@@ -63,7 +63,7 @@ exit code: 0 pass, 1 a check failed, 2 bad usage or an unreadable file
                     throw new UsageError("argument --mcp-anonymous: not allowed with argument --mcp-user-id");
                 var events = Json.Load(parsed.Positionals[0]);
                 var schemas = new Schemas(parsed.Value("spec"), parsed.Value("client-schema"));
-                code = Events.Check(events, schemas, parsed, Print);
+                code = Events.Check(events, schemas, parsed, Print, stderr);
             }
             else
             {

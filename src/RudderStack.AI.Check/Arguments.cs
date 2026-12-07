@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using static RudderStack.AI.Check.Json;
 
@@ -5,8 +8,13 @@ namespace RudderStack.AI.Check;
 
 internal sealed partial class Arguments
 {
-    [GeneratedRegex(@"^-\p{Nd}+\n?$|^-\p{Nd}*\.\p{Nd}+\n?$")]
+    [GeneratedRegex(@"^-[0-9]+\n?$|^-[0-9]*\.[0-9]+\n?$")]
     private static partial Regex NegativeNumber();
+    private static bool IsNegativeNumber(string arg)
+    {
+        var number = string.Concat(arg.EnumerateRunes().Select(r => Rune.GetUnicodeCategory(r) == UnicodeCategory.DecimalDigitNumber ? "0" : r.ToString()));
+        return NegativeNumber().IsMatch(number);
+    }
     [GeneratedRegex("_([a-z])")]
     private static partial Regex CamelPattern();
     private static readonly Dictionary<string, string> CheckFlags = new()
@@ -51,7 +59,7 @@ internal sealed partial class Arguments
             var eq = arg.IndexOf('=');
             var flag = eq >= 0 ? arg[..eq] : "";
             if (flag.StartsWith("--", StringComparison.Ordinal) && flags.TryGetValue(flag[2..], out kind)) return new(flag, kind, arg[(eq + 1)..]);
-            if (NegativeNumber().IsMatch(arg) || arg.Contains(' ')) return null;
+            if (IsNegativeNumber(arg) || arg.Contains(' ')) return null;
             return new(arg, null, null);
         }
         var options = new Dictionary<int, Option>();
@@ -137,14 +145,37 @@ internal sealed partial class Arguments
         if (extras.Count > 0) throw new UsageError("unrecognized arguments: " + string.Join(" ", extras));
         return parsed;
     }
-    internal CapturePolicy Policy()
+    internal CapturePolicy Policy(TextWriter? stderr = null)
     {
         var raw = Value("capture-policy");
         object? policy = null;
         if (raw != null)
         {
-            try { policy = Json.Parse(raw); }
-            catch (FormatException) { throw new UsageError("argument --capture-policy: invalid JSON"); }
+            // Policies use JSON.parse in Node, rather than the capture parser's exact integers.
+            static object? Convert(JsonElement value)
+            {
+                if (value.ValueKind == JsonValueKind.Object)
+                {
+                    var output = new Dictionary<string, object?>();
+                    foreach (var property in value.EnumerateObject()) output[property.Name] = Convert(property.Value);
+                    return output;
+                }
+                return value.ValueKind switch
+                {
+                    JsonValueKind.Array => value.EnumerateArray().Select(Convert).ToList(),
+                    JsonValueKind.String => value.GetString(),
+                    JsonValueKind.Number => value.GetDouble(),
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => null
+                };
+            }
+            try
+            {
+                using var document = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = 512 });
+                policy = Convert(document.RootElement);
+            }
+            catch (JsonException) { throw new UsageError("argument --capture-policy: invalid JSON"); }
             // Node's captureContentOf coerces non-objects and accepts null as an unset level.
             if (policy is Dictionary<string, object?> m)
             {
@@ -170,10 +201,20 @@ internal sealed partial class Arguments
                 Validate(m, keys, "captureContent");
                 if (m.ContainsKey("spans") && Get(m, "spans") is not bool)
                 {
-                    if (Get(m, "spans") is not Dictionary<string, object?> spans) throw new UsageError("argument --capture-policy: captureContent.spans must be a boolean or an object");
+                    var value = Get(m, "spans");
+                    var spans = value as Dictionary<string, object?> ?? (value is List<object?> array
+                        ? array.Select((v, i) => new KeyValuePair<string, object?>(i.ToString(CultureInfo.InvariantCulture), v)).ToDictionary()
+                        : throw new UsageError("argument --capture-policy: captureContent.spans must be a boolean or an object"));
                     spans = Normalize(spans);
+                    m["spans"] = spans;
                     Validate(spans, ["default", "messages", "toolCalls", "http"], "captureContent.spans");
                 }
+            }
+            else if (policy != null && policy is not bool)
+            {
+                var kind = policy is string ? "string" : policy is List<object?> ? "object" : "number";
+                policy = policy is List<object?> || Truthy(policy);
+                stderr?.Write($"[rudderstack-ai] captureContent {kind} read as {(policy is true ? "true" : "false")}; pass a boolean or an object\n");
             }
         }
         return new(Flag("capture-content"), policy);

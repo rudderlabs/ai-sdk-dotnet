@@ -119,10 +119,12 @@ internal static partial class Json
                 }
             }
         }
-        object? Value()
+        object? Value(int depth = 0)
         {
             Space();
             var c = Peek();
+            // Reject excessive nesting before recursion can exhaust the process stack.
+            if (depth >= 512 && c is '{' or '[') throw Bad();
             if (c == '{')
             {
                 i++;
@@ -137,7 +139,7 @@ internal static partial class Json
                     Space();
                     if (Peek() != ':') throw Bad();
                     i++;
-                    m[k] = Value();
+                    m[k] = Value(depth + 1);
                     Space();
                     var next = Peek();
                     i++;
@@ -153,7 +155,7 @@ internal static partial class Json
                 if (Peek() == ']') { i++; return a; }
                 while (true)
                 {
-                    a.Add(Value());
+                    a.Add(Value(depth + 1));
                     Space();
                     var next = Peek();
                     i++;
