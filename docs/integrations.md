@@ -2,6 +2,7 @@
 
 - [OpenAI](#openai)
 - [Microsoft.Extensions.AI](#microsoftextensionsai)
+- [MCP servers](#mcp-servers)
 - [Manual recording](#manual-recording)
 - [Deduplication](#deduplication)
 - [Compatibility](#compatibility)
@@ -67,6 +68,42 @@ The shared `openai.chat` conformance cases run through the OpenAI client's `AsIC
 
 Raw SSE `error` events, refusals and tool calls from additional choices are read from the raw OpenAI chunks and recorded.
 
+## MCP servers
+
+Package `RudderStack.AI.ModelContextProtocol` tracks servers built with the official `ModelContextProtocol` C# SDK. It requires the ASP.NET Core shared framework, works over stdio and Streamable HTTP, and makes no LLM calls or AI interactions.
+
+```csharp
+using RudderStack.AI.ModelContextProtocol;
+
+builder.Services.AddMcpServer()
+    .WithHttpTransport()
+    .WithTools<GatewayTools>()
+    .WithRudderStack(o =>
+    {
+        o.IdentifyAsync = (request, ct) => ValueTask.FromResult<McpIdentity?>(new()
+        {
+            UserId = request.User?.FindFirst("sub")?.Value,
+            AccountId = request.User?.FindFirst("account_id")?.Value,
+        });
+    });
+app.MapMcp("/mcp");
+```
+
+Configure the analytics client with `RudderStackAI.Configure`. Call `ShutdownAsync` after requests drain. A second `WithRudderStack` replaces options and preserves one tracking pipeline. Application handlers and filters keep their order.
+
+Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by default. Calls emit `mcp_tool_called`, `mcp_resource_read` and `mcp_prompt_used`; elicitation emits `mcp_elicitation_completed`. Identity is resolved once per request from its verified claims. Client details prefer initialize and request metadata, then session state, `ResolveClient`, remembered initialization, `ClientInfoFallback` and the HTTP User-Agent allowlist. Raw User-Agent headers are never emitted. Session IDs use the transport's issued ID; a header fallback must be a nonzero UUID or 32 hex digits. Request `_meta` supplies interaction and trace joins.
+
+Tool arguments, results, resource contents, prompt text and elicitation answers are never automatically captured. `CaptureContent` enables masked, capped `call_reason`, feedback text and final error messages. Content and declared-event properties wait for transport acceptance, with a ten-second bound; acceptance does not prove client receipt. Tracking uses the core sampling, size budgets, error reporter and shutdown flush.
+
+Opt-in options:
+
+- `RequestContext = new() { Enabled = true, Intents = ["lookup"] }` adds optional `request_context` to copied tool schemas and strips it before invocation. A native argument with that name is preserved.
+- `FeedbackRequests = new() { Capabilities = ["bulk_export"] }` adds `submit_feedback`, emitting `mcp_feedback_submitted`. A server's native tool wins. Invalid feedback is refused without an event. The deprecated `CapabilityRequests` adds `request_capability` instead; the two options cannot coexist.
+- `EventRules = new Dictionary<string, ToolEventRule> { ["create_record"] = new("record_created") }` declares an event. `When` and `Properties` receive original arguments and the structured result, otherwise parsed text. Use `When` to exclude successful no-op writes. SDK-owned properties cannot be overridden.
+- `McpEvents = true` enables the draft `TrackMcpEventSubscription` and `WrapMcpEventSender` helpers for your subscription handler and webhook sender. They record identities, IDs, names, timings, statuses and sizes, never payloads. They do not track resource subscriptions.
+
+Use `server.ElicitWithRudderStackAsync(parameters, ct)` to include elicitation that the C# SDK rejects locally before sending. See the runnable [.NET 10 gateway](../examples/McpGateway).
+
 ## Manual recording
 
 Any other client is recorded by hand on the interaction:
@@ -96,6 +133,7 @@ A call reported twice, for example by a wrapper and by your own `RecordCall`, is
 - Target framework: net8.0. The packages run on later runtimes.
 - `RudderAnalytics`: a range from 2.0.3, the tested floor, up to but not including 3.0.0. It is the only client the SDK drives, through the `IRudderAnalyticsClient` interface. A client that cannot do what the SDK asks reports `ErrorKind.ClientOutdated`.
 - `RudderStack.AI.OpenAI` and `RudderStack.AI.Extensions.AI` depend on `RudderStack.AI` at exactly their own version, and on the provider package as a range with a tested floor: `OpenAI` from 2.6.0 up to but not including 3.0.0, `Microsoft.Extensions.AI` from 10.3.0 up to but not including 12.0.0. CI runs the tests against the floor and the newest tested version of each range (OpenAI 2.15.0, Microsoft.Extensions.AI 11.0.1).
+- `RudderStack.AI.ModelContextProtocol` depends on core at exactly its own version and `ModelContextProtocol` from 2.0.0 up to but not including 3.0.0. CI also tests 2.4.1. Version 1.x bypasses outgoing filters for server requests, so native elicitation requires 2.x. The package requires the ASP.NET Core shared framework, including for stdio.
 - The SDK is not trim or Native AOT compatible: captured values are serialized with reflection-based `System.Text.Json`.
 
 ## Platform limits
@@ -112,8 +150,12 @@ Every difference from the Node.js, Python and Go SDKs, with its reason.
 | `long` values above 2^53 are kept as numbers; an unspecified `DateTime` is read as UTC. | JSON numbers have no integer type; `DateTimeKind.Unspecified` carries no zone. |
 | Serializer descriptors for .NET are not defined. | The shared spec has none for .NET yet; the serializer-capture conformance cases are skipped. |
 | Anthropic, Google Gen AI and Bedrock have no direct wrapper. | Not supported yet; use an `IChatClient` adapter (see the `AnthropicViaIChatClient` example) or [manual recording](#manual-recording). The conformance cases for these providers are skipped. |
-| No LangChain, OpenAI Agents, Claude Agent SDK or Vercel AI SDK integrations; no MCP server wrapper; no framework span integrations. | No integration package exists for them (Vercel is Node.js only). The matching conformance cases are skipped. |
+| No LangChain, OpenAI Agents, Claude Agent SDK or Vercel AI SDK integrations; no framework span integrations. | No integration package exists for them (Vercel is Node.js only). The matching conformance cases are skipped. |
 | No OpenTelemetry exporter. | Not supported yet. The SDK sends wrapper chat spans and manual spans (`EmitSpans`, `StartSpan`) only. The tracing, span-dedup and `spans` conformance cases are skipped. |
+| MCP requests rejected before message filters run are not tracked. | Authentication, session and built-in metadata validation can reject a request before the package sees it. |
+| MCP low-level list handlers may run after the triggering request has finished. | Read the caller from `RequestContext.User` rather than `IHttpContextAccessor`. |
+| Malformed JSON-RPC IDs are not tracked. | The C# SDK deserializer accepts strings and Int64 IDs; fractional, overflowing and other-shaped IDs are rejected before filters. |
+| Stdio has no HTTP headers or HTTP claims. | Supply identity and client resolvers for stdio. User-Agent and client session-header fallback apply only to HTTP requests. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
 | Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |
 | Third-party exception types are matched by name. | There is no shared provider error base type across .NET libraries. |

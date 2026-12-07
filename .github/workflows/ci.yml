@@ -229,7 +229,7 @@ jobs:
       - name: Show resolved provider versions
         run: |
           dotnet list RudderStack.AI.slnx package --include-transitive --no-restore |
-            grep -E "^Project|> (RudderAnalytics|OpenAI|Microsoft\.Extensions\.AI\.Abstractions) "
+            grep -E "^Project|> (RudderAnalytics|OpenAI|Microsoft\.Extensions\.AI\.Abstractions|ModelContextProtocol|ModelContextProtocol\.Core|ModelContextProtocol\.AspNetCore) "
 
       - name: Run unit tests
         run: dotnet test --solution RudderStack.AI.slnx --no-restore
@@ -274,6 +274,9 @@ jobs:
 
   examples:
     name: Examples (--check)
+    env:
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_USE_POLLING_FILE_WATCHER: 'true'
     runs-on: arc-amd64
     timeout-minutes: 15
     permissions:
@@ -289,7 +292,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The examples target net8.0: the .NET 8 runtime (in its SDK) alongside the SDK from global.json.
+      # Most examples target net8.0; the MCP gateway uses the .NET 10 SDK from global.json.
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -299,7 +302,7 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
 
       # The examples are not in the solution (its build and test stay fast): each is restored and built here.
-      # --check runs offline against a scripted mock model and validates every event against the spec schema.
+      # --check uses mock models or a loopback MCP server and validates every event against the spec schema.
       - name: Run every example with --check
         shell: bash
         run: |

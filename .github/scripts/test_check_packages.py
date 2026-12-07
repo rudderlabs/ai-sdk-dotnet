@@ -102,7 +102,7 @@ class FloorsTests(unittest.TestCase):
         self.expect(props(("OpenAI", "2.1.0")), props(("OpenAI", "2.2.0")), ["OpenAI 2.1.0 -> 2.2.0"])
 
     def test_every_provider(self):
-        names = ["Microsoft.Extensions.AI.Abstractions", "OpenAI", "RudderAnalytics"]
+        names = ["Microsoft.Extensions.AI.Abstractions", "ModelContextProtocol", "OpenAI", "RudderAnalytics"]
         self.expect(
             props(*[(n, "[1.0.0, 3.0.0)") for n in names]),
             props(*[(n, "[1.0.1, 3.0.0)") for n in names]),
@@ -169,6 +169,19 @@ class NupkgTests(unittest.TestCase):
 
     def problems(self):
         return check_packages.nupkg_problems(self.out, self.root)
+
+    def test_mcp_range_and_exact_core(self):
+        central = self.root / "Directory.Packages.props"
+        central.write_text(central.read_text().replace("</ItemGroup>", '<PackageVersion Include="ModelContextProtocol" Version="[2.0.0, 3.0.0)" /></ItemGroup>'))
+        project = self.root / "src" / "RudderStack.AI.ModelContextProtocol"
+        project.mkdir()
+        (project / "RudderStack.AI.ModelContextProtocol.csproj").write_text("<Project />")
+        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("OpenAI", "[2.1.0, 3.0.0)"))
+        self.pack("RudderStack.AI.ModelContextProtocol", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("ModelContextProtocol", "[2.0.0, 3.0.0)"))
+        self.assertEqual(self.problems(), [])
+        self.pack("RudderStack.AI.ModelContextProtocol", "1.2.3", ("ModelContextProtocol", "[2.4.1]"))
+        self.assertEqual(self.problems(), ["RudderStack.AI.ModelContextProtocol: ModelContextProtocol is [2.4.1], want [2.0.0, 3.0.0)"])
 
     def test_expected_ranges(self):
         self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))

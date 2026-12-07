@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="RudderStack.AI" Version="[$(Version)]" />
+    <PackageReference Include="RudderStack.AI.ModelContextProtocol" Version="[$(Version)]" />
   </ItemGroup>
 </Project>

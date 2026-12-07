@@ -24,6 +24,7 @@ from pathlib import Path
 PROVIDERS = {
     "RudderAnalytics": "3.0.0",
     "OpenAI": "3.0.0",
+    "ModelContextProtocol": "3.0.0",
     "Microsoft.Extensions.AI.Abstractions": "12.0.0",
     "Microsoft.Extensions.AI": "12.0.0",
 }

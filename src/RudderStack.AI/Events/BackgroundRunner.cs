@@ -30,6 +30,17 @@ internal static class BackgroundRunner
         }
     }
 
+    /// <summary>Admits immediately running adapter work under the same shutdown lock as queued jobs.</summary>
+    internal static bool TrackPending(Func<Task> job)
+    {
+        lock (Gate)
+        {
+            if (ShuttingDown) return false;
+            FlushCoordinator.TrackPending(job());
+            return true;
+        }
+    }
+
     /// <summary>Queues <paramref name="job"/>; null when it was dropped (shutting down, or the queue is full).</summary>
     internal static Task? Enqueue(Func<Task> job)
     {

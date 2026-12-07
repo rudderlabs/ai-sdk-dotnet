@@ -13,6 +13,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="RudderStack.AI.TestKit" />
+    <InternalsVisibleTo Include="RudderStack.AI.ModelContextProtocol" />
+    <InternalsVisibleTo Include="RudderStack.AI.ModelContextProtocol.Tests" />
     <InternalsVisibleTo Include="RudderStack.AI.OpenAI" />
     <InternalsVisibleTo Include="RudderStack.AI.OpenAI.Tests" />
     <InternalsVisibleTo Include="RudderStack.AI.Tests" />
