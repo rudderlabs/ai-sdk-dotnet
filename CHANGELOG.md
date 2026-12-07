@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.18.0...v0.19.0) (2026-12-07)
+
+
+### Features
+
+* **check:** add the event checker as a .NET tool [SDK-7490] ([#15](https://github.com/rudderlabs/ai-sdk-dotnet/issues/15)) ([70ea0fe](https://github.com/rudderlabs/ai-sdk-dotnet/commit/70ea0fe53d1da2606220823fe6c0522e81b31394))
+
+
+### Miscellaneous
+
+* **mcp:** widen handler duration bounds for slow CI runners [SDK-7440] ([#13](https://github.com/rudderlabs/ai-sdk-dotnet/issues/13)) ([f1c7342](https://github.com/rudderlabs/ai-sdk-dotnet/commit/f1c734228e5304cea14cad15611ba626aba457b6))
+
 ## [0.18.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.17.0...v0.18.0) (2026-12-07)
 
 
