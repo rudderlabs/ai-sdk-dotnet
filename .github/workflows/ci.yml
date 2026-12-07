@@ -265,6 +265,14 @@ jobs:
       - name: Pack
         run: dotnet pack RudderStack.AI.slnx -c Release --no-restore -o artifacts
 
+      - name: Run the checker without installation
+        run: |
+          version="$(dotnet msbuild src/RudderStack.AI.Check/RudderStack.AI.Check.csproj -getProperty:Version)"
+          dotnet tool exec "RudderStack.AI.Check@${version}" --configfile tests/RudderStack.AI.Check.Tests/tool.nuget.config \
+            --add-source "${GITHUB_WORKSPACE}/artifacts" --verbosity quiet -- \
+            check spec/fixtures/migration-check/dotnet_recorder.jsonl > checker.stdout
+          tail -n 1 checker.stdout | grep -qx 'RESULT: PASS'
+
       - name: Check each package's dependency ranges
         run: python3 .github/scripts/check_packages.py nupkgs artifacts
 

@@ -2,7 +2,7 @@
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please) and NuGet [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing). `publish.yml` pushes every package with a short-lived API key; the repository stores no NuGet API key.
 
-`RudderStack.AI`, `RudderStack.AI.OpenAI` and `RudderStack.AI.Extensions.AI` share one version and always release together: one release PR, one tag, one publish run. The provider packages depend on `RudderStack.AI` at exactly that version (`[x.y.z]`).
+`RudderStack.AI`, `RudderStack.AI.OpenAI`, `RudderStack.AI.Extensions.AI`, `RudderStack.AI.ModelContextProtocol` and the `RudderStack.AI.Check` tool share one version and always release together: one release PR, one tag, one publish run. The provider packages depend on `RudderStack.AI` at exactly that version (`[x.y.z]`).
 
 ## One-time setup (repository admins)
 

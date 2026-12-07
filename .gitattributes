@@ -1,0 +1,2 @@
+# Checker test fixtures are compared byte for byte; keep LF on core.autocrlf checkouts.
+tests/RudderStack.AI.Check.Tests/TestData/** text eol=lf
