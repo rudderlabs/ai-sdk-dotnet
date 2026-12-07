@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.0...v0.19.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **check:** accept deep captures, anchor what-changes keys [SDK-7490] ([#16](https://github.com/rudderlabs/ai-sdk-dotnet/issues/16)) ([ae7d6ed](https://github.com/rudderlabs/ai-sdk-dotnet/commit/ae7d6ed89efec5b84da7a6643f2dddde46a317b6))
+
 ## [0.19.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.18.0...v0.19.0) (2026-12-07)
 
 
