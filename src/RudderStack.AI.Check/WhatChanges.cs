@@ -7,13 +7,13 @@ namespace RudderStack.AI.Check;
 internal static partial class WhatChanges
 {
     private static readonly HashSet<string> Drop = ["messageId", "timestamp", "originalTimestamp", "sentAt", "receivedAt", "_metadata"];
-    [GeneratedRegex(@"(^|_)(id|ID)$|Id$|[a-z0-9]ID$|^on_behalf_of$|[eE]mail", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(^|_)(id|ID)\z|Id\z|[a-z0-9]ID\z|^on_behalf_of\z|[eE]mail", RegexOptions.CultureInvariant)]
     private static partial Regex IdKeyRegex();
     [GeneratedRegex("[^ \\t\\n\\r\\f\\v@\"]+@[^ \\t\\n\\r\\f\\v@\"]+\\.[A-Za-z0-9_]+", RegexOptions.CultureInvariant)]
     private static partial Regex EmailRegex();
-    [GeneratedRegex(@"^(interaction_id|conversation_id|parent_interaction_id|trace_id|anonymousId|anonymous_id|sessionId)$|_ms$|[Ll]atency|[Dd]uration|At$|_at$|[Tt]imestamp|(^|_)time$|Time(UnixNano)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(interaction_id|conversation_id|parent_interaction_id|trace_id|anonymousId|anonymous_id|sessionId)\z|_ms\z|[Ll]atency|[Dd]uration|At\z|_at\z|[Tt]imestamp|(^|_)time\z|Time(UnixNano)?\z", RegexOptions.CultureInvariant)]
     private static partial Regex VaryRegex();
-    [GeneratedRegex(@"At$|_at$|[Tt]imestamp|(^|_)time$|Time(UnixNano)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"At\z|_at\z|[Tt]imestamp|(^|_)time\z|Time(UnixNano)?\z", RegexOptions.CultureInvariant)]
     private static partial Regex TimeKeyRegex();
     private static string RowKey(Dictionary<string, object?> m)
     {

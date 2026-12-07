@@ -8,11 +8,13 @@ namespace RudderStack.AI.Check;
 // Keep JSON integers exact, floats distinct, and object insertion order (including duplicate keys).
 internal static partial class Json
 {
+    internal const int MaxNestingDepth = 10_000;
+
     [GeneratedRegex("\\r\\n|\\r|\\n")]
     private static partial Regex LineBreak();
-    [GeneratedRegex("^[ \\t\\f\\v]*$")]
+    [GeneratedRegex("^[ \\t\\f\\v]*\\z")]
     private static partial Regex Blank();
-    [GeneratedRegex("^[0-9a-fA-F]{4}$")]
+    [GeneratedRegex("^[0-9a-fA-F]{4}\\z")]
     private static partial Regex HexDigits();
     [GeneratedRegex(@"-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?")]
     private static partial Regex NumberPattern();
@@ -124,7 +126,7 @@ internal static partial class Json
             Space();
             var c = Peek();
             // Reject excessive nesting before recursion can exhaust the process stack.
-            if (depth >= 512 && c is '{' or '[') throw Bad();
+            if (depth >= MaxNestingDepth && c is '{' or '[') throw Bad();
             if (c == '{')
             {
                 i++;

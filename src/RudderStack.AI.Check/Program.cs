@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace RudderStack.AI.Check;
@@ -44,6 +45,22 @@ exit code: 0 pass, 1 a check failed, 2 bad usage or an unreadable file
 """ + "\n";
     private static int Main(string[] args) => Run(args, Console.Out, Console.Error);
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        // Parsing, schema comparisons and report walks all share this stack. Allow Go's
+        // 10,000-container JSON limit without exhausting the default CLI/test thread stack.
+        var code = 0;
+        ExceptionDispatchInfo? failure = null;
+        var worker = new Thread(() =>
+        {
+            try { code = RunCore(args, stdout, stderr); }
+            catch (Exception e) { failure = ExceptionDispatchInfo.Capture(e); }
+        }, 64 * 1024 * 1024);
+        worker.Start();
+        worker.Join();
+        failure?.Throw();
+        return code;
+    }
+    private static int RunCore(string[] args, TextWriter stdout, TextWriter stderr)
     {
         if (args.Any(a => a is "-h" or "--help")) { stdout.Write(Usage); return 0; }
         var output = new StringBuilder();

@@ -1,5 +1,8 @@
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Json.Schema;
+using RudderStack.AI.Testing;
 using Xunit;
 
 namespace RudderStack.AI.Check.Tests;
@@ -178,12 +181,136 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal("[NaN, Infinity, -Infinity]", Python.Dumps(Json.Parse("[NaN, Infinity, -Infinity]", true)));
     }
     [Theory]
-    [InlineData("[", "]")]
-    [InlineData("{\"a\":", "}")]
-    public void ExcessiveCaptureNestingMatchesNode(string open, string close)
+    [InlineData(512, "[", "]")]
+    [InlineData(1500, "[", "]")]
+    [InlineData(9998, "[", "]")]
+    [InlineData(9998, "{\"a\":", "}")]
+    public void DeepCapturesWorkInBothCommands(int depth, string open, string close)
     {
-        var capture = Write("deep.jsonl", string.Concat(Enumerable.Repeat(open, 30000)) + "0" + string.Concat(Enumerable.Repeat(close, 30000)) + "\n");
+        var value = string.Concat(Enumerable.Repeat(open, depth)) + "0" + string.Concat(Enumerable.Repeat(close, depth));
+        var capture = Write("deep.jsonl", "{\"event\":\"x\",\"properties\":{\"payload\":" + value + "}}\n");
+        var (Code, Out, Err) = Run("check", capture, "--no-ai-events");
+        Assert.Equal(0, Code);
+        Assert.Empty(Err);
+        Assert.Contains("RESULT: PASS", Out);
+        Assert.Equal((0, "| Event | Status | Before | After |\n|---|---|---|---|\n| `x` | unchanged | 1 | 1 |\n", ""),
+            Run("what-changes", capture, capture));
+    }
+    [Fact]
+    public void DeepChangedCaptureFormatsWithoutCrashing()
+    {
+        var value = new string('[', 9998) + "0" + new string(']', 9998);
+        var before = Write("before.jsonl", "{\"event\":\"x\",\"properties\":{\"payload\":" + value + ",\"marker\":0}}\n");
+        var after = Write("after.jsonl", "{\"event\":\"x\",\"properties\":{\"payload\":" + value + ",\"marker\":1}}\n");
+        using var stderr = new StringWriter();
+        Assert.Equal(0, Program.Run(["what-changes", before, after], TextWriter.Null, stderr));
+        Assert.Empty(stderr.ToString());
+    }
+    [Fact]
+    public void DeepInvalidWrapperNameFormatsWithoutCrashing()
+    {
+        var value = new string('[', 9997) + "0" + new string(']', 9997);
+        var capture = Write("deep-name.jsonl", "{\"event\":\"ai_task_started\",\"anonymousId\":\"ai_system\",\"context\":{\"wrapperLibrary\":{\"name\":" + value + "}},\"properties\":{}}\n");
+        var (Code, Out, Err) = Run("check", capture);
+        Assert.Equal(1, Code);
+        Assert.Empty(Err);
+        Assert.Contains("context.wrapperLibrary.name is " + value, Out);
+    }
+    [Fact]
+    public void DeepSchemaConstantComparisonDoesNotCrash()
+    {
+        var value = new string('[', 9995) + "0" + new string(']', 9995);
+        var schema = Write("deep-const.schema.json", "{\"$id\":\"https://example.com/deep\",\"$defs\":{\"ai_task_started\":{\"properties\":{\"payload\":{\"const\":" + value + "}}}}}");
+        var capture = Write("deep-const.jsonl", "{\"event\":\"ai_task_started\",\"anonymousId\":\"ai_system\",\"context\":{\"wrapperLibrary\":{\"name\":\"ai-sdk-dotnet\",\"specVersion\":\"0.4.0\"}},\"properties\":{\"payload\":" + value + "}}\n");
+        var (Code, _, Err) = Run("check", capture, "--spec", schema);
+        Assert.Equal(0, Code);
+        Assert.Empty(Err);
+    }
+    [Theory]
+    [InlineData(10000, 0)]
+    [InlineData(10001, 2)]
+    [InlineData(30000, 2)]
+    public void CapturePolicyUsesTheSameDepthLimit(int depth, int code)
+    {
+        var policy = new string('[', depth) + "0" + new string(']', depth);
+        var (Code, _, Err) = Run("check", Fixture("empty"), "--no-ai-events", "--capture-policy", policy);
+        Assert.Equal(code, Code);
+        if (code == 0) Assert.Contains("captureContent object read as true", Err);
+        else Assert.StartsWith("error: argument --capture-policy: invalid JSON\n", Err);
+    }
+    [Theory]
+    [InlineData("userId")]
+    [InlineData("some_id")]
+    [InlineData("some_ID")]
+    [InlineData("someID")]
+    [InlineData("on_behalf_of")]
+    [InlineData("interaction_id")]
+    [InlineData("sessionId")]
+    [InlineData("start_time")]
+    [InlineData("createdAt")]
+    [InlineData("created_at")]
+    [InlineData("TimeUnixNano")]
+    [InlineData("elapsed_ms")]
+    public void FinalNewlineKeysRemainVisible(string key)
+    {
+        string Capture(string name, string value) => Write(name, JsonSerializer.Serialize(new
+        {
+            @event = "x",
+            properties = new Dictionary<string, string> { [key + "\n"] = value }
+        }) + "\n");
+        var (Code, Out, Err) = Run("what-changes", Capture("before.jsonl", "before"), Capture("after.jsonl", "after"));
+        Assert.Equal(0, Code);
+        Assert.Empty(Err);
+        Assert.Contains("| `x` | changed | 1 | 1 |", Out);
+        Assert.Contains("\"" + key + "\\n\": \"before\"", Out);
+        Assert.Contains("\"after\"", Out);
+    }
+    [Fact]
+    public void SdkSpanValidatesAgainstBundledSpanSchema()
+    {
+        using var recorder = new Recorder();
+        RudderStackAI.Configure(o => { o.Analytics = recorder; o.EmitSpans = true; });
+        try
+        {
+            using var span = RudderStackAI.StartSpan(new SpanOptions { Name = "lookup", Operation = SpanOperation.Retrieval });
+            span.End();
+            var wire = Assert.Single(recorder.Tracks);
+            // RudderAnalytics mints this field; Recorder keeps only the SDK's track arguments.
+            wire["messageId"] = span.TraceId + "-" + span.SpanId;
+            using var stream = typeof(Schemas).Assembly.GetManifestResourceStream("spec.ai-otel-span-v0.1.schema.json")!;
+            var schema = JsonNode.Parse(stream)!.AsObject();
+            // The checker supports fewer override keywords than the full span schema.
+            // Validate its wrapper context with the checker too, using the bundled definition.
+            var document = new JsonObject
+            {
+                ["$id"] = schema["$id"]!.DeepClone(),
+                ["$defs"] = new JsonObject
+                {
+                    ["span"] = new JsonObject
+                    {
+                        ["properties"] = new JsonObject { ["context"] = schema["properties"]!["context"]!.DeepClone() }
+                    }
+                }
+            };
+            var schemas = new Schemas(Write("span.schema.json", document.ToJsonString()));
+            Assert.Empty(schemas.Errors(schemas.Spec, "span", Json.Parse(wire.ToJsonString())));
+            using var instance = JsonDocument.Parse(wire.ToJsonString());
+            Assert.True(JsonSchema.FromText(schema.ToJsonString()).Evaluate(instance.RootElement).IsValid);
+        }
+        finally
+        {
+            RudderStackAI.Configure(o => { o.Analytics = null; o.EmitSpans = false; });
+        }
+    }
+    [Theory]
+    [InlineData(10001, "[", "]")]
+    [InlineData(30000, "[", "]")]
+    [InlineData(30000, "{\"a\":", "}")]
+    public void ExcessiveCaptureNestingMatchesNode(int depth, string open, string close)
+    {
+        var capture = Write("deep.jsonl", string.Concat(Enumerable.Repeat(open, depth)) + "0" + string.Concat(Enumerable.Repeat(close, depth)) + "\n");
         Assert.Equal((2, "", $"error: {capture}:1: not valid JSON\n"), Run("check", capture));
+        Assert.Equal((2, "", $"error: {capture}:1: not valid JSON\n"), Run("what-changes", capture, capture));
     }
     [Fact]
     public void ArraySpansAndLargeScalarPoliciesMatchNode()
@@ -230,6 +357,12 @@ public sealed class CheckerTests : IDisposable
     {
         if (valid) Assert.Single(Arguments.Parse([a, b], true).Positionals);
         else Assert.Throws<UsageError>(() => Arguments.Parse([a, b], true));
+    }
+    [Fact]
+    public void NegativeArgumentsAllowOnlyOneFinalNewline()
+    {
+        Assert.Equal("-1\n", Assert.Single(Arguments.Parse(["a", "--feature", "-1\n"], true).List("feature")));
+        Assert.Throws<UsageError>(() => Arguments.Parse(["a", "--feature", "-1\n\n"], true));
     }
     [Fact]
     public void ArgparseEdgeCases()
