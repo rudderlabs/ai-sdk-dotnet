@@ -30,6 +30,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     private static readonly TimeSpan DefaultClientSeenWindow = TimeSpan.FromDays(1);
     private static readonly AsyncLocal<Request?> current = new();
     private const int MaxEntries = 10_000;
+    private const int MaxListPages = 100;
     private static readonly TimeSpan WriteBound = TimeSpan.FromSeconds(10);
     internal static Request? Current => current.Value;
     internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); continuations.Clear(); initializeSequence = 0; } }
@@ -54,9 +55,12 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal readonly BoundedMap<Tool> Tools = [];
         internal long? ToolsLearnedAt;
         internal long? NativeNamesCheckedAt;
+        internal Task ToolsLearning = Task.CompletedTask;
         internal readonly BoundedMap<string> Resources = [];
         internal readonly BoundedMap<string> Templates = [];
-        internal readonly HashSet<string> Prompts = new(StringComparer.Ordinal);
+        internal readonly BoundedMap<bool> Prompts = [];
+        internal long? PromptsLearnedAt;
+        internal Task PromptsLearning = Task.CompletedTask;
     }
     internal sealed class Counter
     {
@@ -199,6 +203,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             var protocol = McpValues.Text(meta?["io.modelcontextprotocol/protocolVersion"]) ?? (message.Method == "initialize" ? McpValues.Text(pars["protocolVersion"]) : state.Protocol ?? context.Server.NegotiatedProtocolVersion ?? headers.GetValueOrDefault("Mcp-Protocol-Version"));
             if (protocol is not null) p["protocol_version"] = McpValues.Protocol(protocol);
             var r = new Request { Server = context.Server, State = state, Options = o, Message = message, Params = pars, Identity = new(), Base = p, Owner = "", ClientKey = "", Http = http is not null, Scope = context.Server.SessionId ?? headers.GetValueOrDefault("Mcp-Session-Id") ?? suppliedInteraction ?? "", InitializeSequence = receiptSequence, RememberUntil = receiptUntil, EligibleClientSeen = meta?.ContainsKey("io.modelcontextprotocol/clientInfo") == true || meta?.ContainsKey("io.modelcontextprotocol/protocolVersion") == true };
+            var catalogReady = Task.CompletedTask;
             if (message.Method == "tools/call")
             {
                 r.Arguments = (pars["arguments"] as JsonObject)?.DeepClone().AsObject() ?? [];
@@ -211,8 +216,15 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 }
                 if (!(context.Server.ServerOptions.ToolCollection?.Any(t => t.ProtocolTool.Name == toolName) ?? false))
                 {
-                    await LearnTools(context.Server, message, state.Catalog, IsInjected(o, state, toolName), ct).ConfigureAwait(false);
-                    lock (gate) state.Catalog.Tools.TryGetValue(toolName, out r.Tool);
+                    var ownership = InjectionEnabled(o, toolName);
+                    var contextArgument = o.RequestContext?.Enabled == true && r.Arguments.ContainsKey("request_context");
+                    catalogReady = LearnTools(context.Server, message, state.Catalog, ownership);
+                    if (ownership || contextArgument)
+                    {
+                        await catalogReady.ConfigureAwait(false);
+                        lock (gate) state.Catalog.Tools.TryGetValue(toolName, out r.Tool);
+                        r.Start = Stopwatch.GetTimestamp();
+                    }
                 }
                 r.Name = McpValues.Opaque(r.Tool?.Name) ?? "unknown";
                 r.Injected = IsInjected(o, state, toolName);
@@ -224,7 +236,6 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                     if (message.Params is JsonObject original && original["arguments"] is JsonObject args) args.Remove("request_context");
                 }
                 Merge(r.Extra, callerModel);
-                if (pars["arguments"] is JsonObject) r.Extra["argument_keys"] = ArgumentKeys(r.Arguments, r.Tool);
                 r.Extra["progress_requested"] = meta?.ContainsKey("progressToken") == true;
             }
             else if (message.Method == "resources/read")
@@ -247,9 +258,10 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             else if (message.Method == "prompts/get")
             {
                 var prompt = McpValues.Text(pars["name"]) ?? "";
-                lock (gate) r.Name = state.Catalog.Prompts.Contains(prompt) || (context.Server.ServerOptions.PromptCollection?.Any(p => p.ProtocolPrompt.Name == prompt) ?? false) ? McpValues.Opaque(prompt) ?? "unknown" : "unknown";
+                lock (gate) r.Name = state.Catalog.Prompts.ContainsKey(prompt) || (context.Server.ServerOptions.PromptCollection?.Any(p => p.ProtocolPrompt.Name == prompt) ?? false) ? McpValues.Opaque(prompt) ?? "unknown" : "unknown";
+                if (r.Name == "unknown") catalogReady = LearnPrompts(context.Server, message, state.Catalog);
             }
-            r.Ready = PrepareIdentity(r, identify, identityTask, sessionClient);
+            r.Ready = PrepareRequest(r, catalogReady, identify, identityTask, sessionClient);
             if (!BackgroundRunner.TrackPending(() => r.Ready)) return null;
             lock (gate) { if (state.Ended) return null; state.Pending[Id(message.Id)] = r; Bound(state.Pending); }
             if (r.Injected)
@@ -276,6 +288,26 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             };
         }
         catch (Exception ex) { CallbackError(ex, "identify"); return new() { AuthMethod = context.User?.Identity?.IsAuthenticated == true ? "oauth" : "none" }; }
+    }
+    private static async Task PrepareRequest(Request r, Task catalogReady, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
+    {
+        await catalogReady.ConfigureAwait(false);
+        var name = McpValues.Text(r.Params["name"]) ?? "";
+        lock (gate)
+        {
+            if (r.Message.Method == "tools/call")
+            {
+                // Keep resolved metadata alive when a later listing replaces the catalog.
+                if (r.Tool is null) r.State.Catalog.Tools.TryGetValue(name, out r.Tool);
+                r.Name = McpValues.Opaque(r.Tool?.Name) ?? "unknown";
+                if (r.Params["arguments"] is JsonObject) r.Extra["argument_keys"] = ArgumentKeys(r.Arguments!, r.Tool);
+            }
+            else if (r.Message.Method == "prompts/get" && r.State.Catalog.Prompts.ContainsKey(name))
+            {
+                r.Name = McpValues.Opaque(name) ?? "unknown";
+            }
+        }
+        await PrepareIdentity(r, identify, identityTask, sessionClient).ConfigureAwait(false);
     }
     private static async Task PrepareIdentity(Request r, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
     {
@@ -543,7 +575,10 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         if (method == "resources/templates/list" && result["resourceTemplates"] is JsonArray templates)
             foreach (var r in templates.OfType<JsonObject>()) if (McpValues.Text(r["uriTemplate"]) is { } uri) { state.Templates[uri] = McpValues.Opaque(uri) ?? "unknown"; Bound(state.Templates); }
         if (method == "prompts/list" && result["prompts"] is JsonArray prompts)
-            foreach (var p in prompts.OfType<JsonObject>()) if (McpValues.Text(p["name"]) is { } name) state.Prompts.Add(name);
+        {
+            state.PromptsLearnedAt = Stopwatch.GetTimestamp();
+            foreach (var p in prompts.OfType<JsonObject>()) if (McpValues.Text(p["name"]) is { } name) { state.Prompts[name] = true; Bound(state.Prompts); }
+        }
     }
     private static string Classify(Request r, JsonObject result, string[] invalid)
     {

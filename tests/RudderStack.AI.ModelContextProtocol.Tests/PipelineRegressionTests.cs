@@ -2,8 +2,10 @@ extern alias Rudder;
 
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Xunit;
@@ -12,6 +14,135 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class PipelineRegressionTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task PendingCatalogDoesNotBlockOrdinaryToolDispatchOrResponse(bool injections, bool error)
+    {
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        McpTracking.Request? request = null;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            if (!injections) { tracking.Options.RequestContext = null; tracking.Options.FeedbackRequests = null; }
+            var call = client.CallToolAsync("echo", new Dictionary<string, object?> { ["text"] = error ? 42 : "private", ["mode"] = error ? "error" : "success" }, cancellationToken: ct).AsTask();
+            try
+            {
+                await listed.Task.WaitAsync(ct);
+                await call.WaitAsync(TimeSpan.FromSeconds(1), ct);
+                Assert.NotNull(request?.End);
+                Assert.DoesNotContain(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called");
+                await Task.Delay(100, ct);
+            }
+            finally { release.TrySetResult(); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called")["properties"]!;
+            Assert.Equal("echo", McpValues.Text(p["tool_name"]));
+            Assert.Collection(p["argument_keys"]!.AsArray(), k => Assert.Equal("mode", McpValues.Text(k)), k => Assert.Equal("text", McpValues.Text(k)));
+            if (error)
+            {
+                Assert.Equal("invalid_request", McpValues.Text(p["error_type"]));
+                Assert.Equal("text", McpValues.Text(Assert.Single(p["invalid_arguments"]!.AsArray())));
+            }
+            Assert.Equal(Stopwatch.GetElapsedTime(request!.Start, request.End!.Value).TotalMilliseconds, p["duration_ms"]!.GetValue<double>());
+            Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "record_created");
+        }, configure: b => b.WithListToolsHandler(async (_, ct) =>
+        {
+            listed.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new ListToolsResult { Tools = [new Tool { Name = "echo", InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { text = new { type = "string" }, mode = new { type = "string" } } }) }] };
+        }).WithRequestFilters(f => f.AddCallToolFilter(next => (context, ct) =>
+        {
+            request = McpTracking.Current;
+            return next(context, ct);
+        })));
+    }
+
+    [Theory]
+    [InlineData("tools/call", false)]
+    [InlineData("tools/call", true)]
+    [InlineData("prompts/get", false)]
+    [InlineData("prompts/get", true)]
+    public Task CatalogFailureOrTimeoutStillEmitsWithoutBlockingResponse(string method, bool fails)
+    {
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FakeTimeProvider();
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            RudderStackAI.Clock = clock;
+            try
+            {
+                var response = client.SendRequestAsync(new JsonRpcRequest { Id = new(100), Method = method, Params = new JsonObject { ["name"] = "unlisted", ["arguments"] = new JsonObject() } }, ct);
+                await listed.Task.WaitAsync(TimeSpan.FromSeconds(1), ct);
+                await response.WaitAsync(TimeSpan.FromSeconds(1), ct);
+                if (!fails) clock.Advance(TimeSpan.FromSeconds(10));
+                Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+                var eventName = method == "tools/call" ? "mcp_tool_called" : "mcp_prompt_used";
+                var property = method == "tools/call" ? "tool_name" : "prompt_name";
+                Assert.Equal("unknown", McpValues.Text(Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == eventName)["properties"]?[property]));
+            }
+            finally { release.TrySetResult(); RudderStackAI.Clock = TimeProvider.System; }
+        }, configure: b =>
+        {
+            b.WithListToolsHandler(async (_, _) =>
+            {
+                listed.TrySetResult();
+                if (fails) throw new InvalidOperationException("Listing unavailable");
+                await release.Task;
+                return new ListToolsResult { Tools = [] };
+            });
+            b.WithListPromptsHandler(async (_, _) =>
+            {
+                listed.TrySetResult();
+                if (fails) throw new InvalidOperationException("Listing unavailable");
+                await release.Task;
+                return new ListPromptsResult { Prompts = [] };
+            });
+        });
+    }
+
+    [Theory]
+    [InlineData("summary", false, false, "summary")]
+    [InlineData("later", false, false, "later")]
+    [InlineData("absent", false, false, "unknown")]
+    [InlineData("summary", true, false, "unknown")]
+    [InlineData("summary", false, true, "summary")]
+    [InlineData("summary", false, false, "unknown", true)]
+    public Task DirectPromptLookupVerifiesNameWithoutBlockingResponse(string name, bool fails, bool blocked, string expected, bool failLater = false)
+    {
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pages = 0;
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            var response = client.GetPromptAsync(name, cancellationToken: ct).AsTask();
+            try
+            {
+                await response.WaitAsync(TimeSpan.FromSeconds(1), ct);
+                if (blocked)
+                {
+                    await listed.Task.WaitAsync(TimeSpan.FromSeconds(1), ct);
+                    Assert.DoesNotContain(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_prompt_used");
+                }
+            }
+            finally { release.TrySetResult(); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_prompt_used")["properties"]!;
+            Assert.Equal(expected, McpValues.Text(p["prompt_name"]));
+            Assert.InRange(pages, 1, 2);
+        }, configure: b => b.WithListPromptsHandler(async (context, ct) =>
+        {
+            Interlocked.Increment(ref pages);
+            listed.TrySetResult();
+            if (blocked) await release.Task.WaitAsync(ct);
+            if (fails || (failLater && context.Params?.Cursor is not null)) throw new InvalidOperationException("Listing unavailable");
+            return new ListPromptsResult { Prompts = [new Prompt { Name = context.Params?.Cursor is null ? "summary" : "later" }], NextCursor = context.Params?.Cursor is null ? "last" : null };
+        }));
+    }
+
     [Fact]
     public Task IdentityFlowsThroughProductionRequest() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
     {

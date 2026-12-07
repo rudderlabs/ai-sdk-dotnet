@@ -9,19 +9,20 @@ namespace RudderStack.AI.ModelContextProtocol;
 internal sealed partial class McpTracking
 {
     private static readonly string[] Categories = ["bug_report", "feature_request", "documentation_issue", "access_issue", "performance_issue", "positive_feedback", "other"];
-    private static bool IsInjected(RudderStackMcpOptions o, ServerState state, string name) =>
+    private static bool IsInjected(RudderStackMcpOptions o, ServerState state, string name) => !state.Catalog.Tools.ContainsKey(name) && InjectionEnabled(o, name);
+    private static bool InjectionEnabled(RudderStackMcpOptions o, string name) =>
 #pragma warning disable CS0618
-        !state.Catalog.Tools.ContainsKey(name) && ((name == "submit_feedback" && o.FeedbackRequests is not null) || (name == "request_capability" && o.CapabilityRequests is not null));
+        (name == "submit_feedback" && o.FeedbackRequests is not null) || (name == "request_capability" && o.CapabilityRequests is not null);
 #pragma warning restore CS0618
 
-    internal ListToolsResult ListTools(McpServer server, ListToolsResult result)
+    internal ListToolsResult ListTools(McpServer server, ListToolsResult result, string? cursor)
     {
         try
         {
             var o = Options; var state = State(server);
             var copy = JsonSerializer.SerializeToNode(result, McpJsonUtilities.DefaultOptions)!.Deserialize<ListToolsResult>(McpJsonUtilities.DefaultOptions)!;
             var tools = copy.Tools.ToList();
-            lock (gate) { state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp(); foreach (var t in result.Tools) state.Catalog.Tools[t.Name] = t; Bound(state.Catalog.Tools); }
+            lock (gate) { state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp(); if (string.IsNullOrEmpty(cursor)) state.Catalog.Tools.Clear(); foreach (var t in result.Tools) state.Catalog.Tools[t.Name] = t; Bound(state.Catalog.Tools); }
             if (o.RequestContext?.Enabled == true)
             {
                 foreach (var t in tools)

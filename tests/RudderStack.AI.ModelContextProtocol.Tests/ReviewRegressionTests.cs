@@ -16,6 +16,54 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class ReviewRegressionTests
 {
+    [Fact]
+    public Task FreshListingRestoresSdkFeedbackAfterNativeRemoval()
+    {
+        var native = true;
+        return BoundaryTests.Stream(async (_, client, _, ct) =>
+        {
+            var first = Assert.Single(await client.ListToolsAsync(cancellationToken: ct), t => t.Name == "submit_feedback");
+            Assert.Equal("Native feedback", first.Description);
+            native = false;
+            var restored = Assert.Single(await client.ListToolsAsync(cancellationToken: ct), t => t.Name == "submit_feedback");
+            Assert.StartsWith("Send feedback about this server", restored.Description);
+        }, configure: b => b.WithListToolsHandler((_, _) => ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = native ? [new Tool { Name = "submit_feedback", Description = "Native feedback", InputSchema = JsonSerializer.SerializeToElement(new { type = "object" }) }] : [],
+        })));
+    }
+
+    [Fact]
+    public Task InternalScanReplacesCatalogWithoutDiscardingResolvedMetadata()
+    {
+        var native = true;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            await client.ListToolsAsync(cancellationToken: ct);
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            var identity = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            tracking.Options.IdentifyAsync = (_, _) => new(identity.Task);
+            try
+            {
+                await client.CallToolAsync("echo", new Dictionary<string, object?> { ["text"] = "private" }, cancellationToken: ct);
+                var catalog = tracking.Standalone(server).State.Catalog;
+                native = false;
+                catalog.ToolsLearnedAt = null;
+                await client.CallToolAsync("other", cancellationToken: ct);
+                for (var i = 0; i < 100 && catalog.Tools.Count > 0; i++) await Task.Delay(10, ct);
+                Assert.Empty(catalog.Tools);
+            }
+            finally { identity.TrySetResult(new() { UserId = "test-user" }); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called" && McpValues.Text(t["properties"]?["tool_name"]) == "echo")["properties"]!;
+            Assert.Equal("text", McpValues.Text(Assert.Single(p["argument_keys"]!.AsArray())));
+            Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "record_created");
+        }, configure: b => b.WithListToolsHandler((_, _) => ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = native ? [new Tool { Name = "echo", InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { text = new { type = "string" } } }) }] : [],
+        })));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

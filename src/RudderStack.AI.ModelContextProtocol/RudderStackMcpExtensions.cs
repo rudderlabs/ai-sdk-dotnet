@@ -40,7 +40,7 @@ public static partial class RudderStackMcpExtensions
             o.Filters.Request.ListToolsFilters.Add(next => async (context, ct) =>
             {
                 var result = await next(context, ct).ConfigureAwait(false);
-                return tracking.ListTools(context.Server, result);
+                return tracking.ListTools(context.Server, result, context.Params?.Cursor);
             });
         });
         builder.Services.PostConfigure<McpServerOptions>(o =>
