@@ -8,7 +8,7 @@ namespace RudderStack.AI.Check;
 
 internal sealed partial class Arguments
 {
-    [GeneratedRegex(@"^-[0-9]+\n?$|^-[0-9]*\.[0-9]+\n?$")]
+    [GeneratedRegex(@"^-[0-9]+\n?\z|^-[0-9]*\.[0-9]+\n?\z")]
     private static partial Regex NegativeNumber();
     private static bool IsNegativeNumber(string arg)
     {
@@ -172,7 +172,7 @@ internal sealed partial class Arguments
             }
             try
             {
-                using var document = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = 512 });
+                using var document = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = MaxNestingDepth });
                 policy = Convert(document.RootElement);
             }
             catch (JsonException) { throw new UsageError("argument --capture-policy: invalid JSON"); }

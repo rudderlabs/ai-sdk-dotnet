@@ -132,19 +132,48 @@ internal static class Python
     internal static string TypeName(object? v) => v switch { null => "NoneType", string => "str", BigInteger => "int", double => "float", bool => "bool", List<object?> => "list", _ => "dict" };
     internal static string Dumps(object? v, int? indent = null, int level = 0)
     {
-        if (v == null) return "null";
-        if (v is string s) return String(s, true);
-        if (v is bool b) return b ? "true" : "false";
-        if (v is BigInteger n) return n.ToString(CultureInfo.InvariantCulture);
-        if (v is double d) return double.IsNaN(d) ? "NaN" : double.IsInfinity(d) ? d > 0 ? "Infinity" : "-Infinity" : Float(d);
-        var array = v as List<object?>;
-        var items = array != null ? array.Select(item => Dumps(item, indent, level + 1)).ToList()
-            : [.. Sorted(Json.Obj(v).Keys).Select(k => String(k, true) + ": " + Dumps(Json.Obj(v)[k], indent, level + 1))];
-        var open = array != null ? "[" : "{";
-        var close = array != null ? "]" : "}";
-        if (items.Count == 0) return open + close;
-        if (indent == null) return open + string.Join(", ", items) + close;
-        var pad = "\n" + new string(' ', indent.Value * (level + 1));
-        return open + pad + string.Join("," + pad, items) + "\n" + new string(' ', indent.Value * level) + close;
+        // Append each value once: assembling indented subtree strings repeatedly copies
+        // every descendant's padding and becomes prohibitive for deep captures.
+        var output = new StringBuilder();
+        void Pad(int depth)
+        {
+            if (indent != null) output.Append('\n').Append(' ', indent.Value * depth);
+        }
+        void Write(object? value, int depth)
+        {
+            if (value == null) { output.Append("null"); return; }
+            if (value is string s) { output.Append(String(s, true)); return; }
+            if (value is bool b) { output.Append(b ? "true" : "false"); return; }
+            if (value is BigInteger n) { output.Append(n.ToString(CultureInfo.InvariantCulture)); return; }
+            if (value is double d)
+            {
+                output.Append(double.IsNaN(d) ? "NaN" : double.IsInfinity(d) ? d > 0 ? "Infinity" : "-Infinity" : Float(d));
+                return;
+            }
+            var array = value as List<object?>;
+            var first = true;
+            void Item(string? key, object? item)
+            {
+                if (!first) output.Append(indent == null ? ", " : ",");
+                Pad(depth + 1);
+                if (key != null) output.Append(String(key, true)).Append(": ");
+                Write(item, depth + 1);
+                first = false;
+            }
+            output.Append(array != null ? '[' : '{');
+            if (array != null)
+            {
+                foreach (var item in array) Item(null, item);
+            }
+            else
+            {
+                var map = Json.Obj(value);
+                foreach (var key in Sorted(map.Keys)) Item(key, map[key]);
+            }
+            if (!first) Pad(depth);
+            output.Append(array != null ? ']' : '}');
+        }
+        Write(v, level);
+        return output.ToString();
     }
 }

@@ -7,7 +7,10 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="RudderAnalytics" Aliases="Rudder" VersionOverride="[2.0.3]" />
+    <PackageReference Include="JsonSchema.Net" />
     <ProjectReference Include="../../src/RudderStack.AI.Check/RudderStack.AI.Check.csproj" />
+    <ProjectReference Include="../../src/RudderStack.AI/RudderStack.AI.csproj" />
     <None Include="../../spec/fixtures/**" Link="spec/fixtures/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../spec/*.schema.json" Link="spec/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="TestData/**" CopyToOutputDirectory="PreserveNewest" />
