@@ -161,7 +161,8 @@ public sealed class ReviewRegressionTests
                 Assert.Equal(2, declared.Length);
                 Assert.Equal(events[0]["timestamp"]!.GetValue<string>(), declared[0]["timestamp"]!.GetValue<string>());
                 var expectedGap = outcome == "slow_serializer" ? 1400 : 600;
-                Assert.InRange(events[1]["properties"]!["ms_since_previous_call"]!.GetValue<double>(), expectedGap, expectedGap + 150);
+                // Task.Delay can wake early relative to Stopwatch; a post-write end would leave only about 100 ms.
+                Assert.InRange(events[1]["properties"]!["ms_since_previous_call"]!.GetValue<double>(), expectedGap - 50, expectedGap + 150);
             }
             finally { RudderStackAI.Clock = TimeProvider.System; }
         }, configure: b =>

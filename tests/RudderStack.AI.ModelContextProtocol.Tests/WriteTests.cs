@@ -86,6 +86,9 @@ public sealed class WriteTests
         var running = server.RunAsync(stop.Token);
         await transport.Incoming.Writer.WriteAsync(new JsonRpcRequest { Id = new RequestId(0), Method = "initialize", Params = new JsonObject { ["protocolVersion"] = "2025-11-25", ["clientInfo"] = new JsonObject { ["name"] = "writer", ["version"] = "1.0.0" }, ["capabilities"] = new JsonObject() } }, stop.Token);
         await transport.Attempted.Reader.ReadAsync(stop.Token);
+        // Populate the catalog before advancing the shared clock, which also expires background discovery.
+        await transport.Incoming.Writer.WriteAsync(new JsonRpcRequest { Id = new RequestId(-1), Method = "tools/list", Params = new JsonObject() }, stop.Token);
+        await transport.Attempted.Reader.ReadAsync(stop.Token);
         Assert.True(await RudderStackAI.FlushAsync(ct: stop.Token));
         transport.Hold = true; transport.Fail = fail;
         await transport.Incoming.Writer.WriteAsync(new JsonRpcRequest { Id = new RequestId(1), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["mode"] = "error" } } }, stop.Token);
