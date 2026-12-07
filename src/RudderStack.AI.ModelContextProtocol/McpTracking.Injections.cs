@@ -29,7 +29,11 @@ internal sealed partial class McpTracking
                     state.Catalog.Tools.Clear();
                     if (!string.IsNullOrEmpty(result.NextCursor)) state.Catalog.NativeNamesCheckedAt = state.Catalog.ToolsLearnedAt = null;
                 }
-                if (string.IsNullOrEmpty(result.NextCursor)) state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (string.IsNullOrEmpty(result.NextCursor))
+                {
+                    state.Catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                    state.Catalog.ToolsClientGeneration++;
+                }
                 foreach (var t in result.Tools) state.Catalog.Tools[t.Name] = t;
                 Bound(state.Catalog.Tools);
             }

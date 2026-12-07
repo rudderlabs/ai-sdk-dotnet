@@ -52,10 +52,11 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     internal sealed class Catalog
     {
-        internal readonly BoundedMap<Tool> Tools = [];
+        internal BoundedMap<Tool> Tools = [];
         internal long? ToolsLearnedAt;
         internal long? NativeNamesCheckedAt;
         internal Task ToolsLearning = Task.CompletedTask;
+        internal long ToolsClientGeneration;
         internal readonly BoundedMap<string> Resources = [];
         internal readonly BoundedMap<string> Templates = [];
         internal readonly BoundedMap<bool> Prompts = [];

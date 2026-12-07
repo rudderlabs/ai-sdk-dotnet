@@ -14,6 +14,7 @@ internal sealed partial class McpTracking
             if (!catalog.ToolsLearning.IsCompleted) return catalog.ToolsLearning;
             var last = checkNativeNames ? catalog.NativeNamesCheckedAt : catalog.ToolsLearnedAt;
             if (last is { } learned && System.Diagnostics.Stopwatch.GetElapsedTime(learned) < TimeSpan.FromMinutes(1)) return Task.CompletedTask;
+            var clientGeneration = catalog.ToolsClientGeneration;
             catalog.ToolsLearnedAt = System.Diagnostics.Stopwatch.GetTimestamp();
             if (checkNativeNames) catalog.NativeNamesCheckedAt = catalog.ToolsLearnedAt;
             return catalog.ToolsLearning = Task.Run(async () =>
@@ -37,9 +38,9 @@ internal sealed partial class McpTracking
                     }, WriteBound).ConfigureAwait(false);
                     lock (gate)
                     {
-                        catalog.Tools.Clear();
-                        foreach (var tool in tools) catalog.Tools[tool.Key] = tool.Value;
-                        Bound(catalog.Tools);
+                        // A complete client listing newer than this scan wins.
+                        if (catalog.ToolsClientGeneration != clientGeneration) return;
+                        catalog.Tools = tools;
                     }
                 }
                 catch (Exception e) { Report(e, "mcp.catalog"); }
