@@ -603,9 +603,6 @@ public sealed partial class Interaction
             SpanId = input.SpanId,
             Span = input.Span,
         };
-        // A timed first token is the answer's too, as the wrappers mark it; a failed attempt's is not.
-        if (recorded.TimeToFirstTokenMs is not null && string.IsNullOrEmpty(input.ErrorType)) MarkFirstToken(input.FirstTokenAt);
-
         RecordedCall? retained;
         CallJoin join;
         bool suppressed;
@@ -730,6 +727,7 @@ public sealed partial class Interaction
             {
                 if (ended) return false;
                 integration ??= input.Integration;
+                var recordedWhilePaused = pausedAt is not null;
                 Resume();
                 // The last successful span call is the answer when end gets no text; not while a pause is delivering.
                 if (pausedAt is null && string.IsNullOrEmpty(input.ErrorType) && fromSpan && Capture.AnswerText)
@@ -740,6 +738,13 @@ public sealed partial class Interaction
                 // Matched again: the credits hook may have recorded (or matched) a twin meanwhile.
                 var (match, counted) = calls.Match(responseKey, recorded, agentName);
                 if (counted && match is null) return false;
+                // Only new calls and twins contribute timing; repeats can enrich metadata only.
+                // A call recorded while paused belongs to the delivered segment, not the resumed one.
+                if (!recordedWhilePaused && (match is null || CallAccounting.IsTwin(match, fromSpan)) &&
+                    recorded.TimeToFirstTokenMs is not null && input.ErrorType is null)
+                {
+                    MarkFirstToken(input.FirstTokenAt);
+                }
                 if (match is not null && CallAccounting.IsTwin(match, fromSpan))
                 {
                     MergeTwin(match, recorded);

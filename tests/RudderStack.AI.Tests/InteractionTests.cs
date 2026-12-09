@@ -603,6 +603,7 @@ public sealed class InteractionTests : IDisposable
     [Theory]
     [InlineData(-500, null)] // before the interaction started
     [InlineData(200, "rate_limit")] // a failed attempt's first token is not the answer's
+    [InlineData(200, "")] // an empty error type still counts the call as failed
     public void RecordCall_FirstToken_IgnoredBeforeStartOrWhenFailed(int firstTokenMs, string? errorType)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
@@ -624,6 +625,105 @@ public sealed class InteractionTests : IDisposable
 
         Assert.NotNull(Assert.Single(recorder.Named("ai_llm_response_received"))["time_to_first_token_ms"]);
         Assert.False(recorder.Response().ContainsKey("time_to_first_token_ms"));
+    }
+
+    [Theory]
+    [InlineData(null, false, true)]
+    [InlineData(null, true, true)]
+    [InlineData(null, false, false)]
+    [InlineData("timeout", false, true)]
+    public void RecordCall_Duplicate_PreservesRetainedTimingAndOutcome(string? error, bool enrich, bool hasFirstToken)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var first = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            ErrorType = error,
+            InputTokens = 7,
+            OutputText = hasFirstToken ? "answer" : "",
+            StartedAt = start,
+            FirstTokenAt = hasFirstToken ? start.AddMilliseconds(500) : null,
+        };
+
+        Assert.True(interaction.RecordCall(first));
+        Assert.False(interaction.RecordCall(first with
+        {
+            ErrorType = null,
+            FirstTokenAt = start.AddMilliseconds(200),
+            CallPurpose = enrich ? "answer" : null,
+            InputTokens = 99,
+        }));
+        interaction.End();
+
+        var answer = recorder.Response();
+        Assert.Equal(1L, (long?)answer["llm_call_count"]);
+        Assert.Equal(7L, (long?)answer["total_input_tokens"]);
+        Assert.Equal(error switch { null => "success", "timeout" => "timeout", "cancelled" => "cancelled", _ => "error" }, (string?)answer["response_status"]);
+        Assert.Equal(error is null && hasFirstToken ? 500L : null, (long?)answer["time_to_first_token_ms"]);
+        var callEvent = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(hasFirstToken ? 500L : null, (long?)callEvent["time_to_first_token_ms"]);
+        Assert.Equal(error, (string?)callEvent["error_type"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordCall_Twin_FillsMissingAnswerFirstToken(bool spanFirst)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var first = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            InputTokens = 7,
+            StartedAt = start,
+            Integration = spanFirst ? "tracing" : null,
+        };
+
+        Assert.True(interaction.RecordCall(first));
+        interaction.RecordCall(first with { Integration = spanFirst ? null : "tracing", FirstTokenAt = start.AddMilliseconds(200) });
+        interaction.End();
+
+        Assert.Equal(1L, (long?)recorder.Response()["llm_call_count"]);
+        Assert.Equal(7L, (long?)recorder.Response()["total_input_tokens"]);
+        Assert.Equal(200L, (long?)recorder.Response()["time_to_first_token_ms"]);
+    }
+
+    [Fact]
+    public void RecordCall_WhilePaused_DoesNotMarkTheResumedAnswersFirstToken()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.Pause();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        // The first token lands at the record's instant, which is also the resumed segment's start.
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            StartedAt = start.AddMilliseconds(900),
+            FirstTokenAt = start.AddMilliseconds(1000),
+            EndedAt = start.AddMilliseconds(1000),
+        });
+        interaction.End();
+
+        Assert.False(recorder.Named("ai_response_received").Last().ContainsKey("time_to_first_token_ms"));
     }
 
     [Fact]
