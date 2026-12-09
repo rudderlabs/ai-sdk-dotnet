@@ -727,6 +727,75 @@ public sealed class InteractionTests : IDisposable
     }
 
     [Fact]
+    public void RecordCall_FirstToken_DroppedWhenALaterTwinFailsTheCall()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure();
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var manual = new LlmCall { Provider = "openai", Model = "m", ResponseId = "r1", StartedAt = start, FirstTokenAt = start.AddMilliseconds(5) };
+
+        Assert.True(interaction.RecordCall(manual));
+        // The tracing report corrects the same response to a timeout.
+        interaction.RecordCall(manual with { Integration = "tracing", ErrorType = "timeout", FirstTokenAt = null });
+        Assert.True(interaction.RecordCall(manual with { ResponseId = "r2", StartedAt = start.AddMilliseconds(10), FirstTokenAt = start.AddMilliseconds(30) }));
+        interaction.End();
+
+        var answer = recorder.Response();
+        Assert.Equal(2L, (long?)answer["llm_call_count"]);
+        Assert.Equal(1L, (long?)answer["usage_breakdown"]![0]!["error_count"]);
+        Assert.Equal("success", (string?)answer["response_status"]);
+        Assert.Equal(30L, (long?)answer["time_to_first_token_ms"]);
+    }
+
+    [Fact]
+    public void RecordCall_FirstToken_IgnoredWhenASuccessfulTwinJoinsAFailedCall()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure();
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var failed = new LlmCall { Provider = "openai", Model = "m", ResponseId = "r2", ErrorType = "timeout", StartedAt = start };
+
+        Assert.True(interaction.RecordCall(failed));
+        // The merged call keeps the wrapper's failure.
+        interaction.RecordCall(failed with { Integration = "tracing", ErrorType = null, FirstTokenAt = start.AddMilliseconds(200) });
+        interaction.End();
+
+        var answer = recorder.Response();
+        Assert.Equal(1L, (long?)answer["llm_call_count"]);
+        Assert.Equal(1L, (long?)answer["usage_breakdown"]![0]!["error_count"]);
+        Assert.Equal("timeout", (string?)answer["response_status"]);
+        Assert.False(answer.ContainsKey("time_to_first_token_ms"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordCall_FirstToken_PastTheCallCap_MarksTheAnswerAtOnce(bool twin)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure(o => o.Limits = new Limits(MaxCallsPerInteraction: 1));
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var folded = new LlmCall { Provider = "openai", Model = "m", ResponseId = "r9", StartedAt = start };
+
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "a" });
+        if (twin) interaction.RecordCall(folded with { Integration = "tracing" });
+        interaction.RecordCall(folded with { FirstTokenAt = start.AddMilliseconds(200) });
+        interaction.End();
+
+        Assert.Equal(2L, (long?)recorder.Response()["llm_call_count"]);
+        Assert.Equal(200L, (long?)recorder.Response()["time_to_first_token_ms"]);
+    }
+
+    [Fact]
     public void RecordCall_CallIndex_CountsAggregatedCallsAcrossPause()
     {
         var recorder = Captured.Configure(o => o.EmitLlmCalls = true);

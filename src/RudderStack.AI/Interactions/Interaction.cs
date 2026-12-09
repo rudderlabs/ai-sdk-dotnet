@@ -740,14 +740,17 @@ public sealed partial class Interaction
                 if (counted && match is null) return false;
                 // Only new calls and twins contribute timing; repeats can enrich metadata only.
                 // A call recorded while paused belongs to the delivered segment, not the resumed one.
+                // The token stays with the call until the answer is built: a twin can still change the call's outcome.
                 if (!recordedWhilePaused && (match is null || CallAccounting.IsTwin(match, fromSpan)) &&
                     recorded.TimeToFirstTokenMs is not null && input.ErrorType is null)
                 {
-                    MarkFirstToken(input.FirstTokenAt);
+                    recorded.AnswerFirstTokenAt = input.FirstTokenAt;
                 }
                 if (match is not null && CallAccounting.IsTwin(match, fromSpan))
                 {
                     MergeTwin(match, recorded);
+                    // A folded call is not read again: its first token marks the answer now.
+                    if (match.ErrorType is null && match.AnswerFirstTokenAt is { } late && !calls.Calls.Contains(match)) MarkFirstToken(late);
                     EmitReadyCalls();
                     return !fromSpan;
                 }
@@ -763,6 +766,8 @@ public sealed partial class Interaction
                 tools.Writes++;
                 tools.StampCall(recorded);
                 var admitted = calls.Admit(recorded, responseKey, options.Limits.MaxCallsPerInteraction);
+                // A folded call is not read again: its first token marks the answer now.
+                if (!admitted && recorded.AnswerFirstTokenAt is { } folded) MarkFirstToken(folded);
                 if (!admitted && !calls.CapReported)
                 {
                     calls.CapReported = true;
@@ -1146,7 +1151,13 @@ public sealed partial class Interaction
         if (!string.IsNullOrEmpty(primaryProvider)) p["primary_provider"] = primaryProvider;
         var now = RudderStackAI.Clock.GetUtcNow();
         p["latency_ms"] = Math.Max(0, (long)Math.Round((now - segmentStart).TotalMilliseconds, MidpointRounding.AwayFromZero));
-        if (firstToken is { } ft) p["time_to_first_token_ms"] = (long)Math.Round((ft - segmentStart).TotalMilliseconds, MidpointRounding.AwayFromZero);
+        // Recorded calls' first tokens count by each call's merged outcome, beside the stream marks.
+        var first = firstToken;
+        foreach (var c in calls.Calls)
+        {
+            if (c.ErrorType is null && c.AnswerFirstTokenAt is { } at && at >= segmentStart && (first is null || at < first)) first = at;
+        }
+        if (first is { } ft) p["time_to_first_token_ms"] = (long)Math.Round((ft - segmentStart).TotalMilliseconds, MidpointRounding.AwayFromZero);
         var all = calls.AllCalls.ToList();
         p["llm_call_count"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CallCount));
         var toolList = tools.AllTools.Where(t => status != "paused" || !tools.Carried(t)).ToList();
