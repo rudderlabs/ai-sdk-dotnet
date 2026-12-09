@@ -66,7 +66,7 @@ RudderStackAI.Configure(o =>
 
 Nested keys such as `metadata.prompt_text` are sent unchanged, including email addresses, even with capture off. Remove or mask nested text yourself.
 
-Message context and custom properties omit cyclic edges, containers past 64 levels (the supplied map is level 1) and values past 100,000 per map, counting a shared value at each place it appears; shared references and scalars in kept containers stay and the event is sent.
+Message context and custom properties omit cyclic edges, containers past 64 levels (the supplied map is level 1) and values past 100,000 per map, counting a shared value at each place it appears and a left-out cyclic edge as well; shared references and scalars in kept containers stay and the event is sent. A map that is mostly left-out values can lose the values after them even when its event is small.
 
 ## Captured values
 
