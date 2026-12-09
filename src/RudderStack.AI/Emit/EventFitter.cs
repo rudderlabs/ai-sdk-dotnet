@@ -160,11 +160,14 @@ internal static class InputTrimmer
         var kept = new List<object?>(messages);
         var lead = kept.FindIndex(m => !IsSystem(m));
         var first = lead == -1 ? kept.Count : lead;
-        while (over > 0 && kept.Count > first + 1)
+        // One RemoveRange: a RemoveAt per message shifts the rest each time, quadratic in long histories.
+        var keepFrom = first;
+        while (over > 0 && keepFrom < kept.Count - 1)
         {
-            over -= JsonBytes.Of(kept[first], client) + 1;
-            kept.RemoveAt(first);
+            over -= JsonBytes.Of(kept[keepFrom], client) + 1;
+            keepFrom++;
         }
+        kept.RemoveRange(first, keepFrom - first);
         if (over <= 0) return kept;
         var copy = (List<object?>)JsonTree.Clone(kept)!;
         // Each leaf is cut to empty before the next is touched, so one stable sort gives the order the cuts take.
