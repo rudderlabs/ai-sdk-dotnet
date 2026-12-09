@@ -16,7 +16,7 @@
     <!-- ChatClientBuilder (UseRudderStack) lives in Microsoft.Extensions.AI; it brings the Abstractions. -->
     <PackageVersion Include="Microsoft.Extensions.AI" Version="[10.3.0, 12.0.0)" />
     <!-- Test-only, but a range: the adapter must match the Microsoft.Extensions.AI release under test (mixed majors fail at load time). -->
-    <!-- Its first stable release, 10.3.0, sets both floors; the integration itself compiles from 10.2.0 (UsageDetails cached and reasoning token counts). -->
+    <!-- Its first stable release, 10.3.0, sets both floors; the integration itself compiles from 10.1.1 (UsageDetails cached and reasoning token counts). -->
     <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="[10.3.0, 12.0.0)" />
     <!-- 1.x SendRequestAsync bypasses outgoing filters; 2.0.0 observes native elicitation requests. -->
     <PackageVersion Include="ModelContextProtocol" Version="[2.0.0, 3.0.0)" />

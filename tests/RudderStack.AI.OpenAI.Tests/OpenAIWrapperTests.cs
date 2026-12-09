@@ -23,7 +23,7 @@ public sealed class OpenAIWrapperTests : IDisposable
     private static async Task<ClientResult> Post(OpenAIClientOptions options, string route, string body, bool stream = false, CancellationToken token = default) =>
         await OpenAICallOps.SendPipelineAsync(options, route, BinaryContent.Create(BinaryData.FromString(body)), new RequestOptions { BufferResponse = !stream, CancellationToken = token });
 
-    // A streamed chat request exactly as written (the convenience API adds stream_options itself), read to its end.
+    // A streamed chat request exactly as written, read to its end.
     private static async Task<List<string>> ReadStream(OpenAIClientOptions options, string body)
     {
         var events = new List<string>();
