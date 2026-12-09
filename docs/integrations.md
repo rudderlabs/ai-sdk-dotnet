@@ -131,8 +131,8 @@ A call reported twice, for example by a wrapper and by your own `RecordCall`, is
 ## Compatibility
 
 - Target framework: net8.0. The packages run on later runtimes.
-- `RudderAnalytics`: a range from 2.0.3, the tested floor, up to but not including 3.0.0. It is the only client the SDK drives, through the `IRudderAnalyticsClient` interface. A client that cannot do what the SDK asks reports `ErrorKind.ClientOutdated`.
-- `RudderStack.AI.OpenAI` and `RudderStack.AI.Extensions.AI` depend on `RudderStack.AI` at exactly their own version, and on the provider package as a range with a tested floor: `OpenAI` from 2.6.0 up to but not including 3.0.0, `Microsoft.Extensions.AI` from 10.3.0 up to but not including 12.0.0. CI runs the tests against the floor and the newest tested version of each range (OpenAI 2.15.0, Microsoft.Extensions.AI 11.0.1).
+- `RudderAnalytics`: a range from 2.0.3, the tested floor, up to but not including 3.0.0. CI also tests 2.0.4. It is the only client the SDK drives, through the `IRudderAnalyticsClient` interface. A client that cannot do what the SDK asks reports `ErrorKind.ClientOutdated`.
+- `RudderStack.AI.OpenAI` and `RudderStack.AI.Extensions.AI` depend on `RudderStack.AI` at exactly their own version, and on the provider package as a range with a tested floor: `OpenAI` from 2.6.0 up to but not including 3.0.0, `Microsoft.Extensions.AI` from 10.3.0 up to but not including 12.0.0. CI runs the tests against the floor and the newest tested version of each range (OpenAI 2.15.0, Microsoft.Extensions.AI 11.1.0).
 - `RudderStack.AI.ModelContextProtocol` depends on core at exactly its own version and `ModelContextProtocol` from 2.0.0 up to but not including 3.0.0. CI also tests 2.4.1. Version 1.x bypasses outgoing filters for server requests, so native elicitation requires 2.x. The package requires the ASP.NET Core shared framework, including for stdio.
 - The SDK is not trim or Native AOT compatible: captured values are serialized with reflection-based `System.Text.Json`.
 
