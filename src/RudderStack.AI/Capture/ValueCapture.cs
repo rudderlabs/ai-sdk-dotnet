@@ -29,8 +29,8 @@ internal static partial class ValueCapture
     /// <summary>Container levels kept, counted from the captured value (or an app map) as level 1.</summary>
     internal const int MaxDepth = 64;
 
-    // Content capture's bound, as in every SDK: a graph of shared references can't take minutes. It is far past what
-    // fits in an event, so it never changes one that is sent.
+    // Content capture's bound, as in every SDK: a graph of shared references can't take minutes. Left-out cycle edges
+    // count too, so a map of mostly back-references can lose the values after them.
     private const int AppMapWorkLimit = CaptureBudget.MaxNodes;
 
     private static readonly FrozenSet<string> PayloadKeys = FrozenSet.ToFrozenSet(["data", "bytes", "base64", "b64_json"], StringComparer.Ordinal);
