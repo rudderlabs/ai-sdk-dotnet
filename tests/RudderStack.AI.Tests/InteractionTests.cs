@@ -776,6 +776,35 @@ public sealed class InteractionTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void RecordCall_FirstToken_BeforeTheStart_KeepsItsTwinsToken(bool spanFirst)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure();
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var manual = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            StartedAt = start.AddMilliseconds(-600),
+            FirstTokenAt = start.AddMilliseconds(-500),
+            EndedAt = start.AddMilliseconds(500),
+        };
+        var span = manual with { Integration = "tracing", FirstTokenAt = start.AddMilliseconds(200) };
+
+        LlmCall[] reports = spanFirst ? [span, manual] : [manual, span];
+        foreach (var call in reports) interaction.RecordCall(call);
+        interaction.End();
+
+        Assert.Equal(200L, (long?)recorder.Response()["time_to_first_token_ms"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void RecordCall_FirstToken_PastTheCallCap_MarksTheAnswerAtOnce(bool twin)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
