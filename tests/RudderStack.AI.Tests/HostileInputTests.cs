@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -105,6 +106,59 @@ public sealed class HostileInputTests : IDisposable
 
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
         Assert.NotNull(trimmed);
+    }
+
+    private static Dictionary<string, object?> Message(string role, string text) => new() { ["role"] = role, ["content"] = text };
+
+    [Fact]
+    public void InputTrimmer_LongHistory_DropsInLinearTime()
+    {
+        List<object?> messages = [Message("system", "be brief"), Message("system", "cite sources")];
+        messages.AddRange(Enumerable.Range(0, 160_000).Select(i => (object?)Message("user", i.ToString("D6", CultureInfo.InvariantCulture))));
+        // Equal-sized messages, so exactly `dropped` go: the last one takes `over` from 1 to below 0.
+        var size = JsonBytes.Of(messages[2]) + 1;
+        const int dropped = 159_700;
+        var clock = Stopwatch.StartNew();
+
+        var trimmed = InputTrimmer.Trim(messages, ((dropped - 1) * size) + 1);
+
+        // One RemoveAt per message took 2-3 s here; the linear drop takes under 100 ms.
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(500), $"took {clock.Elapsed}");
+        Assert.Equal(messages.Take(2).Concat(messages.Skip(2 + dropped)), trimmed);
+    }
+
+    // Trim's original drop loop, one RemoveAt per message: the reference the linear loop must match.
+    private static (List<object?> Kept, int Over) DropOneByOne(List<object?> messages, int over)
+    {
+        var kept = new List<object?>(messages);
+        var lead = kept.FindIndex(m => !(m is Dictionary<string, object?> d && d.GetValueOrDefault("role") is "system"));
+        var first = lead == -1 ? kept.Count : lead;
+        while (over > 0 && kept.Count > first + 1)
+        {
+            over -= JsonBytes.Of(kept[first]) + 1;
+            kept.RemoveAt(first);
+        }
+        return (kept, over);
+    }
+
+    [Theory]
+    [InlineData("system,system,user,assistant,user,assistant,user")]
+    [InlineData("user,assistant,user,assistant,user")]
+    [InlineData("system,user,system,assistant,user")]
+    [InlineData("system,system")]
+    [InlineData("user")]
+    public void InputTrimmer_DropsWhatOneAtATimeDropped(string roles)
+    {
+        var messages = roles.Split(',').Select((role, i) => (object?)Message(role, new string((char)('a' + i), (3 * i) + 1))).ToList();
+
+        for (var over = -1; over <= JsonBytes.Of(messages) + 1; over++)
+        {
+            var (kept, left) = DropOneByOne(messages, over);
+            // Trim drops nothing more from what the old loop kept, so its cuts show the bytes still over.
+            var want = JsonSerializer.Serialize(left <= 0 ? kept : InputTrimmer.Trim(kept, left));
+            var got = JsonSerializer.Serialize(InputTrimmer.Trim(messages, over));
+            Assert.True(want == got, $"over {over}: {got} != {want}");
+        }
     }
 
     [Theory]
