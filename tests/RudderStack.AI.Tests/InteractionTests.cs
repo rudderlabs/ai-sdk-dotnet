@@ -584,6 +584,49 @@ public sealed class InteractionTests : IDisposable
     }
 
     [Fact]
+    public void RecordCall_FirstToken_MarksTheAnswerEarliestWins()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure();
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", StartedAt = start.AddMilliseconds(100), FirstTokenAt = start.AddMilliseconds(500) });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", StartedAt = start.AddMilliseconds(50), FirstTokenAt = start.AddMilliseconds(300) });
+        interaction.End();
+
+        Assert.Equal(300, (long)recorder.Response()["time_to_first_token_ms"]!);
+    }
+
+    [Theory]
+    [InlineData(-500, null)] // before the interaction started
+    [InlineData(200, "rate_limit")] // a failed attempt's first token is not the answer's
+    public void RecordCall_FirstToken_IgnoredBeforeStartOrWhenFailed(int firstTokenMs, string? errorType)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ErrorType = errorType,
+            StartedAt = start.AddSeconds(-1),
+            FirstTokenAt = start.AddMilliseconds(firstTokenMs),
+        });
+        interaction.End();
+
+        Assert.NotNull(Assert.Single(recorder.Named("ai_llm_response_received"))["time_to_first_token_ms"]);
+        Assert.False(recorder.Response().ContainsKey("time_to_first_token_ms"));
+    }
+
+    [Fact]
     public void RecordCall_CallIndex_CountsAggregatedCallsAcrossPause()
     {
         var recorder = Captured.Configure(o => o.EmitLlmCalls = true);

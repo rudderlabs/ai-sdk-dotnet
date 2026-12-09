@@ -17,11 +17,12 @@ public static partial class EventNormalizer
     /// Keeps <c>event</c>, <c>userId</c>, <c>anonymousId</c>, <c>properties</c> and <c>context</c> (without
     /// <c>library</c> and <c>wrapperLibrary.name</c>/<c>version</c>); SDK-minted UUIDs become <c>$intN</c>/<c>$convN</c>
     /// in order of first appearance; measured durations become <c>"&lt;number&gt;"</c>; <c>call_index</c> is dropped
-    /// unless <paramref name="perCallContent"/>; <paramref name="exactCallTiming"/> keeps LLM call latency and TTFT.
+    /// unless <paramref name="perCallContent"/>; <paramref name="exactCallTiming"/> keeps LLM call latency and TTFT;
+    /// a non-empty <c>output_tool_calls</c> <c>id</c> becomes <c>"&lt;id&gt;"</c> unless <paramref name="exactToolCallIds"/>.
     /// Spans retain only their summary, with trace/span IDs symbolized in span emission order and shared with calls.
     /// </summary>
     public static IReadOnlyList<JsonObject> Normalize(
-        IEnumerable<RecordedTrack> events, bool perCallContent = false, bool exactCallTiming = false)
+        IEnumerable<RecordedTrack> events, bool perCallContent = false, bool exactCallTiming = false, bool exactToolCallIds = false)
     {
         ArgumentNullException.ThrowIfNull(events);
         var recorded = events.ToList();
@@ -100,6 +101,14 @@ public static partial class EventNormalizer
             }
             var llmCall = e.Event == "ai_llm_response_received";
             if (llmCall && !perCallContent) properties.Remove("call_index");
+            // Mock providers mint random tool-call IDs.
+            if (llmCall && !exactToolCallIds && properties["output_tool_calls"] is JsonArray toolCalls)
+            {
+                foreach (var call in toolCalls.OfType<JsonObject>())
+                {
+                    if (call["id"] is JsonValue id && id.TryGetValue<string>(out var text) && text.Length > 0) call["id"] = "<id>";
+                }
+            }
             foreach (var key in Measured)
             {
                 if (!(exactCallTiming && llmCall && key is "latency_ms" or "time_to_first_token_ms")) Measure(properties, key);

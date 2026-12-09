@@ -38,10 +38,19 @@ internal static class ChatMapping
         return result;
     }
 
-    /// <summary>The <c>{ name, arguments }</c> list of the tool calls a response asks for.</summary>
+    /// <summary>The <c>{ name, id, arguments }</c> list of the tool calls a response asks for.</summary>
     internal static JsonArray? ToolCalls(IReadOnlyList<FunctionCallContent> calls) => calls.Count == 0
         ? null
-        : new JsonArray([.. calls.Select(c => (JsonNode)new JsonObject { ["name"] = c.Name, ["arguments"] = Captured(c.Arguments) })]);
+        : new JsonArray([.. calls.Select(OutputCall)]);
+
+    // The id after name, before arguments: the order the capture budget counts them in.
+    private static JsonNode OutputCall(FunctionCallContent c)
+    {
+        var call = new JsonObject { ["name"] = c.Name };
+        if (!string.IsNullOrEmpty(c.CallId)) call["id"] = c.CallId;
+        call["arguments"] = Captured(c.Arguments);
+        return call;
+    }
 
     private static JsonObject? Part(AIContent content) => content switch
     {

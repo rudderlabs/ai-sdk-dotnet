@@ -377,6 +377,22 @@ public sealed class OpenAIWrapperTests : IDisposable
         Assert.Equal(1, (long)tool["error_count"]!);
     }
 
+    // The non-streamed paths; streams are covered by the conformance fixture's per_call_content_openai_*_stream_* cases.
+    [Theory]
+    [InlineData("chat/completions", "openai.chat", Request,
+        """{"id":"c1","model":"gpt-4.1-mini","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}""")]
+    [InlineData("responses", "openai.responses", """{"model":"gpt-4.1-mini","input":"hi"}""",
+        """{"id":"r1","model":"gpt-4.1-mini","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"q\":1}"}],"usage":{"input_tokens":10,"output_tokens":5}}""")]
+    public async Task OpenAI_OutputToolCall_CarriesItsCallId(string path, string route, string request, string reply)
+    {
+        RudderStackAI.Configure(o => o.CaptureContent = true);
+        rig.Script(route, Reply(reply));
+        await Interaction(async _ => await Post(rig.Options(), path, request));
+
+        var call = Assert.Single(await rig.EventsAsync("ai_llm_response_received"));
+        Assert.Equal("""[{"id":"call_1","name":"lookup","arguments":{"q":1}}]""", call["output_tool_calls"]!.ToJsonString());
+    }
+
     [Fact]
     public async Task OpenAI_FailedToolOutput_DeclaredEventCarriesApiError()
     {

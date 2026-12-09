@@ -122,7 +122,7 @@ One per answer, sent when the interaction ends or pauses.
 | `client_disconnected` | `true` when `EndOptions.ClientDisconnected` was set or the context's `Disconnected` returned true at the end. |
 | `primary_model`, `primary_provider` | The last successful call's, else the last call's. |
 | `latency_ms` | From `StartInteraction` (or the latest resume) to `End` or `Pause`. |
-| `time_to_first_token_ms` | From the same start to the first streamed token an integration saw; absent without a stream. |
+| `time_to_first_token_ms` | From the same start to the first streamed token an integration saw, or the earliest `FirstTokenAt` of a successful timed `RecordCall`; absent without a stream. |
 | `llm_call_count` | Sum of `CallCount` over recorded calls, failed ones included. |
 | `tool_call_count` | Tool calls the model made, de-duplicated by tool call ID, including provider-hosted tools. |
 | `finish_reason` | The last successful call's. |

@@ -603,6 +603,8 @@ public sealed partial class Interaction
             SpanId = input.SpanId,
             Span = input.Span,
         };
+        // A timed first token is the answer's too, as the wrappers mark it; a failed attempt's is not.
+        if (recorded.TimeToFirstTokenMs is not null && string.IsNullOrEmpty(input.ErrorType)) MarkFirstToken(input.FirstTokenAt);
 
         RecordedCall? retained;
         CallJoin join;

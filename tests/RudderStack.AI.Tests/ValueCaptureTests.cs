@@ -344,8 +344,8 @@ public sealed class ValueCaptureTests : IDisposable
         };
         var calls = new List<object?>
         {
-            new Dictionary<string, object?> { ["name"] = "lookup", ["arguments"] = """{"order":"A-1"}""" },
-            new Dictionary<string, object?> { ["name"] = "raw", ["arguments"] = "not json" },
+            new Dictionary<string, object?> { ["name"] = "lookup", ["id"] = "call_1", ["arguments"] = """{"order":"A-1"}""" },
+            new Dictionary<string, object?> { ["name"] = "raw", ["id"] = 7, ["arguments"] = "not json" },
             new Dictionary<string, object?> { ["name"] = "none" },
             new Dictionary<string, object?> { ["name"] = "" },
         };
@@ -360,7 +360,7 @@ public sealed class ValueCaptureTests : IDisposable
         Assert.Equal(2, content.InputMessages.Count);
         Assert.Equal(CallContent.MaxCodePoints, content.OutputText!.Length);
         Assert.Equal(
-            """[{"name":"lookup","arguments":{"order":"A-1"}},{"name":"raw","arguments":"not json"},{"name":"none"}]""",
+            """[{"id":"call_1","name":"lookup","arguments":{"order":"A-1"}},{"name":"raw","arguments":"not json"},{"name":"none"}]""",
             content.OutputToolCalls!.ToJsonString());
     }
 

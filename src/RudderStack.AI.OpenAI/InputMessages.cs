@@ -69,9 +69,11 @@ internal static partial class InputMessages
     }
 
     // The tool calls a response asked for, as output_tool_calls.
-    internal static JsonObject OutputCall(string name, object? arguments)
+    internal static JsonObject OutputCall(string? id, string name, object? arguments)
     {
         var call = new JsonObject { ["name"] = name };
+        // After name, before arguments: the order the capture budget counts them in.
+        if (id is { Length: > 0 }) call["id"] = id;
         if (arguments is not null) call["arguments"] = arguments is JsonElement e ? Json.Node(e) : JsonValue.Create(arguments.ToString());
         return call;
     }

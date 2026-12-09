@@ -715,4 +715,23 @@ public sealed class ChatClientTests : IDisposable
         Assert.Contains("\"id\"", sent);
         Assert.DoesNotContain(Convert.ToBase64String(bytes), sent);
     }
+
+    [Fact]
+    public async Task ChatClient_ResponseToolCall_CarriesItsCallId()
+    {
+        var recorder = Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = true;
+        });
+        using var llm = new MockLlmHandler();
+        llm.Script("openai.chat", ToolCallReply("c1", "call_1", "lookup_order", """{"order_id":"7"}"""));
+        var client = OpenAiOver(llm).AsBuilder().UseRudderStack().Build();
+
+        await RudderStackAI.RunInteractionAsync(new() { UserId = "u" }, _ => client.GetResponseAsync("hi", cancellationToken: Ct));
+
+        Assert.Equal(
+            """[{"id":"call_1","name":"lookup_order","arguments":{"order_id":"7"}}]""",
+            Assert.Single(recorder.Named("ai_llm_response_received"))["output_tool_calls"]!.ToJsonString());
+    }
 }

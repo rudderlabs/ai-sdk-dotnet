@@ -85,7 +85,7 @@ internal static class OpenAIExtract
         var calls = new JsonArray();
         foreach (var t in tools)
         {
-            if (t.Name is { Length: > 0 } name) calls.Add(InputMessages.OutputCall(name, t.Arguments));
+            if (t.Name is { Length: > 0 } name) calls.Add(InputMessages.OutputCall(t.Id, name, t.Arguments));
         }
         return calls;
     }

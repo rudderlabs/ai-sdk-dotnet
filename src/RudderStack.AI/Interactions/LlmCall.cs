@@ -90,7 +90,7 @@ public sealed record LlmCall
     /// <summary>The answer text, sent on the call event with content capture on.</summary>
     public string? OutputText { get; init; }
 
-    /// <summary>The tool calls the model asked for (<c>{ name, arguments }</c>), sent on the call event with content capture on.</summary>
+    /// <summary>The tool calls the model asked for (<c>{ id, name, arguments }</c>; <c>id</c> is the provider's tool-call ID), sent on the call event with content capture on.</summary>
     public object? OutputToolCalls { get; init; }
 
     // The request's messages as the provider sent them, for the classifier and evaluator (Node keepMessages); wins over
