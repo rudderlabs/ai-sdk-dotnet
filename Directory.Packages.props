@@ -11,7 +11,8 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="[4.0.1]" />
     <!-- Transport: a range with a tested floor (Global Constraints). -->
     <PackageVersion Include="RudderAnalytics" Version="[2.0.3, 3.0.0)" />
-    <PackageVersion Include="OpenAI" Version="[2.6.0, 3.0.0)" />
+    <!-- 2.1.0: the OpenAI that Azure.AI.OpenAI 2.1.0, its latest stable, is built against. -->
+    <PackageVersion Include="OpenAI" Version="[2.1.0, 3.0.0)" />
     <!-- ChatClientBuilder (UseRudderStack) lives in Microsoft.Extensions.AI; it brings the Abstractions. -->
     <PackageVersion Include="Microsoft.Extensions.AI" Version="[10.3.0, 12.0.0)" />
     <!-- Test-only, but a range: the adapter must match the Microsoft.Extensions.AI release under test (mixed majors fail at load time). -->
@@ -21,8 +22,8 @@
     <PackageVersion Include="ModelContextProtocol" Version="[2.0.0, 3.0.0)" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="[2.0.0, 3.0.0)" />
     <!-- Examples only (examples/): exact pins, latest stable. -->
-    <!-- The newest stable, 2.1.0, is built against OpenAI 2.1.0 and throws MissingMethodException next to the OpenAI 2.6+ that RudderStack.AI.OpenAI needs; the beta is the newest release that runs. -->
-    <PackageVersion Include="Azure.AI.OpenAI" Version="[2.9.0-beta.1]" />
+    <!-- Built against OpenAI 2.1.0, the OpenAI floor the example resolves; it throws MissingMethodException next to OpenAI 2.6+. -->
+    <PackageVersion Include="Azure.AI.OpenAI" Version="[2.1.0]" />
     <PackageVersion Include="Anthropic" Version="[13.18.0]" />
   </ItemGroup>
   <!--

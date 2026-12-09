@@ -2,6 +2,16 @@
   "version": 2,
   "dependencies": {
     "net8.0": {
+      "OpenAI": {
+        "type": "Direct",
+        "requested": "[2.6.0, 2.6.0]",
+        "resolved": "2.6.0",
+        "contentHash": "5hUnDrcAREi+UMnwzGEKKG6KHC+FUPcATPL0U3mz84F9wEa1E4EfCuZtv0poccvtRqYrUoie9l29I4GW6q5J0g==",
+        "dependencies": {
+          "System.ClientModel": "1.7.0",
+          "System.Net.ServerSentEvents": "9.0.9"
+        }
+      },
       "Humanizer.Core": {
         "type": "Transitive",
         "resolved": "2.14.1",
@@ -75,7 +85,7 @@
       "rudderstack.ai.openai": {
         "type": "Project",
         "dependencies": {
-          "OpenAI": "[2.6.0, 3.0.0)",
+          "OpenAI": "[2.1.0, 3.0.0)",
           "RudderAnalytics": "[2.0.3, 3.0.0)",
           "RudderStack.AI": "[0.0.0, )"
         }
@@ -95,16 +105,6 @@
         "contentHash": "QoEqdoAUgAkbzuFAiHySjGuh8lJs8L8DxkEDGJLEebtlZ6+EbEr0wmYlidErSS2ASNFOModueb83DLNIRLqshg==",
         "dependencies": {
           "JsonPointer.Net": "6.0.1"
-        }
-      },
-      "OpenAI": {
-        "type": "CentralTransitive",
-        "requested": "[2.6.0, 3.0.0)",
-        "resolved": "2.6.0",
-        "contentHash": "5hUnDrcAREi+UMnwzGEKKG6KHC+FUPcATPL0U3mz84F9wEa1E4EfCuZtv0poccvtRqYrUoie9l29I4GW6q5J0g==",
-        "dependencies": {
-          "System.ClientModel": "1.7.0",
-          "System.Net.ServerSentEvents": "9.0.9"
         }
       },
       "RudderAnalytics": {

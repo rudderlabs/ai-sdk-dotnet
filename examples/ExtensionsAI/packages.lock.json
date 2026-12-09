@@ -237,7 +237,7 @@
       },
       "OpenAI": {
         "type": "CentralTransitive",
-        "requested": "[2.6.0, 3.0.0)",
+        "requested": "[2.1.0, 3.0.0)",
         "resolved": "2.15.0",
         "contentHash": "04Lvp/guze35OdYsEcQY58SmSCBWCEDCGkiLiTQXDJy5L3d20n7I/zg94ry9hQ5c4dMDF1ASqlxD/IIMy47gFg==",
         "dependencies": {

@@ -6,6 +6,10 @@
     <NoWarn>$(NoWarn);OPENAI001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <!-- OpenAIResponseClient arrived after the package's OpenAI floor (2.1.0) and became ResponsesClient by 2.15.0. -->
+    <PackageReference Include="OpenAI" VersionOverride="[2.6.0]" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Shared/Examples.Shared.csproj" />
     <ProjectReference Include="../../src/RudderStack.AI.OpenAI/RudderStack.AI.OpenAI.csproj" />
   </ItemGroup>
