@@ -773,6 +773,29 @@ public sealed class InteractionTests : IDisposable
         Assert.False(answer.ContainsKey("time_to_first_token_ms"));
     }
 
+    [Fact]
+    public void RecordCall_FirstToken_OfACallThatEndsBeforeItStarts_IsNotTheAnswers()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Captured.Configure();
+        var start = clock.GetUtcNow();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            StartedAt = start.AddMilliseconds(90),
+            FirstTokenAt = start.AddMilliseconds(30),
+            EndedAt = start.AddMilliseconds(30),
+        });
+        interaction.End();
+
+        Assert.False(recorder.Response().ContainsKey("time_to_first_token_ms"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

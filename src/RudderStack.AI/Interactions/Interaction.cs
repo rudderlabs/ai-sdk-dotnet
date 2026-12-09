@@ -742,8 +742,10 @@ public sealed partial class Interaction
                 // A call recorded while paused belongs to the delivered segment, not the resumed one.
                 // The token stays with the call until the answer is built: a twin can still change the call's outcome.
                 // One before the segment start is not the answer's, and kept it would hide a twin's valid one.
+                // Nor is one before the call's own start, which is clamped when the call ends first.
                 if (!recordedWhilePaused && (match is null || CallAccounting.IsTwin(match, fromSpan)) &&
-                    recorded.TimeToFirstTokenMs is not null && input.ErrorType is null && input.FirstTokenAt >= segmentStart)
+                    recorded.TimeToFirstTokenMs is not null && input.ErrorType is null && input.FirstTokenAt >= segmentStart &&
+                    input.FirstTokenAt >= input.StartedAt)
                 {
                     recorded.AnswerFirstTokenAt = input.FirstTokenAt;
                 }
