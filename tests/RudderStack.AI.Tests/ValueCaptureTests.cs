@@ -130,10 +130,13 @@ public sealed class ValueCaptureTests : IDisposable
         var map = new Dictionary<string, object?> { ["skip"] = 0 };
         for (var i = 0; i <= CaptureBudget.MaxNodes; i++) map["k" + i] = i;
 
-        var sent = ValueCapture.AppMap(map, key => key != "skip");
+        var seen = 0;
+        var sent = ValueCapture.AppMap(map, key => { seen++; return key != "skip"; });
 
         Assert.Equal(CaptureBudget.MaxNodes, sent.Count);
         Assert.False(sent.ContainsKey("k" + CaptureBudget.MaxNodes));
+        // keep still sees the keys past the bound: MessageContext looks for an app sessionId among them all.
+        Assert.Equal(map.Count, seen);
     }
 
     // A ruled tool's result_size_bytes for a plain result.
