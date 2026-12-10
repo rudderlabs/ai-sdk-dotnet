@@ -18,6 +18,8 @@ concurrency:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
   DOTNET_NOLOGO: 'true'
+  # Outside the runner image's /usr/share/dotnet, so jobs run only on the .NET they set up.
+  DOTNET_INSTALL_DIR: '~/.dotnet'
 
 jobs:
   build:

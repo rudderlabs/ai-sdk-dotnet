@@ -16,6 +16,9 @@ permissions: {}
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
   DOTNET_NOLOGO: 'true'
+  # Outside the runner image's /usr/share/dotnet, so jobs run only on the .NET they set up
+  # (roll-forward would otherwise keep the net8.0 test apps on the preinstalled .NET 8).
+  DOTNET_INSTALL_DIR: '~/.dotnet'
   MIN_COVERAGE: 90
   ACTIONLINT_VERSION: '1.7.12'
   ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
