@@ -31,6 +31,8 @@ await RudderStackAI.RunInteractionAsync(
 
 Levels, most general first: `Configure`, then the interaction or task. Interactions and tasks resolve their policy when they start. Masking and length caps always apply.
 
+**Media URLs.** A `uri` part of `input_messages` (an image or file given by URL) is sent without its query string and fragment, as span URL attributes are: a presigned URL (`X-Amz-Signature`, an Azure SAS `sig`) carries a short-lived credential there. This holds for every integration and for the messages you pass to `RecordCall`; a `data:` URI part becomes a `blob` part without the bytes. A URL inside text, tool arguments or results, or other span content the SDK does not build as parts (such as another instrumentation's attributes) is sent as written, masked.
+
 ## Masking
 
 Captured text and `intent_summary` are masked first:

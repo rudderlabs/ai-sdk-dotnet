@@ -57,7 +57,8 @@ internal static class CallContent
         return messages;
     }
 
-    // A blob loses its content; a data: URI part becomes a blob with its mime_type, else the URI's media type.
+    // A blob loses its content; a data: URI part becomes a blob with its mime_type, else the URI's media type;
+    // any other URI loses its query string and fragment.
     private static void InlineFree(JsonObject part)
     {
         var type = AsString(part["type"]);
@@ -66,7 +67,12 @@ internal static class CallContent
             part.Remove("content");
             return;
         }
-        if (type != "uri" || AsString(part["uri"]) is not { } uri || !uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+        if (type != "uri" || AsString(part["uri"]) is not { } uri) return;
+        if (!uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            part["uri"] = SpanContentKeys.WithoutQuery(uri);
+            return;
+        }
         part.Remove("uri");
         part["type"] = "blob";
         if (!string.IsNullOrEmpty(AsString(part["mime_type"]))) return;

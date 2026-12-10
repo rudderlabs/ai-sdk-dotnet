@@ -939,6 +939,43 @@ public sealed class InteractionTests : IDisposable
         Assert.Equal("wrote to [email]", (string?)call["output_text"]);
     }
 
+    // Presigned media URLs carry credentials in the query string: uri parts are sent without it and the fragment, as span URL attributes are.
+    [Fact]
+    public void CallContent_UriParts_LoseQueryStringAndFragment()
+    {
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = CaptureContentPolicy.All;
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            InputMessages = JsonNode.Parse("""
+                [{"role":"user","parts":[
+                  {"type":"uri","modality":"image","uri":"https://bucket.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"},
+                  {"type":"uri","modality":"document","uri":"https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2","mime_type":"application/pdf"},
+                  {"type":"uri","modality":"video","uri":"gs://b/v.mp4#t=10"},
+                  {"type":"uri","modality":"image","uri":"DATA:image/png;base64,SECRETSIG"}]}]
+                """),
+        });
+        interaction.End();
+
+        var sent = string.Join(",", recorder.Tracks.Select(t => t.ToJsonString()));
+        foreach (var leaked in new[] { "SECRET", "X-Amz", "sig=" }) Assert.DoesNotContain(leaked, sent, StringComparison.Ordinal);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""
+            [{"role":"user","parts":[
+              {"type":"uri","modality":"image","uri":"https://bucket.s3.amazonaws.com/a.png"},
+              {"type":"uri","modality":"document","uri":"https://acct.blob.core.windows.net/c/doc.pdf","mime_type":"application/pdf"},
+              {"type":"uri","modality":"video","uri":"gs://b/v.mp4"},
+              {"type":"blob","modality":"image","mime_type":"image/png"}]}]
+            """), call["input_messages"]), call["input_messages"]!.ToJsonString());
+    }
+
     [Fact]
     public void CallContent_MaskingWithholds_FieldDropped()
     {

@@ -177,11 +177,10 @@ internal static partial class SpanContentKeys
         return kept.Count > 0 ? kept : null;
     }
 
-    private static string? SafeUrl(string key, string value)
-    {
-        var cut = key == "url.path" ? -1 : value.AsSpan().IndexOfAny('?', '#');
-        return Mask(cut < 0 ? value : value[..cut]);
-    }
+    private static string? SafeUrl(string key, string value) => Mask(key == "url.path" ? value : WithoutQuery(value));
+
+    // A URL without its query string and fragment: presigned URLs carry credentials there. Captured media URIs are cut the same way.
+    internal static string WithoutQuery(string url) => url.AsSpan().IndexOfAny('?', '#') is var cut and >= 0 ? url[..cut] : url;
 
     private static bool Is(IReadOnlyDictionary<string, JsonNode?> attributes, string key, string expected) =>
         attributes.TryGetValue(key, out var v) && v is JsonValue value && value.TryGetValue<string>(out var s) && s == expected;
