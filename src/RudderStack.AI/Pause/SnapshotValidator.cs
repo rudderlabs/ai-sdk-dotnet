@@ -141,6 +141,9 @@ internal static class SnapshotContext
     /// </summary>
     internal static IReadOnlyDictionary<string, object?>? Merge(JsonObject snapshot, IReadOnlyDictionary<string, object?>? live)
     {
+        // An inherited run's context: the snapshot fills the app's map, and the run's cookie session stays outside it, so
+        // each event still adds it after the walk.
+        if (live is SessionContext inherited) return new SessionContext(Merge(snapshot, inherited.App), inherited.SessionId);
         if (snapshot["context"] is not JsonObject stored) return live;
         var kept = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var (key, value) in stored)

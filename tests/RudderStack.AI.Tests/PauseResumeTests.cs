@@ -810,6 +810,24 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void Restore_InAResumedRunsScope_KeepsTheInheritedCookieSession()
+    {
+        var recorder = Configure();
+        var outerSnapshot = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        var inner = RudderStackAI.StartInteraction(new() { UserId = "u", Context = new Dictionary<string, object?> { ["c"] = 1 } }).Pause()!;
+        // The outer run's live map fails after its entries, before the cookie session a merged view would yield last.
+        var outer = RudderStackAI.StartInteraction(new() { Resume = outerSnapshot, Context = new FailsAfter(new() { ["a"] = 1 }) });
+        Interaction restored;
+        using (outer.Activate()) restored = RudderStackAI.StartInteraction(new() { Resume = inner });
+        restored.End();
+
+        var end = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received" && (string?)t["properties"]!["interaction_id"] == restored.Id);
+        var sent = (JsonObject)end["context"]!;
+        Assert.Equal(1, (long)sent["a"]!);
+        Assert.Equal(1700000000000, (long)sent["sessionId"]!);
+    }
+
+    [Fact]
     public void Restore_LongSpanSourceChain_DoesNotOverflowTheStack()
     {
         var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
