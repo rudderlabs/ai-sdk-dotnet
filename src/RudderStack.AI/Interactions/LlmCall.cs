@@ -2,7 +2,7 @@ namespace RudderStack.AI;
 
 /// <summary>
 /// One model call (or <see cref="CallCount"/> aggregated calls) for <see cref="Interaction.RecordCall"/>. Negative token
-/// counts count as 0; reasoning tokens never exceed output tokens, which already hold them.
+/// counts count as 0; reasoning tokens never exceed output tokens, which already hold them, unless output is 0 (unknown).
 /// </summary>
 public sealed record LlmCall
 {
