@@ -575,7 +575,8 @@ public sealed partial class Interaction
             ErrorCount = (int)Math.Min(InteractionState.Count(input.ErrorCount ?? (input.ErrorType is not null ? callCount : 0)), callCount),
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
-            ReasoningTokens = input.ReasoningTokens is { } r ? Math.Min(InteractionState.Count(r), outputTokens) : null,
+            // Never more than output, which already holds it, unless output is 0: a call with reasoning has output, so 0 means its total is unknown.
+            ReasoningTokens = input.ReasoningTokens is { } r ? (outputTokens > 0 ? Math.Min(InteractionState.Count(r), outputTokens) : InteractionState.Count(r)) : null,
             CachedInputTokens = cachedTokens,
             CacheWriteTokens = writeTokens,
             CacheWrite1hTokens = write1hTokens,
