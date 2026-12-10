@@ -13,28 +13,35 @@ internal static class MessageContext
 
     /// <summary>
     /// The app's context with the cookie session as <c>sessionId</c> unless the app's map has that key. The key is looked
-    /// up by key before the walk, so a <c>sessionId</c> the copy drops, or never reaches because an entry before it fails,
-    /// still hides the cookie session. <paramref name="report"/> is the event's shared capture report. Never throws.
+    /// up by key alone, so a <c>sessionId</c> the walk drops, or never reaches because an entry before it fails, still hides
+    /// the cookie session. <paramref name="report"/> is the event's shared capture report. Never throws.
     /// </summary>
     internal static JsonObject? Build(IReadOnlyDictionary<string, object?>? app, long? sessionId, CaptureReport? report = null)
     {
         // The interaction's cookie session goes after the app's own walk, so the app's bound never cuts it.
         if (app is SessionContext withSession) return Build(withSession.App, withSession.SessionId, report);
-        var appSession = false;
+        if (app is null) return SessionOnly(sessionId);
+        var hidden = sessionId is not null && SetsSession(app);
+        // The app's map itself is the walk's root, so a value that refers back to it is a cycle.
+        var output = ValueCapture.AppMap(app, report: report);
+        if (sessionId is { } id && !hidden) output[SessionIdKey] = id;
+        return output;
+    }
+
+    /// <summary>
+    /// Whether the app's map sets <c>sessionId</c>, looked up by key alone. A lookup that fails counts as set, so the cookie
+    /// session never goes out over a key the app may hold.
+    /// </summary>
+    internal static bool SetsSession(IReadOnlyDictionary<string, object?>? app)
+    {
         try
         {
-            if (app is null) return SessionOnly(sessionId);
-            appSession = app.ContainsKey(SessionIdKey);
-            // The app's map itself is the walk's root, so a value that refers back to it is a cycle.
-            var output = ValueCapture.AppMap(app, report: report);
-            if (sessionId is { } id && !appSession) output[SessionIdKey] = id;
-            return output;
+            return app?.ContainsKey(SessionIdKey) == true;
         }
         catch (Exception ex)
         {
-            // The app's map itself could not be read: nothing of it is sent.
             ErrorReporter.Report(ErrorKind.Internal, "context", ex);
-            return appSession ? null : SessionOnly(sessionId);
+            return true;
         }
     }
 
@@ -81,5 +88,5 @@ internal sealed class SessionContext(IReadOnlyDictionary<string, object?>? app, 
 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 
-    private bool AppSession => app?.ContainsKey(MessageContext.SessionIdKey) == true;
+    private bool AppSession => MessageContext.SetsSession(app);
 }

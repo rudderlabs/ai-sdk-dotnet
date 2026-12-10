@@ -11,6 +11,9 @@ internal sealed class CaptureBudget(int total = CaptureBudget.MaxNodes)
 
     private int left = total - 1;
 
+    /// <summary>Whether no value is left: a walk stops before it reads another.</summary>
+    internal bool Spent => left <= 0;
+
     /// <summary>Whether the budget refused a value.</summary>
     internal bool Cut { get; private set; }
 

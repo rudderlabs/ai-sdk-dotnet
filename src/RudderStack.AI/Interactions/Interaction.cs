@@ -1273,19 +1273,8 @@ public sealed partial class Interaction
     }
 
     // The app's context with the cookie session the interaction read (Node's #context), unless the app set one.
-    private static IReadOnlyDictionary<string, object?>? WithSession(IReadOnlyDictionary<string, object?>? app, long? sessionId)
-    {
-        try
-        {
-            if (sessionId is not { } id || app?.ContainsKey(MessageContext.SessionIdKey) == true) return app;
-            return new SessionContext(app, id);
-        }
-        catch (Exception ex)
-        {
-            ErrorReporter.Report(ErrorKind.Internal, "context", ex);
-            return app;
-        }
-    }
+    private static IReadOnlyDictionary<string, object?>? WithSession(IReadOnlyDictionary<string, object?>? app, long? sessionId) =>
+        sessionId is not { } id || MessageContext.SetsSession(app) ? app : new SessionContext(app, id);
 
     internal static string? SurfaceOf(string? value)
     {

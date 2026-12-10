@@ -135,8 +135,30 @@ public sealed class ValueCaptureTests : IDisposable
 
         Assert.Equal(CaptureBudget.MaxNodes, sent.Count);
         Assert.False(sent.ContainsKey("k" + CaptureBudget.MaxNodes));
-        // keep still sees the keys past the bound: MessageContext looks for an app sessionId among them all.
-        Assert.Equal(map.Count, seen);
+        // The walk stops at the bound: no key past it is read.
+        Assert.Equal(CaptureBudget.MaxNodes + 1, seen);
+    }
+
+    [Fact]
+    public void AppMap_NestedValueSpendsTheBound_ReadsNoFurtherEntry()
+    {
+        var read = 0;
+        IEnumerable<KeyValuePair<string, object?>> Entries()
+        {
+            read++;
+            yield return new("list", Enumerable.Range(0, CaptureBudget.MaxNodes).Cast<object?>().ToList());
+            // Keys keep rejects are free, but none past a spent bound is read.
+            for (var i = 0; i < 10; i++)
+            {
+                read++;
+                yield return new("rejected" + i, i);
+            }
+        }
+
+        var sent = ValueCapture.AppMap(Entries(), key => !key.StartsWith("rejected", StringComparison.Ordinal));
+
+        Assert.True(sent.ContainsKey("list"));
+        Assert.Equal(1, read);
     }
 
     // A ruled tool's result_size_bytes for a plain result.
