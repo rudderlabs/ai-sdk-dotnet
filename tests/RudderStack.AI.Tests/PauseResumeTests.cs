@@ -629,6 +629,21 @@ public sealed class PauseResumeTests : IDisposable
     // Snapshot JSON
 
     [Fact]
+    public void Resume_LiveContextFailingAtAnEntry_KeepsTheRunAndTheEntriesBefore()
+    {
+        var recorder = Configure();
+        var paused = RudderStackAI.StartInteraction(new() { UserId = "u", Context = new Dictionary<string, object?> { ["stored"] = "s" } }).Pause()!;
+        var live = new FailsAfter(new() { ["a"] = 1, ["b"] = 2 });
+        var restored = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        restored.End();
+
+        var end = Assert.Single(recorder.Tracks, t => (string?)t["event"] == "ai_response_received" && (string?)t["properties"]!["response_status"] == "success");
+        var context = (JsonObject)end["context"]!;
+        Assert.Equal(1, (long)context["a"]!);
+        Assert.Equal(2, (long)context["b"]!);
+    }
+
+    [Fact]
     public void Snapshot_RoundTripJson()
     {
         var recorder = Configure(o =>
@@ -1048,6 +1063,25 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     private static Interaction Restore(JsonNode snapshot) => RudderStackAI.StartInteraction(new() { Resume = Parse(snapshot) });
+
+    // An app map whose enumeration fails after its entries, as a lazy one reading a failing value would.
+    private sealed class FailsAfter(Dictionary<string, object?> entries) : IReadOnlyDictionary<string, object?>
+    {
+        public object? this[string key] => entries[key];
+        public IEnumerable<string> Keys => entries.Keys;
+        public IEnumerable<object?> Values => entries.Values;
+        public int Count => entries.Count + 1;
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) => entries.TryGetValue(key, out value);
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            foreach (var entry in entries) yield return entry;
+            throw new InvalidOperationException("read past the entries");
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     private HookedRecorder Configure(Action<AIOptions>? configure = null) => Configure(null, configure);
 
