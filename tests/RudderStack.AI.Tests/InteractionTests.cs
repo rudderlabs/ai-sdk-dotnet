@@ -939,7 +939,8 @@ public sealed class InteractionTests : IDisposable
         Assert.Equal("wrote to [email]", (string?)call["output_text"]);
     }
 
-    // Presigned media URLs carry credentials in the query string: uri parts are sent without it and the fragment, as span URL attributes are.
+    // Presigned media URLs carry credentials in the query string: uri parts are sent without it and the fragment. The cut
+    // follows masking, so a masked value that spans the ? stays masked.
     [Fact]
     public void CallContent_UriParts_LoseQueryStringAndFragment()
     {
@@ -959,7 +960,9 @@ public sealed class InteractionTests : IDisposable
                   {"type":"uri","modality":"image","uri":"https://bucket.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=SECRETCRED&X-Amz-Signature=SECRETSIG"},
                   {"type":"uri","modality":"document","uri":"https://acct.blob.core.windows.net/c/doc.pdf?sv=2025-01-05&sp=r&sig=SECRETSIG#page=2","mime_type":"application/pdf"},
                   {"type":"uri","modality":"video","uri":"gs://b/v.mp4#t=10"},
-                  {"type":"uri","modality":"image","uri":"DATA:image/png;base64,SECRETSIG"}]}]
+                  {"type":"uri","modality":"image","uri":"DATA:image/png;base64,SECRETSIG"},
+                  {"type":"uri","modality":"image","uri":"https://u:pa?ss@h/a.png"},
+                  {"type":"uri","modality":"image","uri":"https://example.com/password=abc?x"}]}]
                 """),
         });
         interaction.End();
@@ -972,7 +975,9 @@ public sealed class InteractionTests : IDisposable
               {"type":"uri","modality":"image","uri":"https://bucket.s3.amazonaws.com/a.png"},
               {"type":"uri","modality":"document","uri":"https://acct.blob.core.windows.net/c/doc.pdf","mime_type":"application/pdf"},
               {"type":"uri","modality":"video","uri":"gs://b/v.mp4"},
-              {"type":"blob","modality":"image","mime_type":"image/png"}]}]
+              {"type":"blob","modality":"image","mime_type":"image/png"},
+              {"type":"uri","modality":"image","uri":"https://u:[secret]@h/a.png"},
+              {"type":"uri","modality":"image","uri":"https://example.com/password=[secret]"}]}]
             """), call["input_messages"]), call["input_messages"]!.ToJsonString());
     }
 

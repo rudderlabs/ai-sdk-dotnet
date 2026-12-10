@@ -166,12 +166,30 @@ internal static class EventBuilder
     internal static CallContentFields? MaskContent(CallContentFields? content)
     {
         if (content is null) return null;
-        var messages = content.InputMessages is { } m && MaskStrings(m) ? m : null;
+        var messages = content.InputMessages is { } m && MaskStrings(m) ? WithoutUriQueries(m) : null;
         var text = content.OutputText is { } t ? Mask(t) : null;
         var calls = content.OutputToolCalls is { } c && MaskStrings(c) ? c : null;
         return messages is null && text is null && calls is null
             ? null
             : new CallContentFields(messages, messages is not null && content.InputTruncated, text, calls);
+    }
+
+    // Each uri part's URL cut at its query string and fragment, after masking, so a masked value that spans the ? or # stays masked.
+    private static JsonArray WithoutUriQueries(JsonArray messages)
+    {
+        foreach (var message in messages)
+        {
+            if (message is not JsonObject { } m || m["parts"] is not JsonArray parts) continue;
+            foreach (var part in parts)
+            {
+                if (part is JsonObject p && p["type"] is JsonValue t && t.TryGetValue<string>(out var type) && type == "uri"
+                    && p["uri"] is JsonValue u && u.TryGetValue<string>(out var uri))
+                {
+                    p["uri"] = SpanContentKeys.WithoutQuery(uri);
+                }
+            }
+        }
+        return messages;
     }
 
     // False when masking withholds one string (the whole field is left out).
