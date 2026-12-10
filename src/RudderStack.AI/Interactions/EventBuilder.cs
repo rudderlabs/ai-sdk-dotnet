@@ -83,7 +83,7 @@ internal static class EventBuilder
 
     /// <summary>
     /// Custom properties the app passed: SDK-owned names (<paramref name="reserved"/>, then <paramref name="sdk"/>) are
-    /// ignored, content names need their capture, and values are copied as app maps are (cycles and depth only).
+    /// ignored, content names need their capture, and values are copied as app maps are (cycles, depth, value bound).
     /// </summary>
     internal static JsonObject Custom(
         IReadOnlyDictionary<string, object?>? extra, ResolvedCapture capture, FrozenSet<string> reserved, JsonObject? sdk, CaptureReport report)

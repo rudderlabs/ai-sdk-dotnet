@@ -103,6 +103,42 @@ public sealed class ValueCaptureTests : IDisposable
         }
     }
 
+    // Each level references the next twice and the leaf is cyclic: 2^30 places, so only the value bound keeps it fast.
+    [Fact]
+    public void AppMap_SharedGraph_ReturnsQuickly()
+    {
+        var leaf = new Dictionary<string, object?> { ["x"] = 1 };
+        leaf["self"] = leaf;
+        object level = leaf;
+        for (var k = 0; k < 30; k++) level = new Dictionary<string, object?> { ["a"] = level, ["b"] = level };
+        var app = new Dictionary<string, object?> { ["keep"] = "x", ["graph"] = level };
+        var recorder = Captured.Configure(o => o.EmitLlmCalls = true);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u", Context = app });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m" });
+        interaction.End(new EndOptions { ExtraProperties = app });
+
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(5));
+        Assert.Equal(["ai_user_prompt_created", "ai_llm_response_received", "ai_response_received"], recorder.Tracks.Select(t => (string?)t["event"]));
+    }
+
+    // The map's own values count, entries keep rejects do not, and the map itself is not one of the values.
+    [Fact]
+    public void AppMap_OverMaxNodes_KeepsMaxNodesValues()
+    {
+        var map = new Dictionary<string, object?> { ["skip"] = 0 };
+        for (var i = 0; i <= CaptureBudget.MaxNodes; i++) map["k" + i] = i;
+
+        var seen = 0;
+        var sent = ValueCapture.AppMap(map, key => { seen++; return key != "skip"; });
+
+        Assert.Equal(CaptureBudget.MaxNodes, sent.Count);
+        Assert.False(sent.ContainsKey("k" + CaptureBudget.MaxNodes));
+        // keep still sees the keys past the bound: MessageContext looks for an app sessionId among them all.
+        Assert.Equal(map.Count, seen);
+    }
+
     // A ruled tool's result_size_bytes for a plain result.
     private static long ToolResultSize(object? result)
     {

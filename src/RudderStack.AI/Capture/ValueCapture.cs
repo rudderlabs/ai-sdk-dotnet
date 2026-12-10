@@ -29,9 +29,9 @@ internal static partial class ValueCapture
     /// <summary>Container levels kept, counted from the captured value (or an app map) as level 1.</summary>
     internal const int MaxDepth = 64;
 
-    // App maps have no node budget; this only stops a generated or shared graph from hanging the caller. It is far past
-    // what fits in an event, so it never changes one that is sent.
-    private const int AppMapWorkLimit = 64 * CaptureBudget.MaxNodes;
+    // Content capture's bound, as in every SDK: a graph of shared references can't take minutes. Left-out cycle edges
+    // count too, so a map of mostly back-references can lose the values after them.
+    private const int AppMapWorkLimit = CaptureBudget.MaxNodes;
 
     private static readonly FrozenSet<string> PayloadKeys = FrozenSet.ToFrozenSet(["data", "bytes", "base64", "b64_json"], StringComparer.Ordinal);
     private static readonly FrozenSet<string> MediaKeys =
@@ -97,8 +97,9 @@ internal static partial class ValueCapture
 
     /// <summary>
     /// A map the app passes (context, custom properties): each entry whose key <paramref name="keep"/> accepts, read only
-    /// then, walked with the map as level 1. Only cycles and depth apply: no node budget, no binary stripping. App
-    /// serializers run at most once per object per <paramref name="report"/> (a new report when null), as in content.
+    /// then, walked with the map as level 1. Cycles and depth apply, and at most <see cref="CaptureBudget.MaxNodes"/>
+    /// values are kept, the map's own values included; no binary stripping. App serializers run at most once per object
+    /// per <paramref name="report"/> (a new report when null), as in content.
     /// </summary>
     internal static JsonObject AppMap(IEnumerable<KeyValuePair<string, object?>>? map, Func<string, bool>? keep = null, CaptureReport? report = null)
     {
@@ -106,11 +107,14 @@ internal static partial class ValueCapture
         if (map is null) return result;
         try
         {
-            var walker = new Walker(report ?? new CaptureReport(), new CaptureBudget(AppMapWorkLimit), content: false);
+            // One more: a budget counts its root, and the map itself is not one of the values.
+            var budget = new CaptureBudget(AppMapWorkLimit + 1);
+            var walker = new Walker(report ?? new CaptureReport(), budget, content: false);
             walker.Enter(map);
             foreach (var (key, value) in map)
             {
-                if (keep is not null && !keep(key)) continue;
+                // keep sees every key, even past the bound: MessageContext looks for sessionId among them all.
+                if ((keep is not null && !keep(key)) || !budget.Take()) continue;
                 var entry = walker.Walk(value, 1);
                 if (entry.Outcome == Outcome.Kept) result[key] = entry.Node;
             }
