@@ -98,7 +98,7 @@ Tool arguments, results, resource contents, prompt text and elicitation answers 
 Opt-in options:
 
 - `RequestContext = new() { Enabled = true, Intents = ["lookup"] }` adds optional `request_context` to copied tool schemas and strips it before invocation. A native argument with that name is preserved.
-- `FeedbackRequests = new() { Capabilities = ["bulk_export"] }` adds `submit_feedback`, emitting `mcp_feedback_submitted`. A server's native tool wins. Invalid feedback is refused without an event. The deprecated `CapabilityRequests` adds `request_capability` instead; the two options cannot coexist.
+- `FeedbackRequests = new() { Capabilities = ["bulk_export"] }` adds `submit_feedback`, emitting `mcp_feedback_submitted`. A server's native tool wins. Invalid feedback is refused without an event. The deprecated `CapabilityRequests` adds `request_capability` instead; the two options cannot coexist. The package answers these tools in its incoming message filter, so request filters, authorization filters included, never run for them: require authentication on the MCP endpoint itself, for example `app.MapMcp("/mcp").RequireAuthorization()`.
 - `EventRules = new Dictionary<string, ToolEventRule> { ["create_record"] = new("record_created") }` declares an event. `When` and `Properties` receive original arguments and the structured result, otherwise parsed text. Use `When` to exclude successful no-op writes. SDK-owned properties cannot be overridden.
 - `McpEvents = true` enables the draft `TrackMcpEventSubscription` and `WrapMcpEventSender` helpers for your subscription handler and webhook sender. They record identities, IDs, names, timings, statuses and sizes, never payloads. They do not track resource subscriptions.
 

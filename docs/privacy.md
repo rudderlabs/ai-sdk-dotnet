@@ -78,4 +78,4 @@ A `PausedInteraction` snapshot (`ToJson()`) can hold the prompt and output text 
 
 ## Cookies
 
-Reading the RudderStack cookies (`rl_anonymous_id`, `rl_user_id`, `rl_session`) is on by default. Turn it off with `IdentityFromCookies = false`, globally or per interaction. Cookies and the `Cookie` header carry credentials; the SDK does not log or send them.
+Reading the RudderStack cookies (`rl_anonymous_id`, `rl_user_id`, `rl_session`) is on by default. Turn it off with `IdentityFromCookies = false`, globally or per interaction. Cookies and the `Cookie` header carry credentials; the SDK does not log or send them. The `rl_*` values are client-supplied and unverified: use them to attribute events, never to authorize a request.
