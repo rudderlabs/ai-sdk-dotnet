@@ -76,7 +76,7 @@ internal static class CallContent
         if (mime.Length > 0) part["mime_type"] = mime;
     }
 
-    // { name, arguments? } for each call with a name; JSON text arguments are parsed. One budget for the field.
+    // { id?, name, arguments? } for each call with a name; JSON text arguments are parsed. One budget for the field.
     private static JsonArray? ToolCalls(object? field, CaptureReport report)
     {
         var budget = new CaptureBudget();
@@ -85,7 +85,9 @@ internal static class CallContent
         foreach (var item in captured)
         {
             if (item is not JsonObject t || AsString(t["name"]) is not { Length: > 0 } name) continue;
-            var call = new JsonObject { ["name"] = name };
+            var call = new JsonObject();
+            if (AsString(t["id"]) is { Length: > 0 } id) call["id"] = id;
+            call["name"] = name;
             if (t.TryGetPropertyValue("arguments", out var arguments))
             {
                 // JSON text is sent parsed ("null" as null), cut to the levels arguments keep; other text as is.

@@ -81,7 +81,11 @@ public sealed record LlmCall
     /// <summary>When the call ended; now when unset.</summary>
     public DateTimeOffset? EndedAt { get; init; }
 
-    /// <summary>When the first streamed output arrived; sets <c>time_to_first_token_ms</c>.</summary>
+    /// <summary>
+    /// When the first streamed output arrived; sets the call's <c>time_to_first_token_ms</c>. With
+    /// <see cref="StartedAt"/> set and the token within the call, a successful call's also marks the
+    /// answer's first token (earliest wins).
+    /// </summary>
     public DateTimeOffset? FirstTokenAt { get; init; }
 
     /// <summary>The request's messages (GenAI <c>{ role, parts }</c>), sent on the call event with content capture on.</summary>
@@ -90,7 +94,7 @@ public sealed record LlmCall
     /// <summary>The answer text, sent on the call event with content capture on.</summary>
     public string? OutputText { get; init; }
 
-    /// <summary>The tool calls the model asked for (<c>{ name, arguments }</c>), sent on the call event with content capture on.</summary>
+    /// <summary>The tool calls the model asked for (<c>{ id, name, arguments }</c>; <c>id</c> is the provider's tool-call ID), sent on the call event with content capture on.</summary>
     public object? OutputToolCalls { get; init; }
 
     // The request's messages as the provider sent them, for the classifier and evaluator (Node keepMessages); wins over

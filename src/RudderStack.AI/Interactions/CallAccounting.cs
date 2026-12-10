@@ -57,6 +57,9 @@ internal sealed class RecordedCall
 
     internal double? TimeToFirstTokenMs { get; set; }
 
+    // The first token this call offers the answer; it counts only while the merged call is a success.
+    internal DateTimeOffset? AnswerFirstTokenAt { get; set; }
+
     // The call's output text for the answer a span stands for; null once its call is filtered out.
     internal string? AnswerText { get; set; }
 
@@ -575,6 +578,7 @@ internal sealed class CallAccounting
         kept.Byok ??= later.Byok;
         kept.LatencyMs ??= later.LatencyMs;
         kept.TimeToFirstTokenMs ??= later.TimeToFirstTokenMs;
+        if (kept.AnswerFirstTokenAt is null || later.AnswerFirstTokenAt < kept.AnswerFirstTokenAt) kept.AnswerFirstTokenAt = later.AnswerFirstTokenAt;
     }
 
     /// <summary>Adds <paramref name="call"/> to a folded group (Node <c>foldCall</c>): totals summed; cost and fees known only when every call's is.</summary>

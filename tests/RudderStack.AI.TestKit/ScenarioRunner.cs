@@ -60,7 +60,7 @@ public sealed class ScenarioRunner(OpRegistry ops)
         if (json.TryGetProperty("steps", out var steps)) await context.RunStepsAsync(steps).ConfigureAwait(false);
 
         var events = context.Events;
-        var actual = new JsonArray([.. EventNormalizer.Normalize(events, Flag(json, "per_call_content"), Flag(json, "exact_call_timing"))]);
+        var actual = new JsonArray([.. EventNormalizer.Normalize(events, Flag(json, "per_call_content"), Flag(json, "exact_call_timing"), Flag(json, "exact_tool_call_ids"))]);
         using var actualDocument = JsonDocument.Parse(actual.ToJsonString());
 
         var problems = new List<string>();
