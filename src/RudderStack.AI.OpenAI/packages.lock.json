@@ -70,19 +70,20 @@
           "System.Runtime.CompilerServices.Unsafe": "6.0.0"
         }
       },
+      "rudderstack.ai": {
+        "type": "Project",
+        "dependencies": {
+          "RudderAnalytics": "[2.0.3, 3.0.0)"
+        }
+      },
       "System.Text.Json": {
-        "type": "Transitive",
+        "type": "CentralTransitive",
+        "requested": "[10.0.16, )",
         "resolved": "6.0.10",
         "contentHash": "NSB0kDipxn2ychp88NXWfFRFlmi1bst/xynOutbnpEfRCT9JZkZ7KOmF/I/hNKo2dILiMGnqblm+j1sggdLB9g==",
         "dependencies": {
           "System.Runtime.CompilerServices.Unsafe": "6.0.0",
           "System.Text.Encodings.Web": "6.0.0"
-        }
-      },
-      "rudderstack.ai": {
-        "type": "Project",
-        "dependencies": {
-          "RudderAnalytics": "[2.0.3, 3.0.0)"
         }
       }
     }
