@@ -182,7 +182,7 @@ Built from the same de-duplicated calls as `tool_call_count`. A flat `mcp__serve
 
 Only with `EmitLlmCalls`: one per recorded call, with `provider`, `model`, the token counts, `service_tier`, `cost_usd`, `response_id`, `finish_reason`, `call_index` (1-based, across pauses) and when known `agent_name`, `requested_model`, `reasoning_tokens`, `cache_write_1h_tokens`, `server_tool_*` and `error_type`. Totals belong on `ai_response_received`; do not add these to it.
 
-With content capture for `LlmCalls` also on: `input_messages` (system prompt, history, tool results, in the OpenTelemetry GenAI `[{ role, parts }]` shape), `input_truncated`, `output_text` and `output_tool_calls`. Strings are masked; one over 32,000 code points is shortened first; a failed hook drops the whole field. Binary content is never sent: `data:` URIs become blob parts without bytes, and tool definitions are not sent. Calls folded past `MaxCallsPerInteraction` send no content.
+With content capture for `LlmCalls` also on: `input_messages` (system prompt, history, tool results, in the OpenTelemetry GenAI `[{ role, parts }]` shape), `input_truncated`, `output_text` and `output_tool_calls`. Strings are masked; one over 32,000 code points is shortened first; a failed hook drops the whole field. A `uri` part's URL is sent without its query string and fragment. Binary content is never sent: `data:` URIs become blob parts without bytes, and tool definitions are not sent. Calls folded past `MaxCallsPerInteraction` send no content.
 
 ## Spans
 

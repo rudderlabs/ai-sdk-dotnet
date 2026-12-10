@@ -166,13 +166,55 @@ internal static class EventBuilder
     internal static CallContentFields? MaskContent(CallContentFields? content)
     {
         if (content is null) return null;
-        var messages = content.InputMessages is { } m && MaskStrings(m) ? m : null;
+        var raw = content.InputMessages?.DeepClone().AsArray();
+        var messages = content.InputMessages is { } m && MaskStrings(m) ? WithoutUriQueries(raw!, m) : null;
         var text = content.OutputText is { } t ? Mask(t) : null;
         var calls = content.OutputToolCalls is { } c && MaskStrings(c) ? c : null;
         return messages is null && text is null && calls is null
             ? null
             : new CallContentFields(messages, messages is not null && content.InputTruncated, text, calls);
     }
+
+    // Masked messages with each uri part's URL cut at its query string and fragment. raw is the same messages before
+    // masking: it says which parts are uri parts (a redact hook can change type). Null when masking withholds a cut URL,
+    // as for any withheld string.
+    private static JsonArray? WithoutUriQueries(JsonArray raw, JsonArray masked)
+    {
+        for (var i = 0; i < masked.Count && i < raw.Count; i++)
+        {
+            if (masked[i] is not JsonObject { } m || m["parts"] is not JsonArray parts
+                || raw[i] is not JsonObject { } r || r["parts"] is not JsonArray rawParts)
+            {
+                continue;
+            }
+            for (var j = 0; j < parts.Count && j < rawParts.Count; j++)
+            {
+                if (parts[j] is JsonObject p && p["uri"] is JsonValue u && u.TryGetValue<string>(out var uri)
+                    && rawParts[j] is JsonObject rp && rp["type"] is JsonValue t && t.TryGetValue<string>(out var type) && type == "uri"
+                    && rp["uri"] is JsonValue ru && ru.TryGetValue<string>(out var rawUri))
+                {
+                    if (CutUri(rawUri, uri) is not { } cut) return null;
+                    p["uri"] = cut;
+                }
+            }
+        }
+        return masked;
+    }
+
+    // A masked URI without its query string and fragment: the URI's part before the first ? or #, masked on its own, when
+    // masking the rest on its own as well gives the masked URI. Otherwise a masked value runs across the cut and the URI
+    // is sent as [secret]. Null when masking withholds either part.
+    private static string? CutUri(string raw, string masked)
+    {
+        var at = raw.AsSpan().IndexOfAny('?', '#');
+        if (at < 0) return masked;
+        // Built-in patterns first, so RedactHook never sees a piece of a value they hide whole.
+        if (RudderStackAI.Options.Redact && BuiltIn(raw[..at]) + BuiltIn(raw[at..]) != BuiltIn(raw)) return "[secret]";
+        if (Mask(raw[..at]) is not { } head || Mask(raw[at..]) is not { } rest) return null;
+        return head + rest == masked ? head : "[secret]";
+    }
+
+    private static string? BuiltIn(string text) => Redactor.MaskWith(RedactionRules.BuiltIn, text);
 
     // False when masking withholds one string (the whole field is left out).
     private static bool MaskStrings(JsonNode? node)
