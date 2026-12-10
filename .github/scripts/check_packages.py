@@ -9,8 +9,8 @@ check_packages.py floors <base-ref> <head-ref>
 check_packages.py nupkgs <dir>
     Checks every .nupkg in <dir>: exactly one per project in src/ and none else, all at one version, and each dependency
     as Global Constraints set it. A provider ships [<floor>, <upper>) with the floor from
-    Directory.Packages.props, a package of this repo is pinned at exactly [<version>], and any other
-    dependency fails until it is added here.
+    Directory.Packages.props, a security floor ships its central version as a minimum, a package of this
+    repo is pinned at exactly [<version>], and any other dependency fails until it is added here.
 """
 
 import subprocess
@@ -28,6 +28,8 @@ PROVIDERS = {
     "Microsoft.Extensions.AI.Abstractions": "12.0.0",
     "Microsoft.Extensions.AI": "12.0.0",
 }
+# Transitive dependencies the packages raise to a patched minimum, shipped with no upper bound.
+SECURITY_FLOORS = ("System.Text.Json",)
 OWN = "RudderStack.AI"
 
 # MSBuild evaluates the file, so a property or the layout can't hide a version.
@@ -116,11 +118,11 @@ def nupkg_problems(directory, root="."):
             if local(dependency.tag) != "dependency":
                 continue
             name, actual = dependency.get("id"), dependency.get("version")
-            if name in PROVIDERS:
+            if name in PROVIDERS or name in SECURITY_FLOORS:
                 if name not in central:
                     problems.append(f"{package_id}: {name} has no PackageVersion in Directory.Packages.props")
                     continue
-                want = f"[{floor(central[name])}, {PROVIDERS[name]})"
+                want = f"[{floor(central[name])}, {PROVIDERS[name]})" if name in PROVIDERS else central[name]
             elif name == OWN or name.startswith(OWN + "."):
                 want = f"[{version}]"
             else:

@@ -200,12 +200,21 @@ class NupkgTests(unittest.TestCase):
             ],
         )
 
+    def test_security_floor_ships_as_a_minimum(self):
+        central = self.root / "Directory.Packages.props"
+        central.write_text(central.read_text().replace("</ItemGroup>", '<PackageVersion Include="System.Text.Json" Version="10.0.16" /></ItemGroup>'))
+        self.pack("RudderStack.AI", "1.2.3", ("RudderAnalytics", "[2.0.3, 3.0.0)"))
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("System.Text.Json", "10.0.16"))
+        self.assertEqual(self.problems(), [])
+        self.pack("RudderStack.AI.OpenAI", "1.2.3", ("RudderStack.AI", "[1.2.3]"), ("System.Text.Json", "[10.0.16]"))
+        self.assertEqual(self.problems(), ["RudderStack.AI.OpenAI: System.Text.Json is [10.0.16], want 10.0.16"])
+
     def test_unexpected_dependency_missing_package_and_split_versions(self):
-        self.pack("RudderStack.AI", "1.2.3", ("System.Text.Json", "8.0.5"))
+        self.pack("RudderStack.AI", "1.2.3", ("Newtonsoft.Json", "13.0.3"))
         self.pack("RudderStack.AI.Extra", "1.2.4")
         problems = self.problems()
         self.assertEqual(len(problems), 4, problems)
-        self.assertTrue(problems[0].startswith("RudderStack.AI: unexpected dependency System.Text.Json 8.0.5"), problems[0])
+        self.assertTrue(problems[0].startswith("RudderStack.AI: unexpected dependency Newtonsoft.Json 13.0.3"), problems[0])
         self.assertEqual(problems[1], "no package for src project RudderStack.AI.OpenAI")
         self.assertEqual(problems[2], "unexpected package RudderStack.AI.Extra: no src project builds it")
         self.assertEqual(problems[3], "packages have different versions: 1.2.3, 1.2.4")

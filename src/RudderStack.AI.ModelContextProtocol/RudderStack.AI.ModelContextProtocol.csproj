@@ -9,6 +9,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="System.Text.Json" />
     <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->
     <PackageReference Include="RudderAnalytics" Aliases="Rudder" />
     <ProjectReference Include="../RudderStack.AI/RudderStack.AI.csproj" />

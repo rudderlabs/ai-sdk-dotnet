@@ -12,6 +12,16 @@
           "OpenAI": "2.1.0"
         }
       },
+      "System.Text.Json": {
+        "type": "Direct",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "z6dXhGH77lAOQXKUUmYMlAWXsLAnORVqAMRzrQ8ZluLGw9wVar2UY54GIlvf+Bw8U0ZsjH0pAq1B+SPoguDHJg==",
+        "dependencies": {
+          "System.IO.Pipelines": "10.0.16",
+          "System.Text.Encodings.Web": "10.0.16"
+        }
+      },
       "Azure.Core": {
         "type": "Transitive",
         "resolved": "1.44.1",
@@ -122,8 +132,8 @@
         "type": "Project",
         "dependencies": {
           "RudderAnalytics": "[2.0.3, 3.0.0)",
-          "RudderStack.AI": "[0.0.0, )",
-          "RudderStack.AI.TestKit": "[0.0.0, )"
+          "RudderStack.AI": "[0.19.1, )",
+          "RudderStack.AI.TestKit": "[0.19.1, )"
         }
       },
       "rudderstack.ai": {
@@ -137,7 +147,7 @@
         "dependencies": {
           "OpenAI": "[2.1.0, 3.0.0)",
           "RudderAnalytics": "[2.0.3, 3.0.0)",
-          "RudderStack.AI": "[0.0.0, )"
+          "RudderStack.AI": "[0.19.1, )"
         }
       },
       "rudderstack.ai.testkit": {
@@ -145,7 +155,7 @@
         "dependencies": {
           "JsonSchema.Net": "[8.0.5, 8.0.5]",
           "RudderAnalytics": "[2.0.3, 3.0.0)",
-          "RudderStack.AI": "[0.0.0, )"
+          "RudderStack.AI": "[0.19.1, )"
         }
       },
       "JsonSchema.Net": {
