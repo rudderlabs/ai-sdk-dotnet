@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.19.2](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.1...v0.19.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **capture:** trim input messages to the event size in linear time [SDK-7300] ([#19](https://github.com/rudderlabs/ai-sdk-dotnet/issues/19)) ([024e09a](https://github.com/rudderlabs/ai-sdk-dotnet/commit/024e09a2baae58857a2ee3af8303f4f65b97f678))
+* **core:** bound the app-map walk at 100,000 values [SDK-7326] ([#20](https://github.com/rudderlabs/ai-sdk-dotnet/issues/20)) ([3d57494](https://github.com/rudderlabs/ai-sdk-dotnet/commit/3d57494331e70a6b7c2c010e73128e1f75fce92b))
+* **core:** cut query strings from captured media URIs [SDK-7591] ([#27](https://github.com/rudderlabs/ai-sdk-dotnet/issues/27)) ([509d108](https://github.com/rudderlabs/ai-sdk-dotnet/commit/509d10815c703924cdb4524095c873cd918b5a54))
+* **core:** read the app's context only in the bounded walk [SDK-7326] ([#26](https://github.com/rudderlabs/ai-sdk-dotnet/issues/26)) ([de47809](https://github.com/rudderlabs/ai-sdk-dotnet/commit/de47809d5b9032a687666a8d33f6ed846bbddf77))
+* **deps:** raise System.Text.Json to 10.0.16 [SDK-7587] ([#24](https://github.com/rudderlabs/ai-sdk-dotnet/issues/24)) ([c2fa979](https://github.com/rudderlabs/ai-sdk-dotnet/commit/c2fa9799b30370883d7dfb882f4fbb1b979d8d4c))
+* keep reasoning tokens when the output total is unknown [SDK-7572] ([#28](https://github.com/rudderlabs/ai-sdk-dotnet/issues/28)) ([8ca22b2](https://github.com/rudderlabs/ai-sdk-dotnet/commit/8ca22b2e83741f87b9a2b01ee90957bb32cdbad9))
+* keep tool-call IDs and set answer TTFT from RecordCall [SDK-7547] ([#18](https://github.com/rudderlabs/ai-sdk-dotnet/issues/18)) ([5e2a045](https://github.com/rudderlabs/ai-sdk-dotnet/commit/5e2a045694714eb470f0fe187fe94faf03b58bff))
+* support OpenAI 2.1.0 and the latest provider releases [SDK-7548] ([#21](https://github.com/rudderlabs/ai-sdk-dotnet/issues/21)) ([6c334be](https://github.com/rudderlabs/ai-sdk-dotnet/commit/6c334bed3b78f6ef87390480b9ea703db8654c10))
+
+
+### Miscellaneous
+
+* run every job on GitHub-hosted runners [SDK-7587] ([#23](https://github.com/rudderlabs/ai-sdk-dotnet/issues/23)) ([3c29679](https://github.com/rudderlabs/ai-sdk-dotnet/commit/3c296796760859d3d06360547042bc859727a7d5))
+* **spec:** mirror the Claude reasoning fixture [SDK-7572] ([#29](https://github.com/rudderlabs/ai-sdk-dotnet/issues/29)) ([3503954](https://github.com/rudderlabs/ai-sdk-dotnet/commit/3503954018b29fdb9a839f2a3b7bebee407b6e97))
+
+
+### Documentation
+
+* add auth notes; MCP example ignores X-User-Id in --live [SDK-7587] ([#25](https://github.com/rudderlabs/ai-sdk-dotnet/issues/25)) ([b09473f](https://github.com/rudderlabs/ai-sdk-dotnet/commit/b09473fc1da4ac0fd0529274780efedee093cf29))
+
 ## [0.19.1](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.0...v0.19.1) (2026-12-07)
 
 
