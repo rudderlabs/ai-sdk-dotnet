@@ -16,7 +16,8 @@ permissions: {}
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
   DOTNET_NOLOGO: 'true'
-  # ARC runners cannot write /usr/share/dotnet; the home directory is setup-dotnet's own fallback.
+  # Outside the runner image's /usr/share/dotnet, so jobs run only on the .NET they set up
+  # (roll-forward would otherwise keep the net8.0 test apps on the preinstalled .NET 8).
   DOTNET_INSTALL_DIR: '~/.dotnet'
   MIN_COVERAGE: 90
   ACTIONLINT_VERSION: '1.7.12'
@@ -25,7 +26,7 @@ env:
 jobs:
   lint:
     name: Format, code style and workflow lint
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read # actions/checkout
@@ -65,7 +66,7 @@ jobs:
 
   test:
     name: Unit tests (.NET ${{ matrix.dotnet }})
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
@@ -142,7 +143,7 @@ jobs:
     name: Provider floors
     # PRs only: compares the PR with its base.
     if: github.event_name == 'pull_request'
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read # actions/checkout
@@ -194,7 +195,7 @@ jobs:
     name: Providers at ${{ matrix.versions }} versions
     # Release PRs, main and manual runs only.
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--branches--main')
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read # actions/checkout
@@ -236,7 +237,7 @@ jobs:
 
   pack:
     name: Pack and package checks
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read # actions/checkout
@@ -285,7 +286,7 @@ jobs:
     env:
       DOTNET_ROLL_FORWARD: Major
       DOTNET_USE_POLLING_FILE_WATCHER: 'true'
-    runs-on: arc-amd64
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read # actions/checkout
