@@ -629,6 +629,21 @@ public sealed class PauseResumeTests : IDisposable
     // Snapshot JSON
 
     [Fact]
+    public void Resume_LiveContextFailingAtAnEntry_KeepsTheRunAndTheEntriesBefore()
+    {
+        var recorder = Configure();
+        var paused = RudderStackAI.StartInteraction(new() { UserId = "u", Context = new Dictionary<string, object?> { ["stored"] = "s" } }).Pause()!;
+        var live = new FailsAfter(new() { ["a"] = 1, ["b"] = 2 });
+        var restored = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        restored.End();
+
+        var end = Assert.Single(recorder.Tracks, t => (string?)t["event"] == "ai_response_received" && (string?)t["properties"]!["response_status"] == "success");
+        var context = (JsonObject)end["context"]!;
+        Assert.Equal(1, (long)context["a"]!);
+        Assert.Equal(2, (long)context["b"]!);
+    }
+
+    [Fact]
     public void Snapshot_RoundTripJson()
     {
         var recorder = Configure(o =>
@@ -746,6 +761,158 @@ public sealed class PauseResumeTests : IDisposable
         var snapshot = Portable(hidden.Pause());
         Assert.False(snapshot.ContainsKey("session_id"), snapshot.ToJsonString());
         Assert.False(snapshot.ContainsKey("context"), snapshot.ToJsonString());
+    }
+
+    [Fact]
+    public void Snapshot_ContextFailingBeforeItsSessionId_KeepsTheCookieSessionHidden()
+    {
+        var recorder = Configure();
+        var context = new ThrowsAt(new() { ["a"] = 1, ["boom"] = 2, ["sessionId"] = "app" }, "boom");
+        var run = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u", Context = context });
+        var snapshot = Portable(run.Pause());
+        Assert.False(snapshot.ContainsKey("session_id"), snapshot.ToJsonString());
+        Assert.Equal(1, (long)snapshot["context"]!["a"]!);
+        Assert.False(snapshot["context"]!.AsObject().ContainsKey("sessionId"));
+
+        Restore(snapshot).End();
+        var resumed = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received");
+        Assert.False(((JsonObject)resumed["context"]!).ContainsKey("sessionId"), resumed.ToJsonString());
+    }
+
+    [Fact]
+    public void Events_ContextFailingBeforeItsSessionId_DoNotSendTheCookieSession()
+    {
+        var recorder = Configure();
+        var context = new ThrowsAt(new() { ["a"] = 1, ["boom"] = 2, ["sessionId"] = "app" }, "boom");
+        RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u", Context = context }).End();
+
+        var end = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received");
+        var sent = (JsonObject)end["context"]!;
+        Assert.Equal(1, (long)sent["a"]!);
+        Assert.False(sent.ContainsKey("sessionId"), sent.ToJsonString());
+    }
+
+    [Fact]
+    public void HelperEvents_ResumedCookieSession_ReadTheLiveContextOnlyInTheirWalk()
+    {
+        var recorder = Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        // Reading every live entry when the run starts would fail after them and lose the run's cookie session.
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new FailsAfter(new() { ["a"] = 1, ["b"] = 2 }) });
+        using (run.Activate()) RudderStackAI.TrackAction(new() { ActionType = ActionTypes.Shared, InteractionId = run.Id, ConversationId = "c" });
+        run.End();
+
+        var action = recorder.Tracks.Single(t => (string?)t["event"] == "ai_user_action");
+        var sent = (JsonObject)action["context"]!;
+        Assert.Equal(1, (long)sent["a"]!);
+        Assert.Equal(2, (long)sent["b"]!);
+        Assert.Equal(1700000000000, (long)sent["sessionId"]!);
+    }
+
+    [Fact]
+    public void HelperEvents_AppSessionRemovedAfterStart_SendTheCookieSession()
+    {
+        var recorder = Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        var live = new Dictionary<string, object?> { ["sessionId"] = "app" };
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        live.Remove("sessionId");
+        using (run.Activate()) RudderStackAI.TrackAction(new() { ActionType = ActionTypes.Shared, InteractionId = run.Id, ConversationId = "c" });
+        run.End();
+
+        var action = recorder.Tracks.Single(t => (string?)t["event"] == "ai_user_action");
+        Assert.Equal(1700000000000, (long)action["context"]!["sessionId"]!);
+    }
+
+    [Fact]
+    public void Restore_InAResumedRunsScope_KeepsTheInheritedCookieSession()
+    {
+        var recorder = Configure();
+        var outerSnapshot = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        var inner = RudderStackAI.StartInteraction(new() { UserId = "u", Context = new Dictionary<string, object?> { ["c"] = 1 } }).Pause()!;
+        // The outer run's live map fails after its entries, before the cookie session a merged view would yield last.
+        var outer = RudderStackAI.StartInteraction(new() { Resume = outerSnapshot, Context = new FailsAfter(new() { ["a"] = 1 }) });
+        Interaction restored;
+        using (outer.Activate()) restored = RudderStackAI.StartInteraction(new() { Resume = inner });
+        restored.End();
+
+        var end = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received" && (string?)t["properties"]!["interaction_id"] == restored.Id);
+        var sent = (JsonObject)end["context"]!;
+        Assert.Equal(1, (long)sent["a"]!);
+        Assert.Equal(1700000000000, (long)sent["sessionId"]!);
+    }
+
+    [Fact]
+    public void Restore_CaseInsensitiveLiveMap_LooksUpKeysAsEventsSendThem()
+    {
+        Configure();
+        var paused = RudderStackAI.StartInteraction(new() { UserId = "u", Context = new Dictionary<string, object?> { ["region"] = "saved" } }).Pause()!;
+        var live = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["Region"] = "live" };
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        using (run.Activate())
+        {
+            var view = RudderStackAI.CurrentContext!.Context!;
+            Assert.Equal(["Region", "region"], view.Keys);
+            Assert.Equal("saved", view["region"]);
+            Assert.Equal("live", view["Region"]);
+        }
+        run.End();
+    }
+
+    [Fact]
+    public void ScopeKeys_AppChangesItsSession_ListTheSessionOnce()
+    {
+        Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        var live = new Dictionary<string, object?> { ["sessionId"] = "app" };
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        using (run.Activate())
+        {
+            var keys = RudderStackAI.CurrentContext!.Context!.Keys;
+            live.Remove("sessionId");
+            Assert.Equal(["sessionId"], keys);
+            live["sessionId"] = "app";
+            Assert.Equal(["sessionId"], keys);
+        }
+        run.End();
+    }
+
+    [Fact]
+    public void Restore_KeysAndCount_ReadNoLiveValue()
+    {
+        Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u", Context = new Dictionary<string, object?> { ["c"] = 3 } }).Pause()!;
+        // Enumerating the live map fails after its entries, as reading a failing value would; its keys read fine.
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new FailsAfter(new() { ["a"] = 1 }) });
+        using (run.Activate())
+        {
+            var view = RudderStackAI.CurrentContext!.Context!;
+            Assert.Equal(3, view.Count);
+            Assert.Equal(["a", "c", "sessionId"], view.Keys);
+        }
+        run.End();
+    }
+
+    [Fact]
+    public void Restore_RepeatedInThePreviousRunsScope_KeepsOneContextLayer()
+    {
+        var recorder = Configure();
+        var live = new Dictionary<string, object?> { ["a"] = 1 };
+        var run = RudderStackAI.StartInteraction(new() { UserId = "u", Context = live });
+        for (var i = 0; i < 3; i++)
+        {
+            var paused = run.Pause()!;
+            using (run.Activate()) run = RudderStackAI.StartInteraction(new() { Resume = paused });
+        }
+
+        using (run.Activate())
+        {
+            var view = Assert.IsType<SnapshotContext.Merged>(RudderStackAI.CurrentContext!.Context);
+            Assert.Same(live, view.Live);
+        }
+        run.End();
+        var end = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received");
+        Assert.Equal(1, (long)end["context"]!["a"]!);
     }
 
     [Fact]
@@ -1048,6 +1215,47 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     private static Interaction Restore(JsonNode snapshot) => RudderStackAI.StartInteraction(new() { Resume = Parse(snapshot) });
+
+    // An app map whose enumeration fails after its entries, as a lazy one reading a failing value would.
+    private sealed class FailsAfter(Dictionary<string, object?> entries) : IReadOnlyDictionary<string, object?>
+    {
+        public object? this[string key] => entries[key];
+        public IEnumerable<string> Keys => entries.Keys;
+        public IEnumerable<object?> Values => entries.Values;
+        public int Count => entries.Count + 1;
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) => entries.TryGetValue(key, out value);
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            foreach (var entry in entries) yield return entry;
+            throw new InvalidOperationException("read past the entries");
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    // An app map whose enumeration fails at one entry, as a lazy one reading a failing value would; lookups by key work.
+    private sealed class ThrowsAt(Dictionary<string, object?> entries, string failing) : IReadOnlyDictionary<string, object?>
+    {
+        public object? this[string key] => entries[key];
+        public IEnumerable<string> Keys => entries.Keys;
+        public IEnumerable<object?> Values => entries.Values;
+        public int Count => entries.Count;
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) => entries.TryGetValue(key, out value);
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.Key == failing) throw new InvalidOperationException("getter failed");
+                yield return entry;
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     private HookedRecorder Configure(Action<AIOptions>? configure = null) => Configure(null, configure);
 

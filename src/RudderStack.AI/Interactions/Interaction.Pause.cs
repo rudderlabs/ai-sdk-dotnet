@@ -525,7 +525,8 @@ public sealed partial class Interaction
         JsonObject? form = null;
         // The session was injected when the app context has no sessionId of its own.
         var view = appContext;
-        var injected = sessionId is not null && view?.ContainsKey(MessageContext.SessionIdKey) != true;
+        var appSession = sessionId is not null && MessageContext.SetsSession(view);
+        var injected = sessionId is not null && !appSession;
         try
         {
             // App values run here (a getter, a converter): they cannot pause this run.
@@ -551,7 +552,7 @@ public sealed partial class Interaction
         }
         else
         {
-            hidden = view is not null && (form is null || (view.ContainsKey(MessageContext.SessionIdKey) && !form.ContainsKey(MessageContext.SessionIdKey)));
+            hidden = view is not null && (form is null || (appSession && !form.ContainsKey(MessageContext.SessionIdKey)));
         }
         // No event carries a context this large, so no snapshot does.
         if (form is not null && (form.Count == 0 || Encoding.UTF8.GetByteCount(form.ToJsonString(Json.Options)) >= MaxContextBytes)) form = null;

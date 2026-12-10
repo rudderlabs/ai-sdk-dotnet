@@ -135,20 +135,84 @@ internal static class SnapshotSeen
 /// <summary>The message context a snapshot carries, filled under the restoring call's own (Node <c>mergeAppMaps</c>).</summary>
 internal static class SnapshotContext
 {
-    /// <summary>The live context over the snapshot's keys it leaves unset; <c>library</c> is never taken from a snapshot.</summary>
+    /// <summary>
+    /// The live context over the snapshot's keys it leaves unset; <c>library</c> is never taken from a snapshot. The live
+    /// map is not copied: each event's walk reads it, within its bound, as it reads any app map.
+    /// </summary>
     internal static IReadOnlyDictionary<string, object?>? Merge(JsonObject snapshot, IReadOnlyDictionary<string, object?>? live)
     {
+        // An inherited run's context: the snapshot fills the app's map, and the run's cookie session stays outside it, so
+        // each event still adds it after the walk.
+        if (live is SessionContext inherited) return new SessionContext(Merge(snapshot, inherited.App), inherited.SessionId);
         if (snapshot["context"] is not JsonObject stored) return live;
-        var merged = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var kept = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var (key, value) in stored)
         {
-            if (key != "library") merged[key] = Plain(value);
+            if (key != "library") kept[key] = Plain(value);
         }
-        if (live is not null)
+        if (kept.Count == 0) return live;
+        // A restore in a restored run's scope fills that run's view rather than wrapping it, so repeated restores keep one
+        // layer. Only stored keys are read.
+        if (live is Merged earlier) return earlier.Filled(kept);
+        return live is null ? kept : new Merged(live, kept);
+    }
+
+    /// <summary>The live map's entries as it yields them, then the stored ones it lacks.</summary>
+    internal sealed class Merged(IReadOnlyDictionary<string, object?> live, Dictionary<string, object?> stored) : IReadOnlyDictionary<string, object?>
+    {
+        internal IReadOnlyDictionary<string, object?> Live => live;
+
+        internal Dictionary<string, object?> Stored => stored;
+
+        // The same view with later stored keys under this one's, which win as an outer layer's live keys would.
+        internal Merged Filled(Dictionary<string, object?> later)
         {
-            foreach (var (key, value) in live) merged[key] = value;
+            var combined = new Dictionary<string, object?>(stored, StringComparer.Ordinal);
+            foreach (var (key, value) in later) combined.TryAdd(key, value);
+            return new Merged(live, combined);
         }
-        return merged.Count == 0 ? live : merged;
+
+        public object? this[string key] => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException();
+        public IEnumerable<object?> Values => this.Select(p => p.Value);
+        public int Count => Keys.Count();
+        // By exact key, as enumeration tells live keys from stored ones.
+        public bool ContainsKey(string key) => MessageContext.HasKey(live, key) || stored.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) =>
+            MessageContext.HasKey(live, key) ? live.TryGetValue(key, out value) : stored.TryGetValue(key, out value);
+
+        // The keys in enumeration order, read from the maps' keys: no live value is read.
+        public IEnumerable<string> Keys
+        {
+            get
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var key in live.Keys)
+                {
+                    seen.Add(key);
+                    yield return key;
+                }
+                foreach (var key in stored.Keys)
+                {
+                    if (!seen.Contains(key)) yield return key;
+                }
+            }
+        }
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in live)
+            {
+                seen.Add(entry.Key);
+                yield return entry;
+            }
+            foreach (var entry in stored)
+            {
+                if (!seen.Contains(entry.Key)) yield return entry;
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>JSON for plain values (<see cref="JsonTree"/> forms); a number JSON cannot hold is null.</summary>

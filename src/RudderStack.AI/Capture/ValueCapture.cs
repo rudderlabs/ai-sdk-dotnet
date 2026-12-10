@@ -111,10 +111,13 @@ internal static partial class ValueCapture
             var budget = new CaptureBudget(AppMapWorkLimit + 1);
             var walker = new Walker(report ?? new CaptureReport(), budget, content: false);
             walker.Enter(map);
-            foreach (var (key, value) in map)
+            using var entries = map.GetEnumerator();
+            // Checked before moving on, as a lazy map reads an entry when it gets there: none past the bound is read.
+            while (!budget.Spent && entries.MoveNext())
             {
-                // keep sees every key, even past the bound: MessageContext looks for sessionId among them all.
-                if ((keep is not null && !keep(key)) || !budget.Take()) continue;
+                var (key, value) = entries.Current;
+                if (keep is not null && !keep(key)) continue;
+                budget.Take();
                 var entry = walker.Walk(value, 1);
                 if (entry.Outcome == Outcome.Kept) result[key] = entry.Node;
             }

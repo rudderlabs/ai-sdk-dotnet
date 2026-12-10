@@ -1272,22 +1272,10 @@ public sealed partial class Interaction
             new EmitSource(Interaction: analytics, Integration: adapterAnalytics));
     }
 
-    // The app's context with the cookie session the interaction read (Node's #context), unless the app set one.
-    private static IReadOnlyDictionary<string, object?>? WithSession(IReadOnlyDictionary<string, object?>? app, long? sessionId)
-    {
-        try
-        {
-            if (sessionId is not { } id || app?.ContainsKey(MessageContext.SessionIdKey) == true) return app;
-            Dictionary<string, object?> map = app is null ? new(StringComparer.Ordinal) : new(app, StringComparer.Ordinal);
-            map[MessageContext.SessionIdKey] = id;
-            return map;
-        }
-        catch (Exception ex)
-        {
-            ErrorReporter.Report(ErrorKind.Internal, "context", ex);
-            return app;
-        }
-    }
+    // The app's context with the cookie session the interaction read (Node's #context). Each event checks whether the app
+    // sets its own sessionId, as End does; an inherited view keeps its run's session.
+    private static IReadOnlyDictionary<string, object?>? WithSession(IReadOnlyDictionary<string, object?>? app, long? sessionId) =>
+        sessionId is { } id && app is not SessionContext ? new SessionContext(app, id) : app;
 
     internal static string? SurfaceOf(string? value)
     {
