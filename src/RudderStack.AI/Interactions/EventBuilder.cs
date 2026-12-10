@@ -208,9 +208,13 @@ internal static class EventBuilder
     {
         var at = raw.AsSpan().IndexOfAny('?', '#');
         if (at < 0) return masked;
+        // Built-in patterns first, so RedactHook never sees a piece of a value they hide whole.
+        if (RudderStackAI.Options.Redact && BuiltIn(raw[..at]) + BuiltIn(raw[at..]) != BuiltIn(raw)) return "[secret]";
         if (Mask(raw[..at]) is not { } head || Mask(raw[at..]) is not { } rest) return null;
         return head + rest == masked ? head : "[secret]";
     }
+
+    private static string? BuiltIn(string text) => Redactor.MaskWith(RedactionRules.BuiltIn, text);
 
     // False when masking withholds one string (the whole field is left out).
     private static bool MaskStrings(JsonNode? node)

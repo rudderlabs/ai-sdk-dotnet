@@ -1013,6 +1013,47 @@ public sealed class InteractionTests : IDisposable
     }
 
     [Fact]
+    public void CallContent_RedactHookSeesNoPieceOfAValueTheBuiltInPatternsHide()
+    {
+        var seen = new List<string>();
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = CaptureContentPolicy.All;
+            o.RedactHook = text =>
+            {
+                if (text.StartsWith("https:", StringComparison.Ordinal) || text.StartsWith('?')) seen.Add(text);
+                return text;
+            };
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            InputMessages = JsonNode.Parse("""
+                [{"role":"user","parts":[
+                  {"type":"uri","modality":"image","uri":"https://u:pa?ss@h/a.png"},
+                  {"type":"uri","modality":"image","uri":"https://example.com/password=abc?x"},
+                  {"type":"uri","modality":"image","uri":"https://example.com/password=abc?x=1&sig=SECRETSIG"},
+                  {"type":"uri","modality":"image","uri":"https://example.com/password=abcd?x&sig=SECRETSIG"}]}]
+                """),
+        });
+        interaction.End();
+
+        Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(
+            [
+                "https://u:[secret]@h/a.png",
+                "https://example.com/password=[secret]",
+                "https://example.com/password=[secret]&sig=SECRETSIG",
+                "https://example.com/password=[secret]&sig=SECRETSIG",
+            ],
+            seen);
+    }
+
+    [Fact]
     public void CallContent_UriMaskedWhole_WhenHookTokenMatchesRawText()
     {
         var recorder = Captured.Configure(o =>
