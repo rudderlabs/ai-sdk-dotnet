@@ -810,6 +810,21 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void HelperEvents_AppSessionRemovedAfterStart_SendTheCookieSession()
+    {
+        var recorder = Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        var live = new Dictionary<string, object?> { ["sessionId"] = "app" };
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        live.Remove("sessionId");
+        using (run.Activate()) RudderStackAI.TrackAction(new() { ActionType = ActionTypes.Shared, InteractionId = run.Id, ConversationId = "c" });
+        run.End();
+
+        var action = recorder.Tracks.Single(t => (string?)t["event"] == "ai_user_action");
+        Assert.Equal(1700000000000, (long)action["context"]!["sessionId"]!);
+    }
+
+    [Fact]
     public void Restore_InAResumedRunsScope_KeepsTheInheritedCookieSession()
     {
         var recorder = Configure();
