@@ -978,10 +978,10 @@ public sealed class InteractionTests : IDisposable
               {"type":"uri","modality":"document","uri":"https://acct.blob.core.windows.net/c/doc.pdf","mime_type":"application/pdf"},
               {"type":"uri","modality":"video","uri":"gs://b/v.mp4"},
               {"type":"blob","modality":"image","mime_type":"image/png"},
-              {"type":"uri","modality":"image","uri":"https://u:[secret]"},
-              {"type":"uri","modality":"image","uri":"https://example.com/password=[secret]"},
-              {"type":"uri","modality":"image","uri":"https://example.com/password=[secret]"},
-              {"type":"uri","modality":"image","uri":"https://example.com/password=[secret]"}]}]
+              {"type":"uri","modality":"image","uri":"[secret]"},
+              {"type":"uri","modality":"image","uri":"[secret]"},
+              {"type":"uri","modality":"image","uri":"[secret]"},
+              {"type":"uri","modality":"image","uri":"[secret]"}]}]
             """), call["input_messages"]), call["input_messages"]!.ToJsonString());
     }
 
@@ -1010,6 +1010,60 @@ public sealed class InteractionTests : IDisposable
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""
             [{"role":"user","parts":[{"type":"link","modality":"image","uri":"https://bucket.s3.amazonaws.com/a.png"}]}]
             """), call["input_messages"]), call["input_messages"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void CallContent_UriMaskedWhole_WhenHookTokenMatchesRawText()
+    {
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = CaptureContentPolicy.All;
+            o.RedactHook = text => text.Replace("[secret]", "MASKED", StringComparison.Ordinal);
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            InputMessages = JsonNode.Parse("""
+                [{"role":"user","parts":[{"type":"uri","modality":"image","uri":"https://u:MASK?tail@h/a.png"}]}]
+                """),
+        });
+        interaction.End();
+
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""
+            [{"role":"user","parts":[{"type":"uri","modality":"image","uri":"[secret]"}]}]
+            """), call["input_messages"]), call["input_messages"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void CallContent_HookWithholdsUriBeforeQuery_FieldDropped()
+    {
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.CaptureContent = CaptureContentPolicy.All;
+            o.RedactHook = text => text == "https://example.com/a.png" ? throw new InvalidOperationException("withheld") : text;
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+
+        interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            OutputText = "kept",
+            InputMessages = JsonNode.Parse("""
+                [{"role":"user","parts":[{"type":"uri","modality":"image","uri":"https://example.com/a.png?sig=SECRETSIG"}]}]
+                """),
+        });
+        interaction.End();
+
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.False(call.ContainsKey("input_messages"));
+        Assert.Equal("kept", (string?)call["output_text"]);
     }
 
     [Fact]

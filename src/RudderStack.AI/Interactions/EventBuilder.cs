@@ -176,8 +176,9 @@ internal static class EventBuilder
     }
 
     // Masked messages with each uri part's URL cut at its query string and fragment. raw is the same messages before
-    // masking: it says which parts are uri parts (a redact hook can change type).
-    private static JsonArray WithoutUriQueries(JsonArray raw, JsonArray masked)
+    // masking: it says which parts are uri parts (a redact hook can change type). Null when masking withholds a cut URL,
+    // as for any withheld string.
+    private static JsonArray? WithoutUriQueries(JsonArray raw, JsonArray masked)
     {
         for (var i = 0; i < masked.Count && i < raw.Count; i++)
         {
@@ -192,26 +193,23 @@ internal static class EventBuilder
                     && rawParts[j] is JsonObject rp && rp["type"] is JsonValue t && t.TryGetValue<string>(out var type) && type == "uri"
                     && rp["uri"] is JsonValue ru && ru.TryGetValue<string>(out var rawUri))
                 {
-                    p["uri"] = CutUri(rawUri, uri);
+                    if (CutUri(rawUri, uri) is not { } cut) return null;
+                    p["uri"] = cut;
                 }
             }
         }
         return masked;
     }
 
-    // A masked URI without its query string and fragment. When masking the URI's part before the first ? or # alone
-    // gives what the masked URI starts with, that part is sent. Otherwise a masked value spans the cut: the URI is sent
-    // up to where the two differ, then [secret]. Neither the query nor anything masking hid is sent.
-    private static string CutUri(string raw, string masked)
+    // A masked URI without its query string and fragment: the URI's part before the first ? or #, masked, when that is
+    // what the masked URI has before its first ? or #. Otherwise a masked value runs past the cut and the URI is sent as
+    // [secret]. Null when masking withholds the part.
+    private static string? CutUri(string raw, string masked)
     {
         var at = raw.AsSpan().IndexOfAny('?', '#');
         if (at < 0) return masked;
-        var head = Mask(raw[..at]) ?? "";
-        var cut = SpanContentKeys.WithoutQuery(masked);
-        if (cut.StartsWith(head, StringComparison.Ordinal)) return head;
-        var n = head.AsSpan().CommonPrefixLength(cut);
-        if (n > 0 && char.IsHighSurrogate(cut[n - 1])) n--; // whole code points
-        return cut[..n] + "[secret]";
+        if (Mask(raw[..at]) is not { } head) return null;
+        return head == SpanContentKeys.WithoutQuery(masked) ? head : "[secret]";
     }
 
     // False when masking withholds one string (the whole field is left out).
