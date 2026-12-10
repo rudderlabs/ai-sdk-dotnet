@@ -22,13 +22,16 @@ builder.Services.AddMcpServer(o => o.ServerInfo = new() { Name = "mcp-gateway", 
         o.IdentifyAsync = (request, _) => ValueTask.FromResult<McpIdentity?>(new() { UserId = request.User?.FindFirst("sub")?.Value, AccountId = "example-workspace" });
     });
 await using var app = builder.Build();
-// Demonstration identity only; production gateways should use their authentication middleware's verified claims.
-app.Use((context, next) =>
+// Stands in for the app's real authentication in --check; --live has none, so it never trusts a client-sent header.
+if (!host.Live)
 {
-    if (context.Request.Headers["X-User-Id"].ToString() is { Length: > 0 } user)
-        context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", user)], "example"));
-    return next(context);
-});
+    app.Use((context, next) =>
+    {
+        if (context.Request.Headers["X-User-Id"].ToString() is { Length: > 0 } user)
+            context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", user)], "example"));
+        return next(context);
+    });
+}
 app.MapMcp("/mcp");
 if (host.Live)
 {
