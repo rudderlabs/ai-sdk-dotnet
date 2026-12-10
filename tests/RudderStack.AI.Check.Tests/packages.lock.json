@@ -23,7 +23,7 @@
       },
       "RudderAnalytics": {
         "type": "Direct",
-        "requested": "[2.0.3, 2.0.3]",
+        "requested": "[2.0.3, 3.0.0)",
         "resolved": "2.0.3",
         "contentHash": "UwFH85D9wGJfWIs19HtX4fuEGX45Z1u7nvykgS3eUwQI5VXpxU6KMqvRiu6su4GICH7+yH2h+QMKptJoHTPBVw==",
         "dependencies": {

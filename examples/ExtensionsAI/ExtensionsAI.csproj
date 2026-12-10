@@ -5,8 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- The examples run on the newest tested Microsoft.Extensions.AI (the two packages must share a major version). -->
-    <PackageReference Include="Microsoft.Extensions.AI" VersionOverride="[11.0.1]" />
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" VersionOverride="[11.0.1]" />
+    <PackageReference Include="Microsoft.Extensions.AI" VersionOverride="[11.1.0]" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" VersionOverride="[11.1.0]" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Shared/Examples.Shared.csproj" />

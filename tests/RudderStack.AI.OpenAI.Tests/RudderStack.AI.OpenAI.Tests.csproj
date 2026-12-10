@@ -7,6 +7,8 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" />
+    <!-- For SseParser: OpenAI 2.1.0 hides an internal copy; OpenAI 2.15.0 needs at least 10.0.14. Not central, so no other project records it. -->
+    <PackageReference Include="System.Net.ServerSentEvents" VersionOverride="[10.0.14]" />
   </ItemGroup>
   <ItemGroup>
     <!-- Aliased like in src/RudderStack.AI: keeps RudderStack.Exception from shadowing System.Exception here. -->

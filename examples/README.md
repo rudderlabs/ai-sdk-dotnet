@@ -97,8 +97,9 @@ in your app, forward the browser SDK's `rudderanalytics.getAnonymousId()`.
 ## Notes on the provider examples
 
 - Example names avoid the package names (`OpenAIChat`, not `OpenAI`): a project named like a package it references is a restore cycle.
-- `AzureOpenAI` pins `Azure.AI.OpenAI` 2.9.0-beta.1. The newest stable, 2.1.0, is built against OpenAI 2.1.0 and throws
-  `MissingMethodException` next to the OpenAI 2.6+ that `RudderStack.AI.OpenAI` needs.
+- `AzureOpenAI` pins `Azure.AI.OpenAI` 2.1.0, the newest stable, and runs on OpenAI 2.1.0, the floor of `RudderStack.AI.OpenAI`.
+  That `Azure.AI.OpenAI` throws `MissingMethodException` next to OpenAI 2.6+.
+- `OpenAIResponses` pins OpenAI 2.6.0: `OpenAIResponseClient` is newer than the floor and is `ResponsesClient` by 2.15.0.
 - `AspNetChat` is a web project: running it needs the ASP.NET Core runtime (the SDK installs it).
 - `StreamingFailures`: the OpenAI .NET client ignores an SSE `error` event, so the app sees a normal end while the SDK still records
   the call as an error (`error_type` `api_error`).
