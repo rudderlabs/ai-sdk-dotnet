@@ -201,15 +201,15 @@ internal static class EventBuilder
         return masked;
     }
 
-    // A masked URI without its query string and fragment: the URI's part before the first ? or #, masked, when that is
-    // what the masked URI has before its first ? or #. Otherwise a masked value runs past the cut and the URI is sent as
-    // [secret]. Null when masking withholds the part.
+    // A masked URI without its query string and fragment: the URI's part before the first ? or #, masked on its own, when
+    // masking the rest on its own as well gives the masked URI. Otherwise a masked value runs across the cut and the URI
+    // is sent as [secret]. Null when masking withholds either part.
     private static string? CutUri(string raw, string masked)
     {
         var at = raw.AsSpan().IndexOfAny('?', '#');
         if (at < 0) return masked;
-        if (Mask(raw[..at]) is not { } head) return null;
-        return head == SpanContentKeys.WithoutQuery(masked) ? head : "[secret]";
+        if (Mask(raw[..at]) is not { } head || Mask(raw[at..]) is not { } rest) return null;
+        return head + rest == masked ? head : "[secret]";
     }
 
     // False when masking withholds one string (the whole field is left out).

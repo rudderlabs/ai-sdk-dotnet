@@ -1019,7 +1019,7 @@ public sealed class InteractionTests : IDisposable
         {
             o.EmitLlmCalls = true;
             o.CaptureContent = CaptureContentPolicy.All;
-            o.RedactHook = text => text.Replace("[secret]", "MASKED", StringComparison.Ordinal);
+            o.RedactHook = text => text.Replace("[secret]", "abc?MASKED", StringComparison.Ordinal);
         });
         var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
 
@@ -1028,7 +1028,7 @@ public sealed class InteractionTests : IDisposable
             Provider = "openai",
             Model = "m",
             InputMessages = JsonNode.Parse("""
-                [{"role":"user","parts":[{"type":"uri","modality":"image","uri":"https://u:MASK?tail@h/a.png"}]}]
+                [{"role":"user","parts":[{"type":"uri","modality":"image","uri":"https://u:abc?tail@h/a.png"}]}]
                 """),
         });
         interaction.End();
