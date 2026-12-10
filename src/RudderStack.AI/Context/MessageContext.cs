@@ -36,7 +36,7 @@ internal static class MessageContext
     {
         try
         {
-            return app is not null && HasKey(app, SessionIdKey);
+            return Sets(app);
         }
         catch (Exception ex)
         {
@@ -45,12 +45,35 @@ internal static class MessageContext
         }
     }
 
+    // A failed lookup throws here, where a view's own reads would answer from the keys: a restored view asks its maps.
+    private static bool Sets(IReadOnlyDictionary<string, object?>? app) => app switch
+    {
+        null => false,
+        SnapshotContext.Merged merged => Sets(merged.Live) || merged.Stored.ContainsKey(SessionIdKey),
+        _ => app.ContainsKey(SessionIdKey) && Exact(app, SessionIdKey),
+    };
+
     /// <summary>
     /// Whether the map holds exactly this key, as an event's JSON names it: a map with another comparer can match
-    /// <c>SessionId</c> for <c>sessionId</c>. Reads keys only.
+    /// <c>SessionId</c> for <c>sessionId</c>. A map whose lookup fails is read by the keys it lists, as enumeration reads
+    /// them. Reads keys only.
     /// </summary>
-    internal static bool HasKey(IReadOnlyDictionary<string, object?> map, string key) =>
-        map.ContainsKey(key) && (OrdinalKeys(map) || map.Keys.Contains(key, StringComparer.Ordinal));
+    internal static bool HasKey(IReadOnlyDictionary<string, object?> map, string key)
+    {
+        try
+        {
+            if (!map.ContainsKey(key)) return false;
+        }
+        catch (Exception)
+        {
+            return map.Keys.Contains(key, StringComparer.Ordinal);
+        }
+        return Exact(map, key);
+    }
+
+    // A hit under the map's own comparer, confirmed as the exact key.
+    private static bool Exact(IReadOnlyDictionary<string, object?> map, string key) =>
+        OrdinalKeys(map) || map.Keys.Contains(key, StringComparer.Ordinal);
 
     // Maps that already match keys ordinally, so a hit needs no scan of their keys.
     private static bool OrdinalKeys(IReadOnlyDictionary<string, object?> map) => map switch
@@ -80,8 +103,12 @@ internal sealed class SessionContext(IReadOnlyDictionary<string, object?>? app, 
     {
         get
         {
-            var keys = app?.Keys ?? [];
-            return AppSession ? keys : keys.Append(MessageContext.SessionIdKey);
+            // Decided as each enumeration reaches it, as GetEnumerator does: the app's map may change in between.
+            if (app is not null)
+            {
+                foreach (var key in app.Keys) yield return key;
+            }
+            if (!AppSession) yield return MessageContext.SessionIdKey;
         }
     }
 

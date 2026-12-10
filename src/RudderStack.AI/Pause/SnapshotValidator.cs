@@ -162,6 +162,8 @@ internal static class SnapshotContext
     {
         internal IReadOnlyDictionary<string, object?> Live => live;
 
+        internal Dictionary<string, object?> Stored => stored;
+
         // The same view with later stored keys under this one's, which win as an outer layer's live keys would.
         internal Merged Filled(Dictionary<string, object?> later)
         {

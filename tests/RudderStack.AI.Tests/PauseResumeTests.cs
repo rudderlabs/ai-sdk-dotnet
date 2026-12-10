@@ -860,6 +860,24 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void ScopeKeys_AppChangesItsSession_ListTheSessionOnce()
+    {
+        Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        var live = new Dictionary<string, object?> { ["sessionId"] = "app" };
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        using (run.Activate())
+        {
+            var keys = RudderStackAI.CurrentContext!.Context!.Keys;
+            live.Remove("sessionId");
+            Assert.Equal(["sessionId"], keys);
+            live["sessionId"] = "app";
+            Assert.Equal(["sessionId"], keys);
+        }
+        run.End();
+    }
+
+    [Fact]
     public void Restore_KeysAndCount_ReadNoLiveValue()
     {
         Configure();

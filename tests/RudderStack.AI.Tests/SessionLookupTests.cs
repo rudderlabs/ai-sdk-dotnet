@@ -80,13 +80,34 @@ public sealed class SessionLookupTests : IDisposable
         var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new ThrowingLookup(new Dictionary<string, object?> { ["a"] = 1 }) });
         using (run.Activate())
         {
-            // A failed lookup counts as the app's key in every read: the view surfaces the app's failure, not the cookie.
+            // A failed session lookup keeps the cookie out of every read; other keys read through the keys the map lists.
             var view = RudderStackAI.CurrentContext!.Context!;
             Assert.Equal("a", Assert.Single(view).Key);
             Assert.Equal("a", Assert.Single(view.Keys));
-            Assert.Throws<InvalidOperationException>(() => view["sessionId"]);
+            Assert.False(view.TryGetValue("sessionId", out _));
+            Assert.Equal(1, view["a"]);
         }
         run.End();
+    }
+
+    [Fact]
+    public void RestoredView_LookupFailure_ReadsKeysButHidesTheCookieSession()
+    {
+        var recorder = Captured.Configure();
+        var paused = RudderStackAI.StartInteraction(new() { UserId = "u", Cookies = Cookies, Context = new Dictionary<string, object?> { ["saved"] = 2 } }).Pause()!;
+        var before = recorder.Tracks.Count;
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new ThrowingLookup(new Dictionary<string, object?> { ["region"] = 1 }) });
+        using (run.Activate())
+        {
+            var view = RudderStackAI.CurrentContext!.Context!;
+            Assert.Equal(1, view["region"]);
+            Assert.Equal(2.0, view["saved"]);
+            RudderStackAI.TrackAction(new() { InteractionId = run.Id, ConversationId = "c", ActionType = ActionTypes.Shared });
+        }
+        run.End();
+        // The restored run's events: a failed session lookup still keeps the cookie session out.
+        Assert.All(recorder.Tracks.Skip(before), track =>
+            Assert.DoesNotContain("1700000000000", track["context"]!.ToJsonString(), StringComparison.Ordinal));
     }
 
     private sealed class ThrowingLookup(Dictionary<string, object?> entries) : IReadOnlyDictionary<string, object?>
