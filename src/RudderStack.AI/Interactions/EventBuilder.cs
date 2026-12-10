@@ -166,7 +166,8 @@ internal static class EventBuilder
     internal static CallContentFields? MaskContent(CallContentFields? content)
     {
         if (content is null) return null;
-        var messages = content.InputMessages is { } m && MaskStrings(m) ? WithoutUriQueries(m) : null;
+        var raw = content.InputMessages?.DeepClone().AsArray();
+        var messages = content.InputMessages is { } m && MaskStrings(m) ? WithoutUriQueries(raw!, m) : null;
         var text = content.OutputText is { } t ? Mask(t) : null;
         var calls = content.OutputToolCalls is { } c && MaskStrings(c) ? c : null;
         return messages is null && text is null && calls is null
@@ -174,22 +175,43 @@ internal static class EventBuilder
             : new CallContentFields(messages, messages is not null && content.InputTruncated, text, calls);
     }
 
-    // Each uri part's URL cut at its query string and fragment, after masking, so a masked value that spans the ? or # stays masked.
-    private static JsonArray WithoutUriQueries(JsonArray messages)
+    // Masked messages with each uri part's URL cut at its query string and fragment. raw is the same messages before
+    // masking: it says which parts are uri parts (a redact hook can change type).
+    private static JsonArray WithoutUriQueries(JsonArray raw, JsonArray masked)
     {
-        foreach (var message in messages)
+        for (var i = 0; i < masked.Count && i < raw.Count; i++)
         {
-            if (message is not JsonObject { } m || m["parts"] is not JsonArray parts) continue;
-            foreach (var part in parts)
+            if (masked[i] is not JsonObject { } m || m["parts"] is not JsonArray parts
+                || raw[i] is not JsonObject { } r || r["parts"] is not JsonArray rawParts)
             {
-                if (part is JsonObject p && p["type"] is JsonValue t && t.TryGetValue<string>(out var type) && type == "uri"
-                    && p["uri"] is JsonValue u && u.TryGetValue<string>(out var uri))
+                continue;
+            }
+            for (var j = 0; j < parts.Count && j < rawParts.Count; j++)
+            {
+                if (parts[j] is JsonObject p && p["uri"] is JsonValue u && u.TryGetValue<string>(out var uri)
+                    && rawParts[j] is JsonObject rp && rp["type"] is JsonValue t && t.TryGetValue<string>(out var type) && type == "uri"
+                    && rp["uri"] is JsonValue ru && ru.TryGetValue<string>(out var rawUri))
                 {
-                    p["uri"] = SpanContentKeys.WithoutQuery(uri);
+                    p["uri"] = CutUri(rawUri, uri);
                 }
             }
         }
-        return messages;
+        return masked;
+    }
+
+    // A masked URI without its query string and fragment. When masking the URI's part before the first ? or # alone
+    // gives what the masked URI starts with, that part is sent. Otherwise a masked value spans the cut: the URI is sent
+    // up to where the two differ, then [secret]. Neither the query nor anything masking hid is sent.
+    private static string CutUri(string raw, string masked)
+    {
+        var at = raw.AsSpan().IndexOfAny('?', '#');
+        if (at < 0) return masked;
+        var head = Mask(raw[..at]) ?? "";
+        var cut = SpanContentKeys.WithoutQuery(masked);
+        if (cut.StartsWith(head, StringComparison.Ordinal)) return head;
+        var n = head.AsSpan().CommonPrefixLength(cut);
+        if (n > 0 && char.IsHighSurrogate(cut[n - 1])) n--; // whole code points
+        return cut[..n] + "[secret]";
     }
 
     // False when masking withholds one string (the whole field is left out).
