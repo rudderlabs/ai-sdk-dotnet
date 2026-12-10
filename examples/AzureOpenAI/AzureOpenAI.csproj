@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Azure.AI.OpenAI" />
+    <PackageReference Include="System.Text.Json" VersionOverride="[10.0.16]" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Shared/Examples.Shared.csproj" />
