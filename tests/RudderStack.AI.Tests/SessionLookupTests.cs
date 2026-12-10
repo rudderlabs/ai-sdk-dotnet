@@ -61,6 +61,34 @@ public sealed class SessionLookupTests : IDisposable
         Assert.Equal(1, (long)Assert.Single(recorder.Tracks)["context"]!["a"]!);
     }
 
+    [Fact]
+    public void CaseInsensitiveAppKey_KeepsTheCookieSessionUnderItsOwnKey()
+    {
+        var recorder = Captured.Configure();
+        var app = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["SessionId"] = "app" };
+        RudderStackAI.StartInteraction(new() { UserId = "u", Cookies = Cookies, Context = app }).End();
+        var end = (JsonObject)recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received")["context"]!;
+        Assert.Equal("app", (string?)end["SessionId"]);
+        Assert.Equal(1700000000000, (long)end["sessionId"]!);
+    }
+
+    [Fact]
+    public void ScopeView_LookupFailure_NoReadReturnsTheCookieSession()
+    {
+        Captured.Configure();
+        var paused = RudderStackAI.StartInteraction(new() { UserId = "u", Cookies = Cookies }).Pause()!;
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new ThrowingLookup(new Dictionary<string, object?> { ["a"] = 1 }) });
+        using (run.Activate())
+        {
+            // A failed lookup counts as the app's key in every read: the view surfaces the app's failure, not the cookie.
+            var view = RudderStackAI.CurrentContext!.Context!;
+            Assert.Equal("a", Assert.Single(view).Key);
+            Assert.Equal("a", Assert.Single(view.Keys));
+            Assert.Throws<InvalidOperationException>(() => view["sessionId"]);
+        }
+        run.End();
+    }
+
     private sealed class ThrowingLookup(Dictionary<string, object?> entries) : IReadOnlyDictionary<string, object?>
     {
         public object? this[string key] => entries[key];

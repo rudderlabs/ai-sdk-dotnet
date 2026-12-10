@@ -171,11 +171,30 @@ internal static class SnapshotContext
         }
 
         public object? this[string key] => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException();
-        public IEnumerable<string> Keys => this.Select(p => p.Key);
         public IEnumerable<object?> Values => this.Select(p => p.Value);
         public int Count => Keys.Count();
-        public bool ContainsKey(string key) => live.ContainsKey(key) || stored.ContainsKey(key);
-        public bool TryGetValue(string key, out object? value) => live.TryGetValue(key, out value) || stored.TryGetValue(key, out value);
+        // By exact key, as enumeration tells live keys from stored ones.
+        public bool ContainsKey(string key) => MessageContext.HasKey(live, key) || stored.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) =>
+            MessageContext.HasKey(live, key) ? live.TryGetValue(key, out value) : stored.TryGetValue(key, out value);
+
+        // The keys in enumeration order, read from the maps' keys: no live value is read.
+        public IEnumerable<string> Keys
+        {
+            get
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var key in live.Keys)
+                {
+                    seen.Add(key);
+                    yield return key;
+                }
+                foreach (var key in stored.Keys)
+                {
+                    if (!seen.Contains(key)) yield return key;
+                }
+            }
+        }
 
         public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
         {

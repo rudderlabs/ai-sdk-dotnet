@@ -843,6 +843,39 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void Restore_CaseInsensitiveLiveMap_LooksUpKeysAsEventsSendThem()
+    {
+        Configure();
+        var paused = RudderStackAI.StartInteraction(new() { UserId = "u", Context = new Dictionary<string, object?> { ["region"] = "saved" } }).Pause()!;
+        var live = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["Region"] = "live" };
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = live });
+        using (run.Activate())
+        {
+            var view = RudderStackAI.CurrentContext!.Context!;
+            Assert.Equal(["Region", "region"], view.Keys);
+            Assert.Equal("saved", view["region"]);
+            Assert.Equal("live", view["Region"]);
+        }
+        run.End();
+    }
+
+    [Fact]
+    public void Restore_KeysAndCount_ReadNoLiveValue()
+    {
+        Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u", Context = new Dictionary<string, object?> { ["c"] = 3 } }).Pause()!;
+        // Enumerating the live map fails after its entries, as reading a failing value would; its keys read fine.
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new FailsAfter(new() { ["a"] = 1 }) });
+        using (run.Activate())
+        {
+            var view = RudderStackAI.CurrentContext!.Context!;
+            Assert.Equal(3, view.Count);
+            Assert.Equal(["a", "c", "sessionId"], view.Keys);
+        }
+        run.End();
+    }
+
+    [Fact]
     public void Restore_RepeatedInThePreviousRunsScope_KeepsOneContextLayer()
     {
         var recorder = Configure();

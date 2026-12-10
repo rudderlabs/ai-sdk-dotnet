@@ -36,7 +36,7 @@ internal static class MessageContext
     {
         try
         {
-            return app?.ContainsKey(SessionIdKey) == true;
+            return app is not null && HasKey(app, SessionIdKey);
         }
         catch (Exception ex)
         {
@@ -45,12 +45,28 @@ internal static class MessageContext
         }
     }
 
+    /// <summary>
+    /// Whether the map holds exactly this key, as an event's JSON names it: a map with another comparer can match
+    /// <c>SessionId</c> for <c>sessionId</c>. Reads keys only.
+    /// </summary>
+    internal static bool HasKey(IReadOnlyDictionary<string, object?> map, string key) =>
+        map.ContainsKey(key) && (OrdinalKeys(map) || map.Keys.Contains(key, StringComparer.Ordinal));
+
+    // Maps that already match keys ordinally, so a hit needs no scan of their keys.
+    private static bool OrdinalKeys(IReadOnlyDictionary<string, object?> map) => map switch
+    {
+        Dictionary<string, object?> d => d.Comparer == EqualityComparer<string>.Default || d.Comparer == StringComparer.Ordinal,
+        SessionContext or SnapshotContext.Merged => true,
+        _ => false,
+    };
+
     private static JsonObject? SessionOnly(long? sessionId) => sessionId is { } id ? new JsonObject { [SessionIdKey] = id } : null;
 }
 
 /// <summary>
 /// An interaction's context: the app's map read through, plus the cookie session as <c>sessionId</c> unless the map has
-/// that key. Nothing is copied, so each event's walk reads the app's entries within its own bound.
+/// that exact key or the lookup fails. Every other read goes to the map, by exact key. Nothing is copied, so each event's
+/// walk reads the app's entries within its own bound.
 /// </summary>
 internal sealed class SessionContext(IReadOnlyDictionary<string, object?>? app, long sessionId) : IReadOnlyDictionary<string, object?>
 {
@@ -60,19 +76,25 @@ internal sealed class SessionContext(IReadOnlyDictionary<string, object?>? app, 
 
     public object? this[string key] => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException(key);
 
-    public IEnumerable<string> Keys => this.Select(entry => entry.Key);
+    public IEnumerable<string> Keys
+    {
+        get
+        {
+            var keys = app?.Keys ?? [];
+            return AppSession ? keys : keys.Append(MessageContext.SessionIdKey);
+        }
+    }
 
     public IEnumerable<object?> Values => this.Select(entry => entry.Value);
 
     public int Count => (app?.Count ?? 0) + (AppSession ? 0 : 1);
 
-    public bool ContainsKey(string key) => key == MessageContext.SessionIdKey || app?.ContainsKey(key) == true;
+    public bool ContainsKey(string key) => Cookie(key) || (app is not null && MessageContext.HasKey(app, key));
 
     public bool TryGetValue(string key, out object? value)
     {
         value = null;
-        if (app?.TryGetValue(key, out value) == true) return true;
-        if (key != MessageContext.SessionIdKey) return false;
+        if (!Cookie(key)) return app is not null && MessageContext.HasKey(app, key) && app.TryGetValue(key, out value);
         value = sessionId;
         return true;
     }
@@ -89,4 +111,7 @@ internal sealed class SessionContext(IReadOnlyDictionary<string, object?>? app, 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 
     private bool AppSession => MessageContext.SetsSession(app);
+
+    // The one rule every read follows: the key is the cookie session's unless the app's map may hold it.
+    private bool Cookie(string key) => key == MessageContext.SessionIdKey && !AppSession;
 }
