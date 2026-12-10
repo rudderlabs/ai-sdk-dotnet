@@ -18,6 +18,8 @@ internal static class MessageContext
     /// </summary>
     internal static JsonObject? Build(IReadOnlyDictionary<string, object?>? app, long? sessionId, CaptureReport? report = null)
     {
+        // The interaction's cookie session goes after the app's own walk, so the app's bound never cuts it.
+        if (app is SessionContext withSession) return Build(withSession.App, withSession.SessionId, report);
         var appSession = false;
         try
         {
@@ -37,4 +39,47 @@ internal static class MessageContext
     }
 
     private static JsonObject? SessionOnly(long? sessionId) => sessionId is { } id ? new JsonObject { [SessionIdKey] = id } : null;
+}
+
+/// <summary>
+/// An interaction's context: the app's map read through, plus the cookie session as <c>sessionId</c> unless the map has
+/// that key. Nothing is copied, so each event's walk reads the app's entries within its own bound.
+/// </summary>
+internal sealed class SessionContext(IReadOnlyDictionary<string, object?>? app, long sessionId) : IReadOnlyDictionary<string, object?>
+{
+    internal IReadOnlyDictionary<string, object?>? App => app;
+
+    internal long SessionId => sessionId;
+
+    public object? this[string key] => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException(key);
+
+    public IEnumerable<string> Keys => this.Select(entry => entry.Key);
+
+    public IEnumerable<object?> Values => this.Select(entry => entry.Value);
+
+    public int Count => (app?.Count ?? 0) + (AppSession ? 0 : 1);
+
+    public bool ContainsKey(string key) => key == MessageContext.SessionIdKey || app?.ContainsKey(key) == true;
+
+    public bool TryGetValue(string key, out object? value)
+    {
+        value = null;
+        if (app?.TryGetValue(key, out value) == true) return true;
+        if (key != MessageContext.SessionIdKey) return false;
+        value = sessionId;
+        return true;
+    }
+
+    public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+    {
+        if (app is not null)
+        {
+            foreach (var entry in app) yield return entry;
+        }
+        if (!AppSession) yield return new(MessageContext.SessionIdKey, sessionId);
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+    private bool AppSession => app?.ContainsKey(MessageContext.SessionIdKey) == true;
 }

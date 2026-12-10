@@ -793,6 +793,23 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void HelperEvents_ResumedCookieSession_ReadTheLiveContextOnlyInTheirWalk()
+    {
+        var recorder = Configure();
+        var paused = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u" }).Pause()!;
+        // Reading every live entry when the run starts would fail after them and lose the run's cookie session.
+        var run = RudderStackAI.StartInteraction(new() { Resume = paused, Context = new FailsAfter(new() { ["a"] = 1, ["b"] = 2 }) });
+        using (run.Activate()) RudderStackAI.TrackAction(new() { ActionType = ActionTypes.Shared, InteractionId = run.Id, ConversationId = "c" });
+        run.End();
+
+        var action = recorder.Tracks.Single(t => (string?)t["event"] == "ai_user_action");
+        var sent = (JsonObject)action["context"]!;
+        Assert.Equal(1, (long)sent["a"]!);
+        Assert.Equal(2, (long)sent["b"]!);
+        Assert.Equal(1700000000000, (long)sent["sessionId"]!);
+    }
+
+    [Fact]
     public void Restore_LongSpanSourceChain_DoesNotOverflowTheStack()
     {
         var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();

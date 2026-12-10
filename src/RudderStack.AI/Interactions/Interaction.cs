@@ -1278,9 +1278,7 @@ public sealed partial class Interaction
         try
         {
             if (sessionId is not { } id || app?.ContainsKey(MessageContext.SessionIdKey) == true) return app;
-            Dictionary<string, object?> map = app is null ? new(StringComparer.Ordinal) : new(app, StringComparer.Ordinal);
-            map[MessageContext.SessionIdKey] = id;
-            return map;
+            return new SessionContext(app, id);
         }
         catch (Exception ex)
         {
