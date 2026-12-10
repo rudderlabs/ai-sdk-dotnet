@@ -151,12 +151,25 @@ internal static class SnapshotContext
             if (key != "library") kept[key] = Plain(value);
         }
         if (kept.Count == 0) return live;
+        // A restore in a restored run's scope fills that run's view rather than wrapping it, so repeated restores keep one
+        // layer. Only stored keys are read.
+        if (live is Merged earlier) return earlier.Filled(kept);
         return live is null ? kept : new Merged(live, kept);
     }
 
-    // The live map's entries as it yields them, then the stored ones it lacks.
-    private sealed class Merged(IReadOnlyDictionary<string, object?> live, Dictionary<string, object?> stored) : IReadOnlyDictionary<string, object?>
+    /// <summary>The live map's entries as it yields them, then the stored ones it lacks.</summary>
+    internal sealed class Merged(IReadOnlyDictionary<string, object?> live, Dictionary<string, object?> stored) : IReadOnlyDictionary<string, object?>
     {
+        internal IReadOnlyDictionary<string, object?> Live => live;
+
+        // The same view with later stored keys under this one's, which win as an outer layer's live keys would.
+        internal Merged Filled(Dictionary<string, object?> later)
+        {
+            var combined = new Dictionary<string, object?>(stored, StringComparer.Ordinal);
+            foreach (var (key, value) in later) combined.TryAdd(key, value);
+            return new Merged(live, combined);
+        }
+
         public object? this[string key] => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException();
         public IEnumerable<string> Keys => this.Select(p => p.Key);
         public IEnumerable<object?> Values => this.Select(p => p.Value);

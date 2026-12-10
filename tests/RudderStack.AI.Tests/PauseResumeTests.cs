@@ -828,6 +828,28 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void Restore_RepeatedInThePreviousRunsScope_KeepsOneContextLayer()
+    {
+        var recorder = Configure();
+        var live = new Dictionary<string, object?> { ["a"] = 1 };
+        var run = RudderStackAI.StartInteraction(new() { UserId = "u", Context = live });
+        for (var i = 0; i < 3; i++)
+        {
+            var paused = run.Pause()!;
+            using (run.Activate()) run = RudderStackAI.StartInteraction(new() { Resume = paused });
+        }
+
+        using (run.Activate())
+        {
+            var view = Assert.IsType<SnapshotContext.Merged>(RudderStackAI.CurrentContext!.Context);
+            Assert.Same(live, view.Live);
+        }
+        run.End();
+        var end = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received");
+        Assert.Equal(1, (long)end["context"]!["a"]!);
+    }
+
+    [Fact]
     public void Restore_LongSpanSourceChain_DoesNotOverflowTheStack()
     {
         var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
