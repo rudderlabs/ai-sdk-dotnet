@@ -113,8 +113,9 @@ internal static partial class ValueCapture
             walker.Enter(map);
             foreach (var (key, value) in map)
             {
-                // keep sees every key, even past the bound: MessageContext looks for sessionId among them all.
-                if ((keep is not null && !keep(key)) || !budget.Take()) continue;
+                if (keep is not null && !keep(key)) continue;
+                // Stops at the bound, so no entry past it is read.
+                if (!budget.Take()) break;
                 var entry = walker.Walk(value, 1);
                 if (entry.Outcome == Outcome.Kept) result[key] = entry.Node;
             }

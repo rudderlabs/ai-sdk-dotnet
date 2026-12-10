@@ -13,21 +13,18 @@ internal static class MessageContext
 
     /// <summary>
     /// The app's context with the cookie session as <c>sessionId</c> unless the app's map has that key. The key is looked
-    /// up among the app's own keys before any value is left out, so a <c>sessionId</c> the copy drops still hides the
-    /// cookie session. <paramref name="report"/> is the event's shared capture report. Never throws.
+    /// up by key before the walk, so a <c>sessionId</c> the copy drops, or never reaches because an entry before it fails,
+    /// still hides the cookie session. <paramref name="report"/> is the event's shared capture report. Never throws.
     /// </summary>
     internal static JsonObject? Build(IReadOnlyDictionary<string, object?>? app, long? sessionId, CaptureReport? report = null)
     {
+        var appSession = false;
         try
         {
             if (app is null) return SessionOnly(sessionId);
+            appSession = app.ContainsKey(SessionIdKey);
             // The app's map itself is the walk's root, so a value that refers back to it is a cycle.
-            var appSession = false;
-            var output = ValueCapture.AppMap(app, key =>
-            {
-                if (key == SessionIdKey) appSession = true;
-                return true;
-            }, report);
+            var output = ValueCapture.AppMap(app, report: report);
             if (sessionId is { } id && !appSession) output[SessionIdKey] = id;
             return output;
         }
@@ -35,7 +32,7 @@ internal static class MessageContext
         {
             // The app's map itself could not be read: nothing of it is sent.
             ErrorReporter.Report(ErrorKind.Internal, "context", ex);
-            return SessionOnly(sessionId);
+            return appSession ? null : SessionOnly(sessionId);
         }
     }
 

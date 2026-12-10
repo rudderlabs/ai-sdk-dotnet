@@ -764,6 +764,35 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public void Snapshot_ContextFailingBeforeItsSessionId_KeepsTheCookieSessionHidden()
+    {
+        var recorder = Configure();
+        var context = new ThrowsAt(new() { ["a"] = 1, ["boom"] = 2, ["sessionId"] = "app" }, "boom");
+        var run = RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u", Context = context });
+        var snapshot = Portable(run.Pause());
+        Assert.False(snapshot.ContainsKey("session_id"), snapshot.ToJsonString());
+        Assert.Equal(1, (long)snapshot["context"]!["a"]!);
+        Assert.False(snapshot["context"]!.AsObject().ContainsKey("sessionId"));
+
+        Restore(snapshot).End();
+        var resumed = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received");
+        Assert.False(((JsonObject)resumed["context"]!).ContainsKey("sessionId"), resumed.ToJsonString());
+    }
+
+    [Fact]
+    public void Events_ContextFailingBeforeItsSessionId_DoNotSendTheCookieSession()
+    {
+        var recorder = Configure();
+        var context = new ThrowsAt(new() { ["a"] = 1, ["boom"] = 2, ["sessionId"] = "app" }, "boom");
+        RudderStackAI.StartInteraction(new() { Cookies = SessionCookies, IdentityFromCookies = true, UserId = "u", Context = context }).End();
+
+        var end = recorder.Tracks.Last(t => (string?)t["event"] == "ai_response_received");
+        var sent = (JsonObject)end["context"]!;
+        Assert.Equal(1, (long)sent["a"]!);
+        Assert.False(sent.ContainsKey("sessionId"), sent.ToJsonString());
+    }
+
+    [Fact]
     public void Restore_LongSpanSourceChain_DoesNotOverflowTheStack()
     {
         var snapshot = Fixture(PendingUsage)["snapshot"]!.AsObject();
@@ -1078,6 +1107,28 @@ public sealed class PauseResumeTests : IDisposable
         {
             foreach (var entry in entries) yield return entry;
             throw new InvalidOperationException("read past the entries");
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    // An app map whose enumeration fails at one entry, as a lazy one reading a failing value would; lookups by key work.
+    private sealed class ThrowsAt(Dictionary<string, object?> entries, string failing) : IReadOnlyDictionary<string, object?>
+    {
+        public object? this[string key] => entries[key];
+        public IEnumerable<string> Keys => entries.Keys;
+        public IEnumerable<object?> Values => entries.Values;
+        public int Count => entries.Count;
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+        public bool TryGetValue(string key, out object? value) => entries.TryGetValue(key, out value);
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.Key == failing) throw new InvalidOperationException("getter failed");
+                yield return entry;
+            }
         }
 
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
