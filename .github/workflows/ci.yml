@@ -325,3 +325,22 @@ jobs:
             dotnet run --project "${dir}" --no-restore -- --check
             echo "::endgroup::"
           done
+
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint, test, floors, deps, pack, examples]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a needed job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "A needed job ended with: $result"; exit 1 ;;
+            esac
+          done
