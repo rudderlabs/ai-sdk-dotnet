@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.19.3](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.2...v0.19.3) (2026-12-11)
+
+
+### Miscellaneous
+
+* add a CI passed summary job [SDK-7587] ([#31](https://github.com/rudderlabs/ai-sdk-dotnet/issues/31)) ([f60e450](https://github.com/rudderlabs/ai-sdk-dotnet/commit/f60e450e2829de2a56fedd33c48a711a5ae5a024))
+* post release results to Slack [SDK-7644] ([#33](https://github.com/rudderlabs/ai-sdk-dotnet/issues/33)) ([9165689](https://github.com/rudderlabs/ai-sdk-dotnet/commit/9165689f590c4b5413320a5b8f2af8294fa73124))
+* scope CODEOWNERS to .github [SDK-7587] ([#30](https://github.com/rudderlabs/ai-sdk-dotnet/issues/30)) ([226c89a](https://github.com/rudderlabs/ai-sdk-dotnet/commit/226c89a135c3dcf73c318e6d912696ebf7560f7d))
+
 ## [0.19.2](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.1...v0.19.2) (2026-12-10)
 
 
