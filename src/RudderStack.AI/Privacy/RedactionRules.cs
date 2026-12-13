@@ -74,6 +74,10 @@ internal static partial class RedactionRules
         new("us_ssn_trailing_hyphen", UsSsnTrailingHyphen(), "ssn", "ssn") { Needs = ["-"] },
         // Runs last, so a number the phone rule took keeps [phone]; a card's short last group is masked with it.
         new("card_trailing_group", Card(), "card", "card_trailing_group"),
+        // AI provider keys added after the rules above, so nothing those rules mask changes.
+        new("groq_api_key", GroqApiKey(), "secret") { Needs = ["gsk_"] },
+        new("xai_api_key", XaiApiKey(), "secret") { Needs = ["xai-"] },
+        new("huggingface_token", HuggingFaceToken(), "secret") { Needs = ["hf_"] },
     ];
 
     [GeneratedRegex("""-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----(?:[^-]|-(?!----))*(?:-----END[A-Z0-9 ]*PRIVATE KEY-----)?""", RegexOptions.None, MatchTimeoutMilliseconds)]
@@ -136,6 +140,15 @@ internal static partial class RedactionRules
 
     [GeneratedRegex("""(?<![0-9-])[0-9]{3}-[0-9]{2}-[0-9]{4}(?=-(?![0-9]))""", RegexOptions.None, MatchTimeoutMilliseconds)]
     private static partial Regex UsSsnTrailingHyphen();
+
+    [GeneratedRegex("""(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{52,}""", RegexOptions.None, MatchTimeoutMilliseconds)]
+    private static partial Regex GroqApiKey();
+
+    [GeneratedRegex("""(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_]{80,}""", RegexOptions.None, MatchTimeoutMilliseconds)]
+    private static partial Regex XaiApiKey();
+
+    [GeneratedRegex("""(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{34,}""", RegexOptions.None, MatchTimeoutMilliseconds)]
+    private static partial Regex HuggingFaceToken();
 
     /// <summary>The validation the fixture names <paramref name="check"/>; <see langword="null"/> for none.</summary>
     internal static MatchCheck? CheckNamed(string? check) => check switch
