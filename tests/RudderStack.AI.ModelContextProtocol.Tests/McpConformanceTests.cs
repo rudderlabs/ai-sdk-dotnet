@@ -7,7 +7,7 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class McpConformanceTests
 {
-    private static readonly string[] Fixtures = ["client-info", "client-user-agent", "identity", "session-id", "traceparent", "caller-model", "agent-text", "error-message"];
+    private static readonly string[] Fixtures = ["client-info", "client-user-agent", "identity", "session-id", "traceparent", "caller-model", "agent-text", "error-message", "requested-fields"];
     public static IEnumerable<TheoryDataRow<string, string>> Cases(string fixture) => Load(fixture).Select(c => new TheoryDataRow<string, string>(c!["name"]!.GetValue<string>(), c.ToJsonString()));
     private static JsonArray Load(string fixture) => JsonNode.Parse(File.ReadAllText(Path.Combine(SpecPaths.Spec, "fixtures", "mcp-" + fixture + "-v0.1.json")))!["cases"]!.AsArray();
     public static IEnumerable<TheoryDataRow<string, string>> ClientInfoCases => Cases("client-info");
@@ -18,13 +18,14 @@ public sealed class McpConformanceTests
     public static IEnumerable<TheoryDataRow<string, string>> ModelCases => Cases("caller-model");
     public static IEnumerable<TheoryDataRow<string, string>> AgentCases => Cases("agent-text");
     public static IEnumerable<TheoryDataRow<string, string>> ErrorCases => Cases("error-message");
+    public static IEnumerable<TheoryDataRow<string, string>> RequestedFieldsCases => Cases("requested-fields");
 
     [Fact]
     public void EveryFixtureCaseIsEnumerated()
     {
         var paths = Directory.GetFiles(Path.Combine(SpecPaths.Spec, "fixtures"), "mcp-*-v0.1.json").Select(Path.GetFileName).Order().ToArray();
         Assert.Equal(Fixtures.Select(f => "mcp-" + f + "-v0.1.json").Order(), paths);
-        Assert.Equal(302, Fixtures.Sum(f => Load(f).Count));
+        Assert.Equal(321, Fixtures.Sum(f => Load(f).Count));
         foreach (var f in Fixtures) Assert.Equal(Load(f).Count, Cases(f).Count());
     }
     [Theory, MemberData(nameof(ClientInfoCases))]
@@ -116,6 +117,44 @@ public sealed class McpConformanceTests
         RudderStackAI.ResetForTests();
         var c = Parse(json); var value = McpValues.ErrorMessage(c["result"], c["error"], accepted: McpValues.Text(c["write"]) != "fails");
         Equal(c["expected"], value is null ? null : JsonValue.Create(value), name);
+    }
+    [Theory, MemberData(nameof(RequestedFieldsCases))]
+    public void RequestedFields(string name, string json)
+    {
+        RudderStackAI.ResetForTests();
+        var c = Parse(json); Equal(c["expected"], McpValues.RequestedFields(c["params"]), name);
+    }
+    [Fact]
+    public void RequestedFieldsLimitsMatchTheFixture()
+    {
+        var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(SpecPaths.Spec, "fixtures", "mcp-requested-fields-v0.1.json")))!;
+        Assert.Equal(McpValues.MaxLabelLength, fixture["max_chars"]!.GetValue<int>());
+        Assert.Equal(McpValues.MaxListItems, fixture["max_items"]!.GetValue<int>());
+    }
+    [Fact]
+    public void RequestedFieldsRunOnlyTheBuiltInRules()
+    {
+        var pars = JsonNode.Parse("""{ "requestedSchema": { "properties": { "ann@example.com": {}, "ok": {} } } }""");
+        try
+        {
+            RudderStackAI.ResetForTests(); RudderStackAI.Configure(o => o.Redact = false);
+            Equal(new JsonArray("ok"), McpValues.RequestedFields(pars), "redaction off");
+            RudderStackAI.ResetForTests(); RudderStackAI.Configure(o => o.RedactHook = _ => "hooked");
+            Equal(new JsonArray("ok"), McpValues.RequestedFields(pars), "redact hook");
+        }
+        finally { RudderStackAI.ResetForTests(); }
+    }
+    [Fact]
+    public void RequestedFieldsLeaveOutANameOverTheMaskingCap()
+    {
+        var pars = new JsonObject { ["requestedSchema"] = new JsonObject { ["properties"] = new JsonObject { [new string('a', 32_001)] = new JsonObject(), ["ok"] = new JsonObject() } } };
+        Equal(new JsonArray("ok"), McpValues.RequestedFields(pars), "over 32,000 code points");
+    }
+    [Fact]
+    public void RequestedFieldsReadNamesThatDifferOnlyByCaseOrRepeat()
+    {
+        var pars = JsonNode.Parse("""{ "requestedSchema": { "properties": { "ok": {}, "OK": {}, "Ok": {}, "a": {}, "a": {} } } }""", new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+        Equal(new JsonArray("OK", "Ok", "a", "ok"), McpValues.RequestedFields(pars), "case-insensitive object");
     }
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();
     private static void Equal(JsonNode? expected, JsonNode? actual, string name) => Assert.True(JsonNode.DeepEquals(expected, actual), name + ": expected " + expected?.ToJsonString() + ", got " + actual?.ToJsonString());

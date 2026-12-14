@@ -17,7 +17,7 @@ internal sealed class Schemas
     private static readonly string[] Lists = ["allOf", "anyOf", "oneOf"];
     private static readonly string[] Maps = ["properties", "patternProperties", "dependentSchemas", "$defs"];
     private static readonly HashSet<string> Annotations = ["$schema", "$id", "$defs", "title", "description", "examples", "default", "$comment", "deprecated"];
-    private static readonly HashSet<string> Keywords = [.. Single, .. Lists, .. Maps, "$ref", "type", "enum", "const", "required", "minLength", "maxLength", "minimum", "exclusiveMinimum", "maximum", "pattern", "uniqueItems"];
+    private static readonly HashSet<string> Keywords = [.. Single, .. Lists, .. Maps, "$ref", "type", "enum", "const", "required", "minLength", "maxLength", "minimum", "exclusiveMinimum", "maximum", "pattern", "uniqueItems", "minItems", "maxItems"];
     private static readonly HashSet<string> Types = ["null", "boolean", "object", "array", "number", "integer", "string"];
     private readonly Dictionary<string, Dictionary<string, object?>> _documents = [];
     private readonly Dictionary<string, Regex> _patterns = [];
@@ -84,7 +84,7 @@ internal sealed class Schemas
                 "examples" or "enum" => value is List<object?>,
                 "required" => Strings(value),
                 "type" => value is string t ? Types.Contains(t) : Strings(value) && ((List<object?>)value!).Count > 0 && ((List<object?>)value).All(x => Types.Contains((string)x!)),
-                "minLength" or "maxLength" => Integer(value) && Numeric(value) >= 0,
+                "minLength" or "maxLength" or "minItems" or "maxItems" => Integer(value) && Numeric(value) >= 0,
                 "minimum" or "exclusiveMinimum" or "maximum" => Number(value),
                 _ => true
             };
@@ -226,6 +226,8 @@ internal sealed class Schemas
                 case "dependentSchemas": if (obj != null) foreach (var (k, sub) in Obj(value)) if (obj.ContainsKey(k)) Walk(instance, sub, basis, path, emit); break;
                 case "minLength": if (instance is string min && CodePoints(min).Count() < Numeric(value)) Fail("shorter than " + Repr(value)); break;
                 case "maxLength": if (instance is string max && CodePoints(max).Count() > Numeric(value)) Fail("longer than " + Repr(value)); break;
+                case "minItems": if (array?.Count < Numeric(value)) Fail("fails minItems"); break;
+                case "maxItems": if (array?.Count > Numeric(value)) Fail("fails maxItems"); break;
                 case "minimum": if (OrderedNumber(instance) && OrderedNumber(value) && CompareNumbers(instance, value) < 0) Fail("less than " + Repr(value)); break;
                 case "exclusiveMinimum": if (OrderedNumber(instance) && OrderedNumber(value) && CompareNumbers(instance, value) <= 0) Fail("less than or equal to " + Repr(value)); break;
                 case "maximum": if (OrderedNumber(instance) && OrderedNumber(value) && CompareNumbers(instance, value) > 0) Fail("greater than " + Repr(value)); break;

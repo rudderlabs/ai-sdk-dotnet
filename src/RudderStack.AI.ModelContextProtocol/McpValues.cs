@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -84,6 +85,44 @@ internal static partial class McpValues
         return x.Length.CompareTo(y.Length);
     });
     internal static JsonArray Names(IEnumerable<string> keys) => new(keys.Take(100).Select(k => JsonValue.Create(Cap(k, 64))).ToArray());
+    internal const int MaxLabelLength = 64;
+    internal const int MaxListItems = 100;
+    /// <summary>
+    /// <c>requested_fields</c> of a form elicitation (spec/fixtures/mcp-requested-fields-v0.1.json): the top-level property
+    /// names of its <c>requestedSchema</c> in code point order, each cut, deduplicated, capped. The server builds this schema
+    /// at call time, so a name the built-in rules would mask, whole or cut, is left out.
+    /// </summary>
+    internal static JsonArray? RequestedFields(JsonNode? pars)
+    {
+        try
+        {
+            if (pars is not JsonObject o || Text(o["mode"]) == "url" || (o["requestedSchema"] as JsonObject)?["properties"] is not JsonObject props) return null;
+            string[] names;
+            try { names = [.. props.Select(p => p.Key)]; }
+            catch (ArgumentException)
+            {
+                // A case-insensitive object with names that differ only by case, or a repeated name, throws; its JSON keeps them.
+                using var json = JsonDocument.Parse(props.ToJsonString());
+                names = [.. json.RootElement.EnumerateObject().Select(p => p.Name)];
+            }
+            return RequestedFields(names);
+        }
+        catch (Exception) { return null; } // a schema that fails to read costs the names, not the event
+    }
+    /// <summary><c>requested_fields</c> from a form elicitation's property names.</summary>
+    internal static JsonArray? RequestedFields(IEnumerable<string> names)
+    {
+        var kept = new List<string>();
+        // A name over the masking cap is dropped unscanned, before sorting compares it.
+        foreach (var name in names.Where(k => !Redactor.TooLong(k)).OrderBy(k => k, CodePointOrder))
+        {
+            if (kept.Count == MaxListItems) break;
+            var cut = Cap(name, MaxLabelLength);
+            if (Sensitive(name) || Sensitive(cut) || (kept.Count > 0 && kept[^1] == cut)) continue;
+            kept.Add(cut);
+        }
+        return kept.Count == 0 ? null : Names(kept);
+    }
     internal static JsonNode? Canonical(JsonNode? n) => n switch { JsonObject o => new JsonObject(o.OrderBy(p => p.Key, CodePointOrder).Select(p => KeyValuePair.Create(p.Key, Canonical(p.Value)))), JsonArray a => new JsonArray([.. a.Select(Canonical)]), _ => n?.DeepClone() };
     internal static string ErrorType(int code) => code switch { -32700 or -32600 or -32601 or -32602 or -32020 or -32021 or -32022 => "invalid_request", -32001 => "timeout", -32000 => "connection_error", -32042 => "auth_error", _ => "api_error" };
 }

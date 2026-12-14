@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 
@@ -19,6 +21,7 @@ public static partial class RudderStackMcpExtensions
         builder.Services.AddSingleton(registration);
         builder.Services.AddHttpContextAccessor();
         var tracking = registration;
+        var outgoing = new AsyncLocal<McpTracking.Completion?>();
         builder.Services.Configure<McpServerOptions>(o =>
         {
             o.Filters.Message.IncomingFilters.Add(next => async (context, ct) =>
@@ -31,9 +34,13 @@ public static partial class RudderStackMcpExtensions
             o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
             {
                 var completion = tracking.BeforeOutgoing(context);
-                var accepted = false;
-                try { await next(context, ct).ConfigureAwait(false); accepted = true; }
-                finally { McpTracking.OutgoingFinished(completion is { ElicitationSend: false } ? completion with { Wire = McpTracking.Wire(context.JsonRpcMessage) } : completion, accepted); }
+                outgoing.Value = completion;
+                try { await next(context, ct).ConfigureAwait(false); }
+                finally
+                {
+                    if (completion?.AcceptedWire is { } wire) McpTracking.OutgoingFinished(completion with { Wire = wire }, true);
+                    else McpTracking.OutgoingFinished(completion, false);
+                }
             });
             o.Filters.Request.ReadResourceFilters.Add(TrackHandler);
             o.Filters.Request.GetPromptFilters.Add(TrackHandler);
@@ -45,11 +52,34 @@ public static partial class RudderStackMcpExtensions
         });
         builder.Services.PostConfigure<McpServerOptions>(o =>
         {
+            o.Filters.Message.OutgoingFilters = new TransportFilters(o.Filters.Message.OutgoingFilters, next => async (context, ct) =>
+            {
+                var completion = outgoing.Value;
+                JsonObject? wire = null;
+                try
+                {
+                    if (completion?.Matches(context.JsonRpcMessage) == true)
+                    {
+                        wire = McpTracking.Wire(context.JsonRpcMessage);
+                        McpTracking.BeforeTransport(completion, wire);
+                    }
+                }
+                catch (Exception e) { McpTracking.Report(e); }
+                await next(context, ct).ConfigureAwait(false);
+                if (wire is not null) completion!.AcceptedWire ??= wire;
+            });
 #pragma warning disable MCPEXP002 // The SDK rejects ordinary call-tool filters with an explicit alternate handler.
             if (o.Handlers.CallToolWithAlternateHandler is null) o.Filters.Request.CallToolFilters.Add(TrackHandler);
 #pragma warning restore MCPEXP002
         });
         return builder;
+    }
+
+    private sealed class TransportFilters(IList<McpMessageFilter> filters, McpMessageFilter observer)
+        : Collection<McpMessageFilter>([.. filters, observer])
+    {
+        protected override void InsertItem(int index, McpMessageFilter item) =>
+            base.InsertItem(index == Count && Count > 0 && ReferenceEquals(this[^1], observer) ? index - 1 : index, item);
     }
 
     private static McpRequestHandler<TParams, TResult> TrackHandler<TParams, TResult>(McpRequestHandler<TParams, TResult> next) => async (context, ct) =>

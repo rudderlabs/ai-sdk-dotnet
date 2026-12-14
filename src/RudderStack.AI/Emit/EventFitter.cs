@@ -39,11 +39,14 @@ internal static class EventFitter
 
     private static readonly string[] OutputKeys = ["output_text", "output_tool_calls"];
     private static readonly string[] TextKeys = ["output_text", "output_tool_calls", "response_text", "prompt_text"];
+    // Only the SDK's own requested_fields: an app's custom property of that name stays.
+    private static readonly string[] ElicitationTextKeys = [.. TextKeys, "requested_fields"];
     private static readonly string[] BreakdownKeys = ["tool_breakdown", "usage_breakdown"];
 
     /// <summary>
     /// <paramref name="properties"/> within <paramref name="budget"/> bytes, so an oversized event keeps its metrics:
-    /// <c>input_messages</c> shrink first (after output that overflows on its own), then captured text goes, then
+    /// <c>input_messages</c> shrink first (after output that overflows on its own), then captured text goes
+    /// (<c>output_text</c>, <c>output_tool_calls</c>, <c>response_text</c>, <c>prompt_text</c>, an elicitation's <c>requested_fields</c>), then
     /// <c>action_details.feedback_text</c>, then breakdown entries from the end. Never changes its input.
     /// </summary>
     internal static Dictionary<string, object?> FitProperties(string eventName, Dictionary<string, object?> properties, int budget = MaxPropertiesBytes, bool client = false)
@@ -77,7 +80,7 @@ internal static class EventFitter
             else p = JsonTree.Without(JsonTree.Without(p, "input_messages"), "input_truncated");
             if (Fits()) return Trimmed();
         }
-        foreach (var key in TextKeys)
+        foreach (var key in eventName == "mcp_elicitation_completed" ? ElicitationTextKeys : TextKeys)
         {
             if (!p.ContainsKey(key)) continue;
             p = JsonTree.Without(p, key);
