@@ -119,11 +119,44 @@ public sealed class EventPrivacyTests
         var p = Elicitation(recorder);
         Assert.Equal("accept", McpValues.Text(p["elicitation_action"]));
         Assert.Equal(capture == "on" ? "[\"ok\"]" : null, p["requested_fields"]?.ToJsonString());
-    }, protocol: protocol, configure: Asks, clientConfigure: o => o.Handlers.ElicitationHandler = async (_, ct) =>
+    }, protocol: protocol, configure: Asks, clientConfigure: o => o.Handlers.ElicitationHandler = (_, _) => ValueTask.FromResult(new ElicitResult { Action = "accept" }));
+
+    [Fact]
+    public Task RequestedFieldsKeepOriginalCallOnImmediateRetry()
     {
-        Assert.True(await RudderStackAI.FlushAsync(ct: ct)); // a 2026-07-28 retry finds its question registered
-        return new ElicitResult { Action = "accept" };
-    });
+        var retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var originalId = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var safeNames = Enumerable.Range(0, 100).Select(index => $"safe{index:D3}").ToArray();
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Elicitation(recorder);
+            Assert.Equal(await originalId.Task.WaitAsync(ct), McpValues.Text(p["request_id"]));
+            Assert.Equal(safeNames, p["requested_fields"]?.AsArray().Select(McpValues.Text));
+        }, protocol: "2026-07-28", configure: b =>
+        {
+            b.WithCallToolHandler((context, _) =>
+            {
+                if (context.JsonRpcRequest.Params?["inputResponses"] is JsonObject)
+                {
+                    retried.TrySetResult();
+                    return ValueTask.FromResult(new CallToolResult { Content = [] });
+                }
+                originalId.TrySetResult(McpValues.RequestId(context.JsonRpcRequest.Id.Id));
+                var ask = Ask();
+                ask.RequestedSchema!.Properties = safeNames.Concat(Enumerable.Range(0, 1000).Select(index => $"private{index}@example.com"))
+                    .ToDictionary(name => name, _ => (ElicitRequestParams.PrimitiveSchemaDefinition)new ElicitRequestParams.BooleanSchema());
+                throw new InputRequiredException(new Dictionary<string, InputRequest> { ["ok"] = InputRequest.ForElicitation(ask) }, "immediate");
+            });
+            b.Services.Configure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
+            {
+                await next(context, ct);
+                if (context.JsonRpcMessage is JsonRpcResponse response && McpTracking.Wire(response)["result"]?["resultType"]?.GetValue<string>() == "input_required")
+                    await retried.Task.WaitAsync(ct);
+            }));
+        }, clientConfigure: o => o.Handlers.ElicitationHandler = (_, _) => ValueTask.FromResult(new ElicitResult { Action = "accept" }));
+    }
 
     [Theory]
     [InlineData("2025-11-25")]
@@ -187,12 +220,20 @@ public sealed class EventPrivacyTests
         });
     }
 
-    [Fact]
-    public async Task RequestedFieldsNotSentWhenTheQuestionsWriteFails()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestedFieldsNotSentWhenTheQuestionsWriteFails(bool endSession)
     {
         var recorder = ServerTests.Recorder(); var transport = new FailingElicitationTransport();
         var services = new ServiceCollection(); services.AddLogging();
+        var initialized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ServerTests.Configure(services.AddMcpServer(), recorder, o => o.CaptureContent = true);
+        services.Configure<McpServerOptions>(o => o.Filters.Message.IncomingFilters.Add(next => async (context, ct) =>
+        {
+            await next(context, ct);
+            if (context.JsonRpcMessage is JsonRpcNotification { Method: "notifications/initialized" }) initialized.TrySetResult();
+        }));
         await using var provider = services.BuildServiceProvider();
         await using var server = McpServer.Create(transport, provider.GetRequiredService<IOptions<McpServerOptions>>().Value);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -200,10 +241,23 @@ public sealed class EventPrivacyTests
         await transport.Incoming.Writer.WriteAsync(new JsonRpcRequest { Id = new(1), Method = "initialize", Params = JsonNode.Parse("""{"protocolVersion":"2025-11-25","clientInfo":{"name":"witness","version":"1.0.0"},"capabilities":{"elicitation":{"form":{}}}}""") }, stop.Token);
         await transport.Outgoing.Reader.ReadAsync(stop.Token);
         await transport.Incoming.Writer.WriteAsync(new JsonRpcNotification { Method = "notifications/initialized" }, stop.Token);
-        await Assert.ThrowsAsync<IOException>(async () => await server.ElicitWithRudderStackAsync(Ask(), stop.Token));
-        Assert.True(await RudderStackAI.FlushAsync(ct: stop.Token));
+        await initialized.Task.WaitAsync(stop.Token);
+        var asking = server.ElicitWithRudderStackAsync(Ask(), TestContext.Current.CancellationToken).AsTask();
+        await transport.Outgoing.Reader.ReadAsync(stop.Token);
+        try
+        {
+            if (endSession)
+            {
+                await stop.CancelAsync();
+                Assert.True(await RudderStackAI.FlushAsync(ct: TestContext.Current.CancellationToken));
+                Assert.Equal("cancelled", McpValues.Text(Elicitation(recorder)["error_type"]));
+            }
+        }
+        finally { transport.Release.TrySetResult(); }
+        await Assert.ThrowsAsync<IOException>(async () => await asking);
+        Assert.True(await RudderStackAI.FlushAsync(ct: TestContext.Current.CancellationToken));
         var p = Elicitation(recorder);
-        Assert.Equal("connection_error", McpValues.Text(p["error_type"]));
+        Assert.Equal(endSession ? "cancelled" : "connection_error", McpValues.Text(p["error_type"]));
         Assert.False(p.ContainsKey("requested_fields"));
         await stop.CancelAsync(); await running;
     }
@@ -212,15 +266,194 @@ public sealed class EventPrivacyTests
     {
         internal Channel<JsonRpcMessage> Incoming { get; } = Channel.CreateUnbounded<JsonRpcMessage>();
         internal Channel<JsonRpcMessage> Outgoing { get; } = Channel.CreateUnbounded<JsonRpcMessage>();
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string SessionId => "failing-session";
         public ChannelReader<JsonRpcMessage> MessageReader => Incoming.Reader;
         public async Task SendMessageAsync(JsonRpcMessage message, CancellationToken cancellationToken = default)
         {
             await Outgoing.Writer.WriteAsync(message, cancellationToken);
-            if (message is JsonRpcRequest { Method: "elicitation/create" }) throw new IOException("write failed");
+            if (message is JsonRpcRequest { Method: "elicitation/create" })
+            {
+                await Release.Task;
+                throw new IOException("write failed");
+            }
         }
         public ValueTask DisposeAsync() { Incoming.Writer.TryComplete(); return ValueTask.CompletedTask; }
     }
+
+    private static ValueTask<McpTracking.Request?> InputCall(McpTracking tracking, McpServer server, int id, string? state, CancellationToken ct)
+    {
+        var pars = new JsonObject { ["name"] = "echo" };
+        if (state is not null)
+        {
+            pars["requestState"] = state;
+            pars["inputResponses"] = new JsonObject { ["ok"] = new JsonObject { ["action"] = "accept" } };
+        }
+        return tracking.BeforeIncoming(new(server, new JsonRpcRequest { Id = new(id), Method = "tools/call", Params = pars }), ct);
+    }
+
+    private static JsonRpcResponse InputQuestion(int id, string state) => new()
+    {
+        Id = new(id),
+        Result = new JsonObject
+        {
+            ["resultType"] = "input_required",
+            ["requestState"] = state,
+            ["inputRequests"] = JsonNode.Parse("""{"ok":{"method":"elicitation/create","params":{"requestedSchema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}}"""),
+        },
+    };
+
+    private static async Task<McpTracking.Request> RegisterQuestion(McpTracking tracking, McpServer server, int id, string state, CancellationToken ct)
+    {
+        var request = (await InputCall(tracking, server, id, null, ct))!;
+        McpTracking.OutgoingFinished(tracking.BeforeOutgoing(new(server, InputQuestion(id, state))), true);
+        return request;
+    }
+
+    private static async Task RetryQuestion(McpTracking tracking, McpServer server, int id, string state, CancellationToken ct)
+    {
+        var request = (await InputCall(tracking, server, id, state, ct))!;
+        await request.Ready.WaitAsync(ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RequestedFieldsNotSentWhenInputRequiredWriteFailsOrTimesOut(bool timeout)
+    {
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, _, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            tracking.Options.CaptureContent = true;
+            var clock = new FakeTimeProvider();
+            RudderStackAI.Clock = clock;
+            var question = (await InputCall(tracking, server, 101, null, ct))!;
+            var writing = server.SendMessageAsync(InputQuestion(101, "write"), ct);
+            try
+            {
+                await attempted.Task.WaitAsync(ct);
+                if (timeout)
+                {
+                    clock.Advance(TimeSpan.FromSeconds(10));
+                    await question.Done.Task.WaitAsync(ct);
+                    release.TrySetResult();
+                    await writing;
+                }
+                else
+                {
+                    await Assert.ThrowsAsync<IOException>(async () => await writing);
+                }
+                await RetryQuestion(tracking, server, 102, "write", ct);
+                Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+                var p = Elicitation(recorder);
+                Assert.Equal("101", McpValues.Text(p["request_id"]));
+                Assert.False(p.ContainsKey("requested_fields"));
+            }
+            finally { release.TrySetResult(); RudderStackAI.Clock = TimeProvider.System; }
+        }, protocol: "2026-07-28", configure: b => b.Services.Configure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
+        {
+            if (context.JsonRpcMessage is JsonRpcResponse response && response.Id == new RequestId(101))
+            {
+                attempted.TrySetResult();
+                if (!timeout) throw new IOException("write failed");
+                await release.Task.WaitAsync(ct);
+            }
+            await next(context, ct);
+        })));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RequestedFieldsUseCaptureBeforeIdentityResolves(bool atRetry) => BoundaryTests.Stream(async (server, _, recorder, ct) =>
+    {
+        var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        var identity = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tracking.Options.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(null);
+        tracking.Options.CaptureContent = atRetry;
+        if (!atRetry) tracking.Options.IdentifyAsync = (_, _) => new(identity.Task);
+        var original = await RegisterQuestion(tracking, server, 101, "capture", ct);
+        if (!atRetry)
+        {
+            tracking.Options.CaptureContent = true;
+            identity.SetResult(null);
+        }
+        await original.Done.Task.WaitAsync(ct);
+        if (atRetry)
+        {
+            tracking.Options.CaptureContent = false;
+            tracking.Options.IdentifyAsync = (_, _) => new(identity.Task);
+        }
+        var retry = (await InputCall(tracking, server, 102, "capture", ct))!;
+        tracking.Options.CaptureContent = true;
+        identity.TrySetResult(null);
+        await retry.Ready.WaitAsync(ct);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var p = Elicitation(recorder);
+        Assert.Equal("101", McpValues.Text(p["request_id"]));
+        Assert.False(p.ContainsKey("requested_fields"));
+    }, protocol: "2026-07-28");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RequestedFieldsSuppressOverlapWithUnresolvedIdentity(bool unresolvedFirst) => BoundaryTests.Stream(async (server, _, recorder, ct) =>
+    {
+        var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        tracking.Options.CaptureContent = true;
+        var identity = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tracking.Options.IdentifyAsync = null;
+        if (!unresolvedFirst) await RegisterQuestion(tracking, server, 101, "overlap", ct);
+        tracking.Options.IdentifyAsync = (_, _) => new(identity.Task);
+        var pending = await RegisterQuestion(tracking, server, 102, "overlap", ct);
+        tracking.Options.IdentifyAsync = null;
+        if (unresolvedFirst) await RegisterQuestion(tracking, server, 101, "overlap", ct);
+        await RetryQuestion(tracking, server, 103, "overlap", ct);
+        identity.SetResult(null);
+        await pending.Done.Task.WaitAsync(ct);
+        await RetryQuestion(tracking, server, 104, "overlap", ct);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var events = recorder.Tracks.Where(track => McpValues.Text(track["event"]) == "mcp_elicitation_completed").Select(track => track["properties"]!.AsObject()).ToArray();
+        Assert.Collection(events, first => Assert.Equal("101", McpValues.Text(first["request_id"])), second => Assert.Equal("102", McpValues.Text(second["request_id"])));
+        Assert.All(events, p => Assert.False(p.ContainsKey("requested_fields")));
+    }, protocol: "2026-07-28");
+
+    [Theory]
+    [InlineData("pending")]
+    [InlineData("shared")]
+    [InlineData("expired")]
+    public Task RequestedFieldsWaitAnHourAfterCapacityEviction(string eviction) => BoundaryTests.Stream(async (server, _, recorder, ct) =>
+    {
+        var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        tracking.Options.CaptureContent = true;
+        tracking.Standalone(server).State.ContinuationLimit = 2;
+        var clock = new FakeTimeProvider();
+        RudderStackAI.Clock = clock;
+        try
+        {
+            for (var index = 0; index < 3; index++)
+            {
+                var state = $"evict-{index}";
+                await RegisterQuestion(tracking, server, 110 + index, state, ct);
+                if (eviction == "expired" && index == 1) clock.Advance(TimeSpan.FromHours(1));
+                if (eviction != "shared") continue;
+                await RegisterQuestion(tracking, server, 120 + index, state, ct);
+                await RetryQuestion(tracking, server, 130 + index, state, ct);
+            }
+            await RegisterQuestion(tracking, server, 201, "fresh", ct);
+            await RetryQuestion(tracking, server, 202, "fresh", ct);
+            clock.Advance(TimeSpan.FromHours(1));
+            await RegisterQuestion(tracking, server, 203, "fresh", ct);
+            await RetryQuestion(tracking, server, 204, "fresh", ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            JsonNode? Fields(string id) => Assert.Single(recorder.Tracks, track => McpValues.Text(track["event"]) == "mcp_elicitation_completed" && McpValues.Text(track["properties"]?["request_id"]) == id)["properties"]?["requested_fields"];
+            Assert.Equal(eviction == "expired" ? "[\"ok\"]" : null, Fields("201")?.ToJsonString());
+            Assert.Equal("[\"ok\"]", Fields("203")?.ToJsonString());
+        }
+        finally { RudderStackAI.Clock = TimeProvider.System; }
+    }, protocol: "2026-07-28");
 
     [Fact]
     public Task RequestedFieldsWhenTheClientCannotElicit() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
@@ -229,7 +462,7 @@ public sealed class EventPrivacyTests
         Assert.True(await RudderStackAI.FlushAsync(ct: ct));
         var p = Elicitation(recorder);
         Assert.Equal("invalid_request", McpValues.Text(p["error_type"]));
-        Assert.Equal("[\"ok\"]", p["requested_fields"]?.ToJsonString());
+        Assert.False(p.ContainsKey("requested_fields"));
     }, elicit: false, configure: Asks);
 
     [Fact]

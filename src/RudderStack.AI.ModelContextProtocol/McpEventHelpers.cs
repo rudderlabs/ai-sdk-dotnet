@@ -87,10 +87,6 @@ public static partial class RudderStackMcpExtensions
             {
                 var errorType = cancellationToken.IsCancellationRequested ? "cancelled" : "invalid_request";
                 var duration = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                // Names, not the schema, wait for the caller's identity; a schema that fails to encode costs the names.
-                JsonArray? fields = null;
-                try { if (McpTracking.Capture(parent.Options).Fallback && parameters.Mode != "url" && parameters.RequestedSchema?.Properties is { } props) fields = McpValues.RequestedFields(props.Keys); }
-                catch (Exception) { }
                 async Task Record()
                 {
                     try
@@ -100,7 +96,6 @@ public static partial class RudderStackMcpExtensions
                         p["elicitation_action"] = "cancel"; p["error_type"] = errorType;
                         p["duration_ms"] = duration;
                         if (parent.Message.Method == "tools/call") { p["tool_name"] = parent.Name; p["request_id"] = McpValues.RequestId(parent.Message.Id.Id); }
-                        if (fields is not null && McpTracking.Capture(parent.Options).Fallback) p["requested_fields"] = fields;
                         McpTracking.Send(parent, "mcp_elicitation_completed", p);
                     }
                     catch (Exception trackingError) { McpTracking.Report(trackingError); }
