@@ -89,7 +89,7 @@ internal sealed partial class McpTracking
             return question;
         }
     }
-    private static (InputQuestion? Retained, InputQuestion? Added) FinalInputQuestions(Request r, InputQuestion? question, JsonObject wire)
+    private static (InputQuestion? Retained, InputQuestion? Added) ReconcileInputQuestions(Request r, InputQuestion? question, JsonObject wire)
     {
         if (question is null) return (null, PrepareInputQuestion(r, wire));
         var result = InputResult(wire);

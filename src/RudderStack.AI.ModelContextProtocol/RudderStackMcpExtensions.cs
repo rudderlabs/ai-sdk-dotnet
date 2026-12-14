@@ -58,7 +58,11 @@ public static partial class RudderStackMcpExtensions
                 JsonObject? wire = null;
                 try
                 {
-                    if (completion?.Matches(context.JsonRpcMessage) == true) wire = McpTracking.Wire(context.JsonRpcMessage);
+                    if (completion?.Matches(context.JsonRpcMessage) == true)
+                    {
+                        wire = McpTracking.Wire(context.JsonRpcMessage);
+                        McpTracking.BeforeTransport(completion, wire);
+                    }
                 }
                 catch (Exception e) { McpTracking.Report(e); }
                 await next(context, ct).ConfigureAwait(false);

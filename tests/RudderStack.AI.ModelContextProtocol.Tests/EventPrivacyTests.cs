@@ -443,6 +443,54 @@ public sealed class EventPrivacyTests
         })));
     }
 
+    [Fact]
+    public Task RequestedFieldsSuppressOverlapWithAKeyAddedByAnOutgoingFilter()
+    {
+        const string state = "added-key-overlap";
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, _, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            var pending = await RegisterQuestion(tracking, server, 100, state, ct);
+            await pending.Done.Task.WaitAsync(ct);
+            var original = (await InputCall(tracking, server, 101, null, ct))!;
+            await original.Ready.WaitAsync(ct);
+            var question = InputQuestion(101, state);
+            var requests = question.Result!["inputRequests"]!.AsObject();
+            requests["other"] = requests["ok"]!.DeepClone();
+            requests.Remove("ok");
+            var writing = server.SendMessageAsync(question, ct);
+            try
+            {
+                await sent.Task.WaitAsync(ct);
+                await RetryQuestion(tracking, server, 102, state, ct);
+            }
+            finally { release.TrySetResult(); }
+            await writing;
+            await RetryQuestion(tracking, server, 103, state, ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var replies = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_elicitation_completed").ToArray();
+            Assert.Equal(2, replies.Length);
+            Assert.All(replies, reply => Assert.False(reply["properties"]!.AsObject().ContainsKey("requested_fields")));
+        }, protocol: "2026-07-28", configure: b => b.Services.Configure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
+        {
+            if (context.JsonRpcMessage is JsonRpcResponse response && response.Id == new RequestId(101))
+            {
+                var requests = response.Result!["inputRequests"]!.AsObject();
+                requests["ok"] = requests["other"]!.DeepClone();
+                ReplaceRequestedFields(requests["ok"]!["params"]!["requestedSchema"]!.AsObject());
+                await next(context, ct);
+                sent.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+            else
+            {
+                await next(context, ct);
+            }
+        })));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

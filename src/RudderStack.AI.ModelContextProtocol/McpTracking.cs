@@ -115,6 +115,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     internal sealed record Completion(Request Request, JsonObject Wire, bool ElicitationSend = false, InputQuestion? Question = null)
     {
         internal JsonObject? AcceptedWire;
+        internal (InputQuestion? Retained, InputQuestion? Added)? TransportQuestions;
 
         internal bool Matches(JsonRpcMessage message) => message switch
         {
@@ -480,6 +481,15 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         }
         await timeout.CancelAsync().ConfigureAwait(false);
     }
+    internal static void BeforeTransport(Completion c, JsonObject wire)
+    {
+        if (c.ElicitationSend || c.Request.Message.Method != "tools/call") return;
+        lock (gate)
+        {
+            if (Volatile.Read(ref c.Request.Finished) == 2)
+                c.TransportQuestions ??= ReconcileInputQuestions(c.Request, c.Question, wire);
+        }
+    }
     internal static void OutgoingFinished(Completion? c, bool accepted)
     {
         if (c?.ElicitationSend == true)
@@ -508,7 +518,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         try
         {
-            var (retained, added) = FinalInputQuestions(c.Request, c.Question, c.Wire);
+            var (retained, added) = c.TransportQuestions ?? (c.Question, null);
             var requests = accepted ? InputRequests(c.Wire) : null;
             retained?.Write.TrySetResult(requests);
             added?.Write.TrySetResult(requests);
