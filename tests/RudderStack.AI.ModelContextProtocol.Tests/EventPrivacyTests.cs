@@ -119,7 +119,11 @@ public sealed class EventPrivacyTests
         var p = Elicitation(recorder);
         Assert.Equal("accept", McpValues.Text(p["elicitation_action"]));
         Assert.Equal(capture == "on" ? "[\"ok\"]" : null, p["requested_fields"]?.ToJsonString());
-    }, protocol: protocol, configure: Asks);
+    }, protocol: protocol, configure: Asks, clientConfigure: o => o.Handlers.ElicitationHandler = async (_, ct) =>
+    {
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct)); // a 2026-07-28 retry finds its question registered
+        return new ElicitResult { Action = "accept" };
+    });
 
     [Theory]
     [InlineData("2025-11-25")]
