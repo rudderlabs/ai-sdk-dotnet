@@ -96,7 +96,7 @@ Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by 
 1. `transport`: the ID the transport issued.
 2. `client_header`: the `Mcp-Session-Id` header, when it is a nonzero UUID or 32 hex digits. Any other non-blank header sends no `mcp_session_id`.
 3. `client_conversation`: for a request with neither, the client's own conversation ID from `params._meta` (table below), sent as `sha256:` plus the first 16 hex digits of the SHA-256 of `<key>:<value>`. The raw value is never sent. It must be a string of 1 to 128 printable ASCII characters after trimming; for `sessionId` and `vscode.conversationId` it must be a UUID (lowercased; 32 bare hex digits do not count). A key from another client, or a value that fails, is ignored.
-4. `inactivity`: a UUID the SDK mints per server name, client name (from any source), OAuth client ID, user ID (else anonymous ID) and account ID. A request 30 minutes or more after the key's latest one starts a new ID. This needs a user ID, anonymous ID or OAuth client ID; without one there is no `mcp_session_id`. Requests with a session or a conversation ID neither use nor extend the window.
+4. `inactivity`: a UUID the SDK mints per server name, client name (from any source), OAuth client ID, user ID (else anonymous ID) and account ID; a blank value counts as absent. A request 30 minutes or more after the key's latest one starts a new ID. This needs a user ID, anonymous ID or OAuth client ID; without one there is no `mcp_session_id`. Requests with a session or a conversation ID neither use nor extend the window.
 
 | Client (`client_name`, any ASCII case) | `_meta` key |
 | --- | --- |
@@ -175,7 +175,7 @@ Every difference from the Node.js, Python and Go SDKs, with its reason.
 | MCP low-level list handlers may run after the triggering request has finished. | Read the caller from `RequestContext.User` rather than `IHttpContextAccessor`. |
 | Malformed JSON-RPC IDs are not tracked. | The C# SDK deserializer accepts strings and Int64 IDs; fractional, overflowing and other-shaped IDs are rejected before filters. |
 | The `inactivity` session map holds 10,000 entries per process; the oldest go first. | It sits beside the `mcp_client_seen` window map; an evicted key starts a new ID on its next request. |
-| A 2026-07-28 request that waits for input and is answered 30 minutes or more later starts a new `inactivity` session. | The retry carries the new `mcp_session_id`. |
+| A 2026-07-28 request that waits for input and is answered 30 minutes or more later starts a new `inactivity` session. | The retry carries the new `mcp_session_id` and takes the next `call_index` in it, with no `retry_count`. |
 | Stdio has no HTTP headers or HTTP claims. | Supply identity and client resolvers for stdio. User-Agent and client session-header fallback apply only to HTTP requests. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
 | Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |

@@ -195,13 +195,14 @@ internal sealed partial class McpTracking
         }
         if (r.Scope.Length > 0 || r.DerivedSession is not null)
         {
-            if (position is null)
+            // A position from another counter scope (a late answer in a new session) is not reused.
+            if (position is null || position.CounterKey != CounterKey(r))
             {
-                Position(r);
+                Position(r, countRetry: false);
             }
             else
             {
-                r.Counter = position.Counter;
+                r.Counter = position.Counter; r.CounterKey = position.CounterKey;
                 foreach (var key in new[] { "call_index", "ms_since_previous_call" })
                     if (position.Extra[key] is { } value) r.Extra[key] = value.DeepClone();
             }

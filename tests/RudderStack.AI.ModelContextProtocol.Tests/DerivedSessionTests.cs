@@ -153,6 +153,59 @@ public sealed class DerivedSessionTests
         Assert.NotEqual(b, McpTracking.Derive("s", new McpIdentity { AnonymousId = "b" }, "claude-code", null, now)!.Value.Id);
     }
     [Fact]
+    public Task LateElicitationAnswerCountsInTheNewSessionWithoutARetry()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow); var asked = 0;
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            RudderStackAI.Clock = clock;
+            try
+            {
+                var meta = new JsonObject
+                {
+                    ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                    ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1.0.0" },
+                    ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } },
+                };
+                var id = 100;
+                foreach (var mode in new[] { null, "elicit", "elicit" })
+                {
+                    var args = new JsonObject(); if (mode is not null) args["mode"] = mode;
+                    await client.SendRequestAsync(new JsonRpcRequest { Id = new RequestId(id++), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = args, ["_meta"] = meta.DeepClone() } }, ct);
+                }
+                Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+                var called = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_tool_called").Select(Props).ToList();
+                Assert.Equal(3, called.Count);
+                var sessions = called.Select(p => McpValues.Text(p["mcp_session_id"])).ToList();
+                Assert.Equal(sessions[1], sessions[2]); Assert.NotEqual(sessions[0], sessions[1]);
+                Assert.Equal([0, 0, 1], called.Select(p => p["call_index"]!.GetValue<int>()));
+                Assert.All(called.Skip(1), p => Assert.Null(p["retry_count"]));
+                // The late answer must not count toward the new session's retry hashes: the identical next call is its first.
+                Assert.Equal(1, Assert.Single(McpTracking.counters.Single(c => c.Key.Contains(sessions[1]!)).Value.Hashes).Value);
+            }
+            finally { RudderStackAI.Clock = TimeProvider.System; }
+        }, protocol: "2026-07-28", clientConfigure: o => o.Handlers = new() { ElicitationHandler = (_, _) => { if (Interlocked.Increment(ref asked) == 1) clock.Advance(TimeSpan.FromMinutes(31)); return ValueTask.FromResult(new ElicitResult { Action = "accept" }); } });
+    }
+    [Fact]
+    public void BlankUserIdCountsAsAbsentWhenPickingTheDerivedSession()
+    {
+        McpTracking.ResetForTests();
+        var now = DateTimeOffset.UnixEpoch;
+        Assert.Null(McpTracking.Derive("s", new McpIdentity { UserId = " " }, "claude-code", null, now));
+        Assert.Null(McpTracking.Derive("s", new McpIdentity { UserId = "\u0085\u3000", AnonymousId = " " }, "claude-code", null, now));
+        var a = McpTracking.Derive("s", new McpIdentity { UserId = " ", AnonymousId = "anon-a" }, "claude-code", null, now)!.Value.Id;
+        var b = McpTracking.Derive("s", new McpIdentity { UserId = " ", AnonymousId = "anon-b" }, "claude-code", null, now)!.Value.Id;
+        Assert.NotEqual(a, b);
+        Assert.Equal(a, McpTracking.Derive("s", new McpIdentity { UserId = " ", AnonymousId = "anon-a" }, "claude-code", null, now)!.Value.Id);
+    }
+    [Fact]
+    public void OAuthClientIdsDifferingAfterCharacter256GetDifferentSessions()
+    {
+        McpTracking.ResetForTests();
+        var now = DateTimeOffset.UnixEpoch; var prefix = new string('c', 256);
+        Assert.NotEqual(McpTracking.Derive("s", new McpIdentity { OAuthClientId = prefix + "a" }, "claude-code", null, now)!.Value.Id, McpTracking.Derive("s", new McpIdentity { OAuthClientId = prefix + "b" }, "claude-code", null, now)!.Value.Id);
+    }
+    [Fact]
     public async Task IssuedSessionIsSentAsTransport()
     {
         var recorder = ServerTests.Recorder();

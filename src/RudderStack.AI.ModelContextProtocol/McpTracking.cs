@@ -24,7 +24,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         .SingleOrDefault(f => typeof(McpServer).IsAssignableFrom(f.FieldType));
     private static readonly BoundedMap<DateTimeOffset> seen = [];
     private static readonly BoundedMap<(McpClientInfo Client, DateTimeOffset Until, long Sequence)> remembered = [];
-    private static readonly BoundedMap<Counter> counters = [];
+    internal static readonly BoundedMap<Counter> counters = [];
     private static readonly BoundedMap<(string Id, DateTimeOffset Last)> inactivity = [];
     private static readonly TimeSpan InactivityWindow = TimeSpan.FromMinutes(30);
     private static long initializeSequence;
@@ -106,6 +106,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal bool Injected;
         internal int ElicitationSends;
         internal Counter? Counter;
+        internal string? CounterKey;
         internal string? InjectedEvent;
         internal bool Http;
         internal long InitializeSequence;
@@ -395,7 +396,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     internal static (string Id, string Source)? Derive(string? server, McpIdentity identity, string? clientName, JsonObject? meta, DateTimeOffset now)
     {
         if (McpValues.Conversation(clientName, meta) is { } conversation) return (conversation, "client_conversation");
-        if (string.IsNullOrEmpty(identity.UserId) && string.IsNullOrEmpty(identity.AnonymousId) && string.IsNullOrEmpty(identity.OAuthClientId)) return null;
+        if (DerivedUser(identity) is null && McpValues.Opaque(identity.OAuthClientId) is null) return null;
         var key = JsonSerializer.Serialize(new[] { server, identity.AccountId, clientName, identity.OAuthClientId, DerivedUser(identity) });
         lock (gate)
         {
@@ -409,14 +410,17 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             return (id, "inactivity");
         }
     }
-    private static string? DerivedUser(McpIdentity identity) => string.IsNullOrEmpty(identity.UserId) ? identity.AnonymousId : identity.UserId;
+    // Blank values count as absent; a present one keys raw and uncapped.
+    private static string? DerivedUser(McpIdentity identity) => McpValues.Opaque(identity.UserId) is not null ? identity.UserId : McpValues.Opaque(identity.AnonymousId) is not null ? identity.AnonymousId : null;
     private static string SeenKey(string? server, McpIdentity identity, string? clientName) => JsonSerializer.Serialize(new[] { server, identity.AccountId, clientName, identity.OAuthClientId, identity.UserId ?? identity.AnonymousId });
-    private static void Position(Request r)
-    {
+    private static string CounterKey(Request r) =>
         // A derived session keys a longer array, so it cannot equal a raw session's key.
-        var key = JsonSerializer.Serialize(r.Scope.Length > 0
+        JsonSerializer.Serialize(r.Scope.Length > 0
             ? new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope }
             : [McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, DerivedUser(r.Identity), "derived", r.DerivedSession]);
+    private static void Position(Request r, bool countRetry = true)
+    {
+        var key = r.CounterKey = CounterKey(r);
         var map = r.Server.SessionId is not null ? r.State.Counters : counters;
         lock (gate)
         {
@@ -427,6 +431,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             if (c.Last is { } last) r.Extra["ms_since_previous_call"] = Math.Max(0, Stopwatch.GetElapsedTime(last, r.Start).TotalMilliseconds);
             c.Last = Math.Max(c.Last ?? r.Start, r.End ?? r.Start);
             var hash = McpValues.Hash(McpValues.Text(r.Params["name"]) + ":" + McpValues.Canonical(r.Arguments)?.ToJsonString());
+            if (!countRetry) return;
             r.Extra["retry_count"] = c.Hashes.GetValueOrDefault(hash);
             c.Hashes[hash] = c.Hashes.GetValueOrDefault(hash) + 1;
             c.Hashes.Bound(1000);
