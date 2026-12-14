@@ -397,7 +397,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         if (McpValues.Conversation(clientName, meta) is { } conversation) return (conversation, "client_conversation");
         if (DerivedUser(identity) is null && McpValues.Opaque(identity.OAuthClientId) is null) return null;
-        var key = JsonSerializer.Serialize(new[] { server, identity.AccountId, clientName, identity.OAuthClientId, DerivedUser(identity) });
+        var key = JsonSerializer.Serialize(new[] { server, identity.AccountId, clientName, McpValues.Opaque(identity.OAuthClientId) is null ? null : identity.OAuthClientId, DerivedUser(identity) });
         lock (gate)
         {
             var id = Guid.NewGuid().ToString(); var last = now;
