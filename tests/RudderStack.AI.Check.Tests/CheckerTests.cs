@@ -79,6 +79,8 @@ public sealed class CheckerTests : IDisposable
     [InlineData("{\"$id\":\"https://example.com/s\"}")]
     [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"type\":5}")]
     [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"maxLength\":-1}")]
+    [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"minItems\":-1}")]
+    [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"maxItems\":1.5}")]
     [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"unknown\":true}")]
     [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"pattern\":\"[\"}")]
     [InlineData("{\"$id\":\"https://example.com/s\",\"$defs\":{},\"allOf\":[]}")]
@@ -133,12 +135,12 @@ public sealed class CheckerTests : IDisposable
                 "i":{"if":{"type":"string"},"then":{"pattern":"^x"},"else":{"minimum":0}},
                 "j":{"$ref":"https://example.com/client#/$defs/c"},"k":{"uniqueItems":true},
                 "l":{"anyOf":[{"type":"string"}]},"m":{"not":{"type":"string"}},
-                "n":{"enum":[1,true]},"o":{"minLength":2}
+                "n":{"enum":[1,true]},"o":{"minLength":2},"p":{"minItems":1},"r":{"maxItems":2}
             }}}}
             """);
         var client = Write("client.json", """{"$id":"https://example.com/client","$defs":{"c":{"$ref":"#/$defs/d"},"d":{"type":"integer"}}}""");
         var schemas = new Schemas(spec, client);
-        var instance = Json.Parse("""{"a":1,"b":true,"c":1,"d":"😀😀","f":2,"g":[1],"h":1,"i":"y","j":1.5,"k":[{"x":1},{"x":1.0}],"l":1,"m":"s","n":1.0,"o":"😀","q":1}""");
+        var instance = Json.Parse("""{"a":1,"b":true,"c":1,"d":"😀😀","f":2,"g":[1],"h":1,"i":"y","j":1.5,"k":[{"x":1},{"x":1.0}],"l":1,"m":"s","n":1.0,"o":"😀","p":[],"q":1,"r":[1,2,3]}""");
         Assert.Equal(
         [
             "properties.a: not of type string or null", "properties.b: not 1.0",
@@ -146,21 +148,38 @@ public sealed class CheckerTests : IDisposable
             "properties.f: greater than 1", "properties.g: fails items", "properties.i: does not match '^x'",
             "properties.j: not of type integer", "properties.k: items not unique",
             "properties.l: matches none of anyOf", "properties.m: matches a schema it must not",
-            "properties.o: shorter than 2", "properties: missing required 'z'", "properties: not allowed",
+            "properties.o: shorter than 2", "properties.p: fails minItems", "properties.r: fails maxItems",
+            "properties: missing required 'z'", "properties: not allowed",
             "properties: unexpected 'q'"
         ], schemas.Errors(schemas.Spec, "e", instance));
         Assert.Equal(["properties.i: less than 0", "properties: unexpected 'z'"],
-            schemas.Errors(schemas.Spec, "e", Json.Parse("""{"a":"","z":1,"i":-1,"n":true,"c":1.5}""")));
+            schemas.Errors(schemas.Spec, "e", Json.Parse("""{"a":"","z":1,"i":-1,"n":true,"c":1.5,"p":[1],"r":[1,2]}""")));
     }
     [Theory]
     [InlineData("format")]
-    [InlineData("minItems")]
     [InlineData("propertyNames")]
     [InlineData("unevaluatedProperties")]
     public void UnsupportedKeywordsMatchNode(string keyword)
     {
         var spec = Write("schema.json", "{\"$id\":\"https://example.com/s\",\"$defs\":{},\"" + keyword + "\":1}");
         Assert.Equal(2, Run("check", Fixture("empty"), "--no-ai-events", "--spec", spec).Code);
+    }
+    [Theory]
+    [InlineData(0, "minItems")]
+    [InlineData(1, null)]
+    [InlineData(101, "maxItems")]
+    public void BundledElicitationRequestedFieldsBounds(int count, string? failedKeyword)
+    {
+        var lines = File.ReadAllLines(Fixture("mcp_requested_fields"));
+        var elicitation = JsonNode.Parse(lines[1])!;
+        elicitation["properties"]!["requested_fields"] = JsonSerializer.SerializeToNode(Enumerable.Range(0, count).Select(index => $"f{index}"));
+        lines[1] = elicitation.ToJsonString();
+
+        var (Code, Out, Err) = Run("check", Write("capture.jsonl", string.Join('\n', lines)), "--capture-content");
+        Assert.Empty(Err);
+        Assert.Equal(failedKeyword == null ? 0 : 1, Code);
+        var failures = Out.Split('\n').Where(line => line.StartsWith("FAIL:", StringComparison.Ordinal));
+        Assert.Equal(failedKeyword == null ? [] : [$"FAIL: #1 mcp_elicitation_completed (spec): properties.requested_fields: fails {failedKeyword}"], failures);
     }
     [Fact]
     public void BundledSchemasAndAnnotations()
