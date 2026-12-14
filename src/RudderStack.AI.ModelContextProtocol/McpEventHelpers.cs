@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -96,6 +98,7 @@ public static partial class RudderStackMcpExtensions
                         p["elicitation_action"] = "cancel"; p["error_type"] = errorType;
                         p["duration_ms"] = duration;
                         if (parent.Message.Method == "tools/call") { p["tool_name"] = parent.Name; p["request_id"] = McpValues.RequestId(parent.Message.Id.Id); }
+                        if (McpTracking.Capture(parent.Options).Fallback && McpValues.RequestedFields(JsonSerializer.SerializeToNode(parameters, McpJsonUtilities.DefaultOptions)) is { } fields) p["requested_fields"] = fields;
                         McpTracking.Send(parent, "mcp_elicitation_completed", p);
                     }
                     catch (Exception trackingError) { McpTracking.Report(trackingError); }

@@ -84,6 +84,26 @@ internal static partial class McpValues
         return x.Length.CompareTo(y.Length);
     });
     internal static JsonArray Names(IEnumerable<string> keys) => new(keys.Take(100).Select(k => JsonValue.Create(Cap(k, 64))).ToArray());
+    internal const int MaxLabelLength = 64;
+    internal const int MaxListItems = 100;
+    /// <summary>
+    /// <c>requested_fields</c> of a form elicitation (spec/fixtures/mcp-requested-fields-v0.1.json): the top-level property
+    /// names of its <c>requestedSchema</c> in code point order, each cut, deduplicated, capped. The server builds this schema
+    /// at call time, so a name the built-in rules would mask, whole or cut, is left out.
+    /// </summary>
+    internal static JsonArray? RequestedFields(JsonNode? pars)
+    {
+        if (pars is not JsonObject o || Text(o["mode"]) == "url" || (o["requestedSchema"] as JsonObject)?["properties"] is not JsonObject props) return null;
+        var kept = new List<string>();
+        foreach (var name in props.Select(p => p.Key).OrderBy(k => k, CodePointOrder))
+        {
+            if (kept.Count == MaxListItems) break;
+            var cut = Cap(name, MaxLabelLength);
+            if (Sensitive(name) || Sensitive(cut) || (kept.Count > 0 && kept[^1] == cut)) continue;
+            kept.Add(cut);
+        }
+        return kept.Count == 0 ? null : Names(kept);
+    }
     internal static JsonNode? Canonical(JsonNode? n) => n switch { JsonObject o => new JsonObject(o.OrderBy(p => p.Key, CodePointOrder).Select(p => KeyValuePair.Create(p.Key, Canonical(p.Value)))), JsonArray a => new JsonArray([.. a.Select(Canonical)]), _ => n?.DeepClone() };
     internal static string ErrorType(int code) => code switch { -32700 or -32600 or -32601 or -32602 or -32020 or -32021 or -32022 => "invalid_request", -32001 => "timeout", -32000 => "connection_error", -32042 => "auth_error", _ => "api_error" };
 }

@@ -135,6 +135,7 @@ internal static class Events
             var leaked = Content.Where(k => props.ContainsKey(k) && !policy.Keeps(k)).ToList();
             if (!policy.Keeps("feedback_text") && Obj(Get(props, "action_details")).ContainsKey("feedback_text")) leaked.Add("feedback_text");
             if (policy.IntentSummaryOff && props.ContainsKey("intent_summary")) leaked.Add("intent_summary");
+            if (!policy.Fallback && name == "mcp_elicitation_completed" && props.ContainsKey("requested_fields")) leaked.Add("requested_fields");
             if (leaked.Count > 0) problems.Add($"{where}: content sent with capture off: {Repr(Sorted(leaked))}");
             if (system && Truthy(user)) problems.Add($"{where}: system-triggered event carries userId {Repr(user)}");
             var userId = opts.Value("user-id");

@@ -20,7 +20,7 @@ await RudderStackAI.RunInteractionAsync(
 
 | Field | Sends |
 | --- | --- |
-| `Default` | Every key not set at this level (not `IntentSummary` or `Spans.Http`). |
+| `Default` | Every key not set at this level (not `IntentSummary` or `Spans.Http`), and MCP `requested_fields`. |
 | `AnswerText` | `prompt_text` and `response_text`. |
 | `LlmCalls` | `input_messages`, `input_truncated`, `output_text` and `output_tool_calls` (with `EmitLlmCalls`). |
 | `Spans` | Span content: `Default`, `Messages` (prompt, completion, error text), `ToolCalls` (tool arguments and results), `Http` (URL path without the query string, masked; off unless set). |

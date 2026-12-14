@@ -43,7 +43,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal bool Ended;
         internal readonly BoundedMap<Request> Pending = [];
         internal readonly BoundedMap<Counter> Counters = [];
-        internal readonly BoundedMap<(Request Request, DateTimeOffset Until)> Continuations = [];
+        internal readonly BoundedMap<(Request Request, DateTimeOffset Until, JsonArray? RequestedFields)> Continuations = [];
         internal Catalog Catalog = new();
         internal long InitializeSequence;
         internal McpClientInfo? Client;
@@ -412,6 +412,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                     var r = new Request { Server = parent.Server, State = parent.State, Options = parent.Options, Message = request, Params = [], Identity = new(), Base = [], Scope = parent.Scope, Owner = parent.Owner, ClientKey = parent.ClientKey, Name = parent.Name };
                     r.Ready = InheritIdentity(r, parent);
                     if (parent.Message.Method == "tools/call") r.Extra["request_id"] = McpValues.RequestId(parent.Message.Id.Id);
+                    if (Capture(r.Options).Fallback && McpValues.RequestedFields(request.Params) is { } fields) r.Extra["requested_fields"] = fields;
                     lock (gate)
                     {
                         foreach (var expired in state.Pending.Where(p => p.Key.StartsWith("elicit:", StringComparison.Ordinal) && Stopwatch.GetElapsedTime(p.Value.Start) > TimeSpan.FromHours(1)).Select(p => p.Key).ToArray()) state.Pending.Remove(expired);

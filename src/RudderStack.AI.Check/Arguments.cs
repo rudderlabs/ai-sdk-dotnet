@@ -229,6 +229,8 @@ internal sealed class CapturePolicy(bool on, object? policy)
         return policy == null ? on : policy is List<object?> || Truthy(policy);
     }
     internal bool IntentSummaryOff => Get(Obj(policy), "intentSummary") is false;
+    // The default chain alone: no per-kind key sends requested_fields.
+    internal bool Fallback => Key("default");
     internal bool Keeps(string field) => Key(field switch
     {
         "prompt_text" or "response_text" => "answerText",

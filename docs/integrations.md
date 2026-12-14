@@ -93,7 +93,7 @@ Configure the analytics client with `RudderStackAI.Configure`. Call `ShutdownAsy
 
 Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by default. Calls emit `mcp_tool_called`, `mcp_resource_read` and `mcp_prompt_used`; elicitation emits `mcp_elicitation_completed`. Identity is resolved once per request from its verified claims. Client details prefer initialize and request metadata, then session state, `ResolveClient`, remembered initialization, `ClientInfoFallback` and the HTTP User-Agent allowlist. Raw User-Agent headers are never emitted. Session IDs use the transport's issued ID; a header fallback must be a nonzero UUID or 32 hex digits. Request `_meta` supplies interaction and trace joins.
 
-Tool arguments, results, resource contents, prompt text and elicitation answers are never automatically captured. `CaptureContent` enables masked, capped `call_reason`, feedback text and final error messages. Content and declared-event properties wait for transport acceptance, with a ten-second bound; acceptance does not prove client receipt. Tracking uses the core sampling, size budgets, error reporter and shutdown flush.
+Tool arguments, results, resource contents, prompt text and elicitation answers are never automatically captured. `CaptureContent` enables masked, capped `call_reason`, feedback text and final error messages. `true` or `Default = true` also sends an elicitation's `requested_fields` ([Elicitation](#elicitation)). Content and declared-event properties wait for transport acceptance, with a ten-second bound; acceptance does not prove client receipt. Tracking uses the core sampling, size budgets, error reporter and shutdown flush.
 
 Opt-in options:
 
@@ -103,6 +103,10 @@ Opt-in options:
 - `McpEvents = true` enables the draft `TrackMcpEventSubscription` and `WrapMcpEventSender` helpers for your subscription handler and webhook sender. They record identities, IDs, names, timings, statuses and sizes, never payloads. They do not track resource subscriptions.
 
 Use `server.ElicitWithRudderStackAsync(parameters, ct)` to include elicitation that the C# SDK rejects locally before sending. See the runnable [.NET 10 gateway](../examples/McpGateway).
+
+### Elicitation
+
+With `CaptureContent = true` (or `Default = true` in a `CaptureContentPolicy`; the per-kind keys do not turn it on), `mcp_elicitation_completed` carries `requested_fields`: the top-level property names of the elicitation's `RequestedSchema`, sorted by Unicode code point, each cut to 64 characters, deduplicated, at most 100. The server builds this schema at call time, so a name the built-in masking rules would change, whole or cut, is left out (only the built-in rules, with `Redact = false` too; [fixture](../spec/fixtures/mcp-requested-fields-v0.1.json)). The question, values, defaults, titles, descriptions and enum options are never sent. `requested_fields` is absent for a URL-mode elicitation, when no name is left, and for a 2026-07-28 retry this process has no pending elicitation for (another process, or over an hour later).
 
 ## Manual recording
 

@@ -1,6 +1,11 @@
 extern alias Rudder;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using RudderStack.AI.Testing;
+using RudderStack.AI.TestKit;
 using Xunit;
 namespace RudderStack.AI.ModelContextProtocol.Tests;
 
@@ -70,7 +75,7 @@ public sealed class EventPrivacyTests
         tracker.Options.CaptureContent = false;
         var hookCalls = 0; tracker.Options.RedactHook = _ => { hookCalls++; throw new InvalidOperationException("must not run"); };
         tracker.Options.EventRules = new Dictionary<string, ToolEventRule> { ["echo"] = new("custom_record") { Properties = (_, _) => new Dictionary<string, object?> { ["promptText"] = "private-prompt", ["feedbackText"] = "private-feedback", ["callReason"] = "private-reason", ["error_message"] = "private-error", ["output_text"] = "private-output", ["input_messages"] = "private-input", ["output_tool_calls"] = "private-call" } } };
-        await client.SendRequestAsync(new global::ModelContextProtocol.Protocol.JsonRpcRequest { Id = new global::ModelContextProtocol.Protocol.RequestId(701), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["mode"] = "error", ["text"] = "private-arg", ["request_context"] = new JsonObject { ["call_reason"] = "private-reason" } }, ["_meta"] = new JsonObject { ["sensitive"] = "private-meta" } } }, ct);
+        await client.SendRequestAsync(new JsonRpcRequest { Id = new RequestId(701), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["mode"] = "error", ["text"] = "private-arg", ["request_context"] = new JsonObject { ["call_reason"] = "private-reason" } }, ["_meta"] = new JsonObject { ["sensitive"] = "private-meta" } } }, ct);
         await RudderStackAI.FlushAsync(ct: ct);
         var sink = string.Join("\n", recorder.Tracks.Select(t => t.ToJsonString()));
         Assert.DoesNotContain("private-", sink); Assert.DoesNotContain("jane@example.com", sink); Assert.Equal(0, hookCalls);
@@ -78,4 +83,76 @@ public sealed class EventPrivacyTests
         Assert.Null(called["call_reason"]); Assert.Null(called["error_message"]);
         Assert.Contains(recorder.Tracks, t => McpValues.Text(t["event"]) == "custom_record");
     });
+
+    private static ElicitRequestParams Ask() => new()
+    {
+        Message = "Create the audience secret-question?",
+        RequestedSchema = new() { Properties = new Dictionary<string, ElicitRequestParams.PrimitiveSchemaDefinition> { ["ok"] = new ElicitRequestParams.BooleanSchema(), ["ann@example.com"] = new ElicitRequestParams.BooleanSchema() } },
+    };
+    private static void Asks(IMcpServerBuilder b) => b.WithCallToolHandler(async (context, ct) =>
+    {
+        await context.Server.ElicitWithRudderStackAsync(Ask(), ct);
+        return new CallToolResult { Content = [] };
+    });
+    private static JsonObject Elicitation(Recorder recorder)
+    {
+        Assert.DoesNotContain("secret-question", string.Join('\n', recorder.Tracks.Select(t => t.ToJsonString())));
+        foreach (var track in recorder.Tracks) Assert.Empty(SchemaValidator.Errors(track));
+        return Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_elicitation_completed")["properties"]!.AsObject();
+    }
+
+    [Theory]
+    [InlineData("2025-11-25", "on")]
+    [InlineData("2025-11-25", "off")]
+    [InlineData("2025-11-25", "call-reason")]
+    [InlineData("2026-07-28", "on")]
+    [InlineData("2026-07-28", "off")]
+    [InlineData("2026-07-28", "call-reason")]
+    public Task RequestedFieldsOnlyWithContentCaptureOn(string protocol, string capture) => BoundaryTests.Stream(async (server, client, recorder, ct) =>
+    {
+        var tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        tracker.Options.CaptureContent = capture switch { "on" => true, "call-reason" => new CaptureContentPolicy { CallReason = true }, _ => null };
+        await client.CallToolAsync("echo", cancellationToken: ct);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var p = Elicitation(recorder);
+        Assert.Equal("accept", McpValues.Text(p["elicitation_action"]));
+        Assert.Equal(capture == "on" ? "[\"ok\"]" : null, p["requested_fields"]?.ToJsonString());
+    }, protocol: protocol, configure: Asks);
+
+    [Fact]
+    public Task RequestedFieldsWhenTheClientCannotElicit() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
+    {
+        await client.CallToolAsync("echo", cancellationToken: ct);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+        var p = Elicitation(recorder);
+        Assert.Equal("invalid_request", McpValues.Text(p["error_type"]));
+        Assert.Equal("[\"ok\"]", p["requested_fields"]?.ToJsonString());
+    }, elicit: false, configure: Asks);
+
+    [Fact]
+    public Task RequestedFieldsWhenTheServerGivesUp()
+    {
+        var sent = new TaskCompletionSource<RequestId>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, _, recorder, ct) =>
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var pending = server.ElicitWithRudderStackAsync(Ask(), cancel.Token).AsTask();
+            var id = await sent.Task.WaitAsync(ct);
+            await server.SendMessageAsync(new JsonRpcNotification { Method = "notifications/cancelled", Params = new JsonObject { ["requestId"] = JsonNode.Parse(McpTracking.Id(id)), ["reason"] = "Request timed out" } }, ct);
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var p = Elicitation(recorder);
+            Assert.Equal("timeout", McpValues.Text(p["error_type"]));
+            Assert.Equal("[\"ok\"]", p["requested_fields"]?.ToJsonString());
+        }, configure: b => b.Services.Configure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
+        {
+            await next(context, ct);
+            if (context.JsonRpcMessage is JsonRpcRequest { Method: "elicitation/create" } request) sent.TrySetResult(request.Id);
+        })), clientConfigure: o => o.Handlers.ElicitationHandler = async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return new ElicitResult { Action = "cancel" };
+        });
+    }
 }
