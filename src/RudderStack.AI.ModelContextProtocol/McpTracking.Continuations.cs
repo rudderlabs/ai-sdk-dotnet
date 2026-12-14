@@ -42,11 +42,11 @@ internal sealed partial class McpTracking
     private static JsonObject? InputRequests(JsonObject wire) => InputResult(wire)?["inputRequests"] as JsonObject;
     private static bool IsInputElicitation(JsonNode? node) => node is JsonObject input && McpValues.Text(input["method"]) == "elicitation/create";
 
-    private static InputQuestion? PrepareInputQuestion(Request r, JsonObject wire, bool? capture = null)
+    private static InputQuestion? PrepareInputQuestion(Request r, JsonObject wire, bool? capture = null, HashSet<string>? reserved = null)
     {
         if (r.Injected || r.Message.Method != "tools/call" || InputResult(wire) is not { } result || result["inputRequests"] is not JsonObject requests) return null;
         var state = McpValues.Text(result["requestState"]);
-        var entries = requests.Where(pair => IsInputElicitation(pair.Value))
+        var entries = requests.Where(pair => IsInputElicitation(pair.Value) && reserved?.Contains(pair.Key) != true)
             .Select(pair => new InputEntry(pair.Key, InputKey(r, pair.Key, state, scoped: false))).ToArray();
         if (entries.Length == 0) return null;
         lock (gate)
@@ -89,24 +89,29 @@ internal sealed partial class McpTracking
             return question;
         }
     }
-    private static InputQuestion? FinalInputQuestion(Request r, InputQuestion? question, JsonObject wire)
+    private static (InputQuestion? Retained, InputQuestion? Added) FinalInputQuestions(Request r, InputQuestion? question, JsonObject wire)
     {
-        if (question is null) return PrepareInputQuestion(r, wire);
+        if (question is null) return (null, PrepareInputQuestion(r, wire));
         var result = InputResult(wire);
-        if (result?["inputRequests"] is JsonObject requests && question.State == McpValues.Text(result["requestState"]) &&
+        var requests = question.State == McpValues.Text(result?["requestState"]) ? result?["inputRequests"] as JsonObject : null;
+        if (requests is not null &&
             question.Entries.All(entry => IsInputElicitation(requests[entry.Key])) && requests.Count(pair => IsInputElicitation(pair.Value)) == question.Entries.Length)
         {
-            return question;
+            return (question, null);
         }
 
-        // A downstream filter can replace the question after we reserved its key.
-        question.Write.TrySetResult(null);
+        var retained = new List<InputEntry>();
         lock (gate)
         {
             var map = Continuations(r);
             var unresolved = UnresolvedInputs(r);
             foreach (var entry in question.Entries)
             {
+                if (IsInputElicitation(requests?[entry.Key]))
+                {
+                    retained.Add(entry);
+                    continue;
+                }
                 if (question.Registered)
                 {
                     var key = InputKey(r, entry.Key, question.State);
@@ -118,7 +123,9 @@ internal sealed partial class McpTracking
                 }
             }
         }
-        return PrepareInputQuestion(r, wire, question.Capture);
+        if (retained.Count == 0) question.Write.TrySetResult(null);
+        return (retained.Count == 0 ? null : question with { Entries = [.. retained] },
+            PrepareInputQuestion(r, wire, question.Capture, [.. retained.Select(entry => entry.Key)]));
     }
     private static void ReleaseUnresolved(BoundedMap<UnresolvedInput> unresolved, InputEntry entry)
     {
@@ -157,7 +164,7 @@ internal sealed partial class McpTracking
     }
     // A late-identity registration can see an already-completed write under the lock.
     private static async Task<JsonArray?> FieldsWhenAccepted(Task<JsonObject?> write, string key) =>
-        (await write.ConfigureAwait(ConfigureAwaitOptions.ForceYielding))?[key] is JsonObject input ? McpValues.RequestedFields(input["params"]) : null;
+        (await write.ConfigureAwait(ConfigureAwaitOptions.ForceYielding))?[key] is JsonObject input && IsInputElicitation(input) ? McpValues.RequestedFields(input["params"]) : null;
     private static void BoundInputs<T>(Request r, BoundedMap<T> map, Func<T, (McpTracking Tracker, DateTimeOffset Until)> marker, DateTimeOffset now)
     {
         var limit = r.State.ContinuationLimit;

@@ -353,13 +353,13 @@ public sealed class EventPrivacyTests
         public ValueTask DisposeAsync() { Incoming.Writer.TryComplete(); return ValueTask.CompletedTask; }
     }
 
-    private static ValueTask<McpTracking.Request?> InputCall(McpTracking tracking, McpServer server, int id, string? state, CancellationToken ct)
+    private static ValueTask<McpTracking.Request?> InputCall(McpTracking tracking, McpServer server, int id, string? state, CancellationToken ct, string key = "ok")
     {
         var pars = new JsonObject { ["name"] = "echo" };
         if (state is not null)
         {
             pars["requestState"] = state;
-            pars["inputResponses"] = new JsonObject { ["ok"] = new JsonObject { ["action"] = "accept" } };
+            pars["inputResponses"] = new JsonObject { [key] = new JsonObject { ["action"] = "accept" } };
         }
         return tracking.BeforeIncoming(new(server, new JsonRpcRequest { Id = new(id), Method = "tools/call", Params = pars }), ct);
     }
@@ -382,14 +382,16 @@ public sealed class EventPrivacyTests
         return request;
     }
 
-    private static async Task RetryQuestion(McpTracking tracking, McpServer server, int id, string state, CancellationToken ct)
+    private static async Task RetryQuestion(McpTracking tracking, McpServer server, int id, string state, CancellationToken ct, string key = "ok")
     {
-        var request = (await InputCall(tracking, server, id, state, ct))!;
+        var request = (await InputCall(tracking, server, id, state, ct, key))!;
         await request.Ready.WaitAsync(ct);
     }
 
-    [Fact]
-    public Task RequestedFieldsDoNotReRegisterAConsumedKeyAfterSchemaChange()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RequestedFieldsDoNotReRegisterAConsumedKeyAfterFiltering(bool removeOther)
     {
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -398,7 +400,10 @@ public sealed class EventPrivacyTests
             var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
             var original = (await InputCall(tracking, server, 101, null, ct))!;
             await original.Ready.WaitAsync(ct);
-            var writing = server.SendMessageAsync(InputQuestion(101, "changed-schema"), ct);
+            var question = InputQuestion(101, "changed-schema");
+            var requests = question.Result!["inputRequests"]!.AsObject();
+            if (removeOther) requests["other"] = requests["ok"]!.DeepClone();
+            var writing = server.SendMessageAsync(question, ct);
             try
             {
                 await sent.Task.WaitAsync(ct);
@@ -408,19 +413,25 @@ public sealed class EventPrivacyTests
             await writing;
             Assert.True(await RudderStackAI.FlushAsync(ct: ct));
             var first = Elicitation(recorder);
+            Assert.Equal("101", McpValues.Text(first["request_id"]));
+            Assert.Equal(removeOther ? "[\"ok\"]" : "[\"public_field\"]", first["requested_fields"]?.ToJsonString());
             await RetryQuestion(tracking, server, 103, "changed-schema", ct);
+            if (removeOther) await RetryQuestion(tracking, server, 104, "changed-schema", ct, "other");
             Assert.True(await RudderStackAI.FlushAsync(ct: ct));
             var replies = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_elicitation_completed").ToArray();
-            Assert.Equal(2, replies.Length);
-            Assert.False(replies[1]["properties"]!.AsObject().ContainsKey("request_id"));
-            Assert.False(replies[1]["properties"]!.AsObject().ContainsKey("requested_fields"));
-            Assert.Equal("101", McpValues.Text(first["request_id"]));
-            Assert.Equal("[\"public_field\"]", first["requested_fields"]?.ToJsonString());
+            Assert.Equal(removeOther ? 3 : 2, replies.Length);
+            Assert.All(replies.Skip(1), reply =>
+            {
+                Assert.False(reply["properties"]!.AsObject().ContainsKey("request_id"));
+                Assert.False(reply["properties"]!.AsObject().ContainsKey("requested_fields"));
+            });
         }, protocol: "2026-07-28", configure: b => b.Services.Configure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
         {
             if (context.JsonRpcMessage is JsonRpcResponse response && response.Id == new RequestId(101))
             {
-                ReplaceRequestedFields(response.Result!["inputRequests"]!["ok"]!["params"]!["requestedSchema"]!.AsObject());
+                var requests = response.Result!["inputRequests"]!.AsObject();
+                if (removeOther) requests.Remove("other");
+                else ReplaceRequestedFields(requests["ok"]!["params"]!["requestedSchema"]!.AsObject());
                 await next(context, ct);
                 sent.TrySetResult();
                 await release.Task.WaitAsync(ct);

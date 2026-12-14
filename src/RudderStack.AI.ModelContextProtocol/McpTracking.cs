@@ -508,10 +508,13 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         try
         {
-            var question = FinalInputQuestion(c.Request, c.Question, c.Wire);
-            question?.Write.TrySetResult(accepted ? InputRequests(c.Wire) : null);
+            var (retained, added) = FinalInputQuestions(c.Request, c.Question, c.Wire);
+            var requests = accepted ? InputRequests(c.Wire) : null;
+            retained?.Write.TrySetResult(requests);
+            added?.Write.TrySetResult(requests);
             await c.Request.IdentityReady.ConfigureAwait(false);
-            if (question is { Registered: false }) InputRequired(c.Request, question);
+            if (retained is { Registered: false }) InputRequired(c.Request, retained);
+            if (added is { Registered: false }) InputRequired(c.Request, added);
             await c.Request.Ready.ConfigureAwait(false);
             Complete(c.Request, c.Wire, accepted);
         }
