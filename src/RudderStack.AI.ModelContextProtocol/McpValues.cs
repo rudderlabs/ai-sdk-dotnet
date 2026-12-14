@@ -113,7 +113,8 @@ internal static partial class McpValues
     internal static JsonArray? RequestedFields(IEnumerable<string> names)
     {
         var kept = new List<string>();
-        foreach (var name in names.OrderBy(k => k, CodePointOrder))
+        // A name over the masking cap is dropped unscanned, before sorting compares it.
+        foreach (var name in names.Where(k => !Redactor.TooLong(k)).OrderBy(k => k, CodePointOrder))
         {
             if (kept.Count == MaxListItems) break;
             var cut = Cap(name, MaxLabelLength);
