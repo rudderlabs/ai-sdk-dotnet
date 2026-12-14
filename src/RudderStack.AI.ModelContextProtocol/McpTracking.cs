@@ -464,7 +464,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         if (c?.ElicitationSend == true)
         {
-            try { if (!accepted) FinishElicitation(c.Request, new JsonObject { ["error"] = new JsonObject { ["type"] = "connection_error" } }); }
+            // A question the transport never took sends no names, as content waits for acceptance.
+            try { if (!accepted) { c.Request.Extra.Remove("requested_fields"); FinishElicitation(c.Request, new JsonObject { ["error"] = new JsonObject { ["type"] = "connection_error" } }); } }
             catch (Exception e) { Report(e); }
             return;
         }

@@ -1,6 +1,8 @@
 extern alias Rudder;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -137,6 +139,65 @@ public sealed class EventPrivacyTests
             tracker!.Options.CaptureContent = null;
             return ValueTask.FromResult(new ElicitResult { Action = "accept" });
         });
+    }
+
+    [Fact]
+    public Task RequestedFieldsLeftOutForCallsWaitingUnderOneKey()
+    {
+        global::ModelContextProtocol.Client.McpClient? caller = null;
+        var nested = false;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException()).Options.CaptureContent = true;
+            caller = client;
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var completed = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_elicitation_completed").ToArray();
+            Assert.Equal(2, completed.Length);
+            Assert.All(completed, t => Assert.False(t["properties"]!.AsObject().ContainsKey("requested_fields")));
+        }, protocol: "2026-07-28", configure: b => b.WithCallToolHandler((context, _) => context.Params?.InputResponses is null
+            ? throw new InputRequiredException(new Dictionary<string, InputRequest> { ["ok"] = InputRequest.ForElicitation(Ask()) }, "state-1")
+            : ValueTask.FromResult(new CallToolResult { Content = [] })),
+        clientConfigure: o => o.Handlers.ElicitationHandler = async (_, ct) =>
+        {
+            if (!nested) { nested = true; await caller!.CallToolAsync("echo", cancellationToken: ct); }
+            return new ElicitResult { Action = "decline" };
+        });
+    }
+
+    [Fact]
+    public async Task RequestedFieldsNotSentWhenTheQuestionsWriteFails()
+    {
+        var recorder = ServerTests.Recorder(); var transport = new FailingElicitationTransport();
+        var services = new ServiceCollection(); services.AddLogging();
+        ServerTests.Configure(services.AddMcpServer(), recorder, o => o.CaptureContent = true);
+        await using var provider = services.BuildServiceProvider();
+        await using var server = McpServer.Create(transport, provider.GetRequiredService<IOptions<McpServerOptions>>().Value);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var running = server.RunAsync(stop.Token);
+        await transport.Incoming.Writer.WriteAsync(new JsonRpcRequest { Id = new(1), Method = "initialize", Params = JsonNode.Parse("""{"protocolVersion":"2025-11-25","clientInfo":{"name":"witness","version":"1.0.0"},"capabilities":{"elicitation":{"form":{}}}}""") }, stop.Token);
+        await transport.Outgoing.Reader.ReadAsync(stop.Token);
+        await transport.Incoming.Writer.WriteAsync(new JsonRpcNotification { Method = "notifications/initialized" }, stop.Token);
+        await Assert.ThrowsAsync<IOException>(async () => await server.ElicitWithRudderStackAsync(Ask(), stop.Token));
+        Assert.True(await RudderStackAI.FlushAsync(ct: stop.Token));
+        var p = Elicitation(recorder);
+        Assert.Equal("connection_error", McpValues.Text(p["error_type"]));
+        Assert.False(p.ContainsKey("requested_fields"));
+        await stop.CancelAsync(); await running;
+    }
+
+    private sealed class FailingElicitationTransport : ITransport
+    {
+        internal Channel<JsonRpcMessage> Incoming { get; } = Channel.CreateUnbounded<JsonRpcMessage>();
+        internal Channel<JsonRpcMessage> Outgoing { get; } = Channel.CreateUnbounded<JsonRpcMessage>();
+        public string SessionId => "failing-session";
+        public ChannelReader<JsonRpcMessage> MessageReader => Incoming.Reader;
+        public async Task SendMessageAsync(JsonRpcMessage message, CancellationToken cancellationToken = default)
+        {
+            await Outgoing.Writer.WriteAsync(message, cancellationToken);
+            if (message is JsonRpcRequest { Method: "elicitation/create" }) throw new IOException("write failed");
+        }
+        public ValueTask DisposeAsync() { Incoming.Writer.TryComplete(); return ValueTask.CompletedTask; }
     }
 
     [Fact]

@@ -1,7 +1,5 @@
 using System.Diagnostics;
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -91,7 +89,7 @@ public static partial class RudderStackMcpExtensions
                 var duration = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 // Names, not the schema, wait for the caller's identity; a schema that fails to encode costs the names.
                 JsonArray? fields = null;
-                try { if (McpTracking.Capture(parent.Options).Fallback) fields = McpValues.RequestedFields(JsonSerializer.SerializeToNode(parameters, McpJsonUtilities.DefaultOptions)); }
+                try { if (McpTracking.Capture(parent.Options).Fallback && parameters.Mode != "url" && parameters.RequestedSchema?.Properties is { } props) fields = McpValues.RequestedFields(props.Keys); }
                 catch (Exception) { }
                 async Task Record()
                 {

@@ -21,8 +21,14 @@ internal sealed partial class McpTracking
         lock (gate)
         {
             if (r.State.Ended) return;
+            var now = RudderStackAI.Clock.GetUtcNow();
             foreach (var (key, fields) in elicitations)
-                map[InputKey(r, key, McpValues.Text(result["requestState"]))] = (r, RudderStackAI.Clock.GetUtcNow() + TimeSpan.FromHours(1), fields);
+            {
+                var k = InputKey(r, key, McpValues.Text(result["requestState"]));
+                // Calls waiting under one key can't tell their retries apart: no names, not another call's.
+                var shared = map.TryGetValue(k, out var waiting) && waiting.Until > now;
+                map[k] = (r, now + TimeSpan.FromHours(1), shared ? null : fields);
+            }
 
             Bound(map);
         }
