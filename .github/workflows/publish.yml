@@ -127,6 +127,47 @@ jobs:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: dotnet nuget push "artifacts/*.nupkg" --api-key "${NUGET_API_KEY}" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
+  verify:
+    name: Verify the published release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # actions/checkout
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build a consumer against the published packages
+        run: |
+          version="${TAG#v}"
+          packages="${RUNNER_TEMP}/consumer-packages"
+          if ! timeout 600 bash -s -- "$version" "$packages" <<'BASH'; then
+          until dotnet restore tests/PackageConsumer --configfile nuget.config --no-http-cache -p:Version="$1" -p:RestorePackagesPath="$2"; do
+            echo "Waiting for the packages for $1 on nuget.org"
+            sleep 20
+          done
+          BASH
+            echo "::error::Could not restore the packages for ${TAG} from nuget.org within 10 minutes"
+            exit 1
+          fi
+          dotnet build tests/PackageConsumer --no-restore -p:Version="$version" -p:RestorePackagesPath="$packages"
+
   notify-slack:
     name: Notify Slack
     if: ${{ always() }}
