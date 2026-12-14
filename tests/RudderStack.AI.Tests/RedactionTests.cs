@@ -102,6 +102,7 @@ public sealed partial class RedactionTests : IDisposable
             Assert.False(HasLoneSurrogate(masked), $"{Escape(text)} masked to {Escape(masked)}");
         }
         Assert.Equal("pwd=" + Emoji + Emoji, RudderStackAI.MaskText("pwd=" + Emoji + Emoji)); // code points, as in every SDK
+        Assert.Equal("token=[secret] pwd=[secret]", RudderStackAI.MaskText("token=abcd\ud800efgh pwd=ab\udc00cd")); // a lone surrogate stays in the value
     }
 
     [Fact]
