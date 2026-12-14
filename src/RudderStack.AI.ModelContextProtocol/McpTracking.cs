@@ -33,7 +33,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     private const int MaxListPages = 100;
     private static readonly TimeSpan WriteBound = TimeSpan.FromSeconds(10);
     internal static Request? Current => current.Value;
-    internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); continuations.Clear(); initializeSequence = 0; } }
+    internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); continuations.Clear(); sharedKeys.Clear(); initializeSequence = 0; } }
     internal static readonly ConditionalWeakTable<McpServerOptions, McpTracking> Owners = [];
 
     internal sealed class ServerState
@@ -44,6 +44,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal readonly BoundedMap<Request> Pending = [];
         internal readonly BoundedMap<Counter> Counters = [];
         internal readonly BoundedMap<(Request Request, DateTimeOffset Until, JsonArray? RequestedFields)> Continuations = [];
+        internal readonly BoundedMap<DateTimeOffset> SharedKeys = [];
         internal Catalog Catalog = new();
         internal long InitializeSequence;
         internal McpClientInfo? Client;

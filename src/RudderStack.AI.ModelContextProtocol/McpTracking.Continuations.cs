@@ -10,10 +10,13 @@ internal sealed partial class McpTracking
     // Continuation ownership must resolve before catalog metadata is ready.
     private static string InputKey(Request r, string key, string? state) => JsonSerializer.Serialize(new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope, state is null ? "tool" : "state", state ?? McpValues.Text(r.Params["name"]) ?? r.Name, key });
     private static BoundedMap<(Request Request, DateTimeOffset Until, JsonArray? RequestedFields)> Continuations(Request r) => r.Server.SessionId is not null ? r.State.Continuations : continuations;
+    /// <summary>When calls last waited under one continuation key at once.</summary>
+    private static readonly BoundedMap<DateTimeOffset> sharedKeys = [];
+    private static BoundedMap<DateTimeOffset> SharedKeys(Request r) => r.Server.SessionId is not null ? r.State.SharedKeys : sharedKeys;
     private static void InputRequired(Request r, JsonObject result)
     {
         if (result["inputRequests"] is not JsonObject requests) return;
-        var map = Continuations(r);
+        var (map, sharedAt) = (Continuations(r), SharedKeys(r));
         var capture = Capture(r.Options).Fallback;
         // Masking the names runs outside the shared lock.
         var elicitations = requests.Where(pair => pair.Value is JsonObject input && McpValues.Text(input["method"]) == "elicitation/create")
@@ -25,12 +28,14 @@ internal sealed partial class McpTracking
             foreach (var (key, fields) in elicitations)
             {
                 var k = InputKey(r, key, McpValues.Text(result["requestState"]));
-                // Calls waiting under one key can't tell their retries apart: no names, not another call's.
-                var shared = map.TryGetValue(k, out var waiting) && waiting.Until > now;
+                // Calls waiting under one key can't tell their retries apart, nor can later calls while one
+                // of them may still retry: no names, not another call's.
+                var shared = (map.TryGetValue(k, out var waiting) && waiting.Until > now) || (sharedAt.TryGetValue(k, out var at) && at + TimeSpan.FromHours(1) > now);
+                if (shared) sharedAt[k] = now;
                 map[k] = (r, now + TimeSpan.FromHours(1), shared ? null : fields);
             }
 
-            Bound(map);
+            Bound(map); Bound(sharedAt);
         }
     }
     private static Action? InputResponses(Request r)

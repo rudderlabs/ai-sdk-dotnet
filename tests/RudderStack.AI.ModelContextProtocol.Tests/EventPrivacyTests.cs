@@ -142,25 +142,43 @@ public sealed class EventPrivacyTests
     }
 
     [Fact]
-    public Task RequestedFieldsLeftOutForCallsWaitingUnderOneKey()
+    public Task RequestedFieldsLeftOutForCallsUnderOneKeyAndCallsAfterThem()
     {
         global::ModelContextProtocol.Client.McpClient? caller = null;
-        var nested = false;
+        CancellationToken testCt = default;
+        var asked = 0;
+        Task? charlie = null;
+        var charlieAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var alphaDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         return BoundaryTests.Stream(async (server, client, recorder, ct) =>
         {
             McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException()).Options.CaptureContent = true;
-            caller = client;
+            (caller, testCt) = (client, ct);
             await client.CallToolAsync("echo", cancellationToken: ct);
+            alphaDone.SetResult();
+            await charlie!;
             Assert.True(await RudderStackAI.FlushAsync(ct: ct));
             var completed = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_elicitation_completed").ToArray();
-            Assert.Equal(2, completed.Length);
+            Assert.Equal(3, completed.Length);
             Assert.All(completed, t => Assert.False(t["properties"]!.AsObject().ContainsKey("requested_fields")));
         }, protocol: "2026-07-28", configure: b => b.WithCallToolHandler((context, _) => context.Params?.InputResponses is null
             ? throw new InputRequiredException(new Dictionary<string, InputRequest> { ["ok"] = InputRequest.ForElicitation(Ask()) }, "state-1")
             : ValueTask.FromResult(new CallToolResult { Content = [] })),
-        clientConfigure: o => o.Handlers.ElicitationHandler = async (_, ct) =>
+        clientConfigure: o => o.Handlers.ElicitationHandler = async (_, _) =>
         {
-            if (!nested) { nested = true; await caller!.CallToolAsync("echo", cancellationToken: ct); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: testCt)); // the question's continuation is registered
+            switch (Interlocked.Increment(ref asked))
+            {
+                case 1: // Bravo waits under Alpha's key and retries first; Charlie asks before Alpha retries.
+                    await caller!.CallToolAsync("echo", cancellationToken: testCt);
+                    charlie = caller.CallToolAsync("echo", cancellationToken: testCt).AsTask();
+                    await charlieAsked.Task.WaitAsync(testCt);
+                    break;
+                case 3:
+                    charlieAsked.SetResult();
+                    await alphaDone.Task.WaitAsync(testCt);
+                    break;
+            }
             return new ElicitResult { Action = "decline" };
         });
     }
