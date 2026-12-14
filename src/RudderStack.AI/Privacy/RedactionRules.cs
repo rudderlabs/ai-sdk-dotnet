@@ -78,6 +78,9 @@ internal static partial class RedactionRules
         new("groq_api_key", GroqApiKey(), "secret") { Needs = ["gsk_"] },
         new("xai_api_key", XaiApiKey(), "secret") { Needs = ["xai-"] },
         new("huggingface_token", HuggingFaceToken(), "secret") { Needs = ["hf_"] },
+        // The key rules above, after one '_' that follows none of [A-Za-z0-9_-] (a key in Markdown emphasis).
+        // Last, so nothing the rules above mask changes.
+        new("key_after_underscore", KeyAfterUnderscore(), "secret") { Needs = ["_"] },
     ];
 
     [GeneratedRegex("""-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----(?:[^-]|-(?!----))*(?:-----END[A-Z0-9 ]*PRIVATE KEY-----)?""", RegexOptions.None, MatchTimeoutMilliseconds)]
@@ -113,7 +116,7 @@ internal static partial class RedactionRules
     [GeneratedRegex("""((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^ \t\r\n:/@]*:)[^ \t\r\n/@]+(?=@)""", RegexOptions.None, MatchTimeoutMilliseconds)]
     private static partial Regex UrlPassword();
 
-    [GeneratedRegex("""((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])["']?[ \t]*[:=][ \t]*["']?)[^ \t\r\n"'&,;]{4,}""", RegexOptions.None, MatchTimeoutMilliseconds)]
+    [GeneratedRegex("""((?<![A-Za-z0-9_-])(?:[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])["']?[ \t]*[:=][ \t]*["']?)(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[^ \t\r\n"'&,;\uD800-\uDFFF]){4,}""", RegexOptions.None, MatchTimeoutMilliseconds)]
     private static partial Regex KeyValueSecret();
 
     // Letters a mail address may use beyond ASCII stop below the surrogates, so every SDK reads astral characters alike.
@@ -149,6 +152,9 @@ internal static partial class RedactionRules
 
     [GeneratedRegex("""(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{34,}""", RegexOptions.None, MatchTimeoutMilliseconds)]
     private static partial Regex HuggingFaceToken();
+
+    [GeneratedRegex("""(?<=_)(?<![A-Za-z0-9_-]_)(?:[Bb]earer[ \t]+[A-Za-z0-9._~+/-]{16,}=*|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|ya29\.[0-9A-Za-z_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{52,}|xai-[A-Za-z0-9_]{80,}|hf_[A-Za-z0-9]{34,})""", RegexOptions.None, MatchTimeoutMilliseconds)]
+    private static partial Regex KeyAfterUnderscore();
 
     /// <summary>The validation the fixture names <paramref name="check"/>; <see langword="null"/> for none.</summary>
     internal static MatchCheck? CheckNamed(string? check) => check switch

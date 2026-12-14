@@ -101,7 +101,7 @@ public sealed partial class RedactionTests : IDisposable
             Assert.NotNull(masked);
             Assert.False(HasLoneSurrogate(masked), $"{Escape(text)} masked to {Escape(masked)}");
         }
-        Assert.Equal("pwd=[secret]", RudderStackAI.MaskText("pwd=" + Emoji + Emoji)); // UTF-16 units, as in Node.js
+        Assert.Equal("pwd=" + Emoji + Emoji, RudderStackAI.MaskText("pwd=" + Emoji + Emoji)); // code points, as in every SDK
     }
 
     [Fact]
