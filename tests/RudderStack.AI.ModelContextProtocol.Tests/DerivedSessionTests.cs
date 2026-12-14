@@ -57,10 +57,10 @@ public sealed class DerivedSessionTests
         var tracks = recorder.Tracks.ToList();
         foreach (var track in tracks) Assert.Empty(SchemaValidator.Errors(track));
         await app.StopAsync(stop.Token);
-        return tracks.Select(t => t.DeepClone().AsObject()).ToList();
+        return [.. tracks.Select(t => t.DeepClone().AsObject())];
     }
     private static JsonObject Props(JsonObject track) => track["properties"]!.AsObject();
-    private static List<JsonObject> Events(List<JsonObject> tracks, string name) => tracks.Where(t => McpValues.Text(t["event"]) == name).Select(Props).ToList();
+    private static List<JsonObject> Events(List<JsonObject> tracks, string name) => [.. tracks.Where(t => McpValues.Text(t["event"]) == name).Select(Props)];
 
     [Fact]
     public async Task StatelessCallWithAClientConversationGetsAHashedId()
@@ -77,14 +77,14 @@ public sealed class DerivedSessionTests
     [Fact]
     public async Task StatelessCallsWithAnIdentityShareAnInactivitySession()
     {
-        var tracks = await Stateless(_ => { }, "claude-code", new JsonObject(), new JsonObject());
+        var tracks = await Stateless(_ => { }, "claude-code", [], []);
         var called = Events(tracks, "mcp_tool_called");
         Assert.Equal(2, called.Count);
         var id = McpValues.Text(called[0]["mcp_session_id"]);
         Assert.Matches(@"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z", id);
         Assert.Equal(id, McpValues.Text(called[1]["mcp_session_id"]));
         Assert.All(called, p => Assert.Equal("inactivity", McpValues.Text(p["mcp_session_id_source"])));
-        Assert.Equal([0, 1], called.Select(p => p["call_index"]!.GetValue<int>()).Order().ToArray());
+        Assert.Equal([0, 1], [.. called.Select(p => p["call_index"]!.GetValue<int>()).Order()]);
         Assert.All(called, p => Assert.NotNull(p["retry_count"]));
         var seen = Assert.Single(Events(tracks, "mcp_client_seen"));
         Assert.Equal(id, McpValues.Text(seen["mcp_session_id"])); Assert.Equal("inactivity", McpValues.Text(seen["mcp_session_id_source"]));
@@ -92,7 +92,7 @@ public sealed class DerivedSessionTests
     [Fact]
     public async Task InactivitySessionIsKeyedByTheRememberedClientName()
     {
-        var tracks = await Stateless(_ => { }, null, new JsonObject { ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1.0.0" } }, new JsonObject());
+        var tracks = await Stateless(_ => { }, null, new JsonObject { ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1.0.0" } }, []);
         var called = Events(tracks, "mcp_tool_called");
         Assert.Equal(2, called.Count);
         Assert.All(called, p => Assert.Equal("claude-code", McpValues.Text(p["client_name"])));
@@ -124,7 +124,7 @@ public sealed class DerivedSessionTests
             ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject { ["elicitation"] = new JsonObject { ["form"] = new JsonObject() } },
         };
         var id = 100;
-        foreach (var mode in new[] { (string?)null, "elicit", null })
+        foreach (var mode in new[] { null, "elicit", null })
         {
             var args = new JsonObject(); if (mode is not null) args["mode"] = mode;
             await client.SendRequestAsync(new JsonRpcRequest { Id = new RequestId(id++), Method = "tools/call", Params = new JsonObject { ["name"] = "echo", ["arguments"] = args, ["_meta"] = meta.DeepClone() } }, ct);
@@ -132,7 +132,7 @@ public sealed class DerivedSessionTests
         Assert.True(await RudderStackAI.FlushAsync(ct: ct));
         var called = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_tool_called").Select(Props).ToList();
         Assert.Equal(3, called.Count);
-        Assert.Equal([0, 1, 2], called.Select(p => p["call_index"]!.GetValue<int>()).Order().ToArray());
+        Assert.Equal([0, 1, 2], [.. called.Select(p => p["call_index"]!.GetValue<int>()).Order()]);
         Assert.Single(called.Select(p => McpValues.Text(p["mcp_session_id"])).Distinct());
     }, protocol: "2026-07-28");
     [Fact]

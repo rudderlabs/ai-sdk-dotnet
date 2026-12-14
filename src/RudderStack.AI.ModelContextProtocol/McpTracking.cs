@@ -416,7 +416,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         // A derived session keys a longer array, so it cannot equal a raw session's key.
         var key = JsonSerializer.Serialize(r.Scope.Length > 0
             ? new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope }
-            : new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, DerivedUser(r.Identity), "derived", r.DerivedSession });
+            : [McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, DerivedUser(r.Identity), "derived", r.DerivedSession]);
         var map = r.Server.SessionId is not null ? r.State.Counters : counters;
         lock (gate)
         {

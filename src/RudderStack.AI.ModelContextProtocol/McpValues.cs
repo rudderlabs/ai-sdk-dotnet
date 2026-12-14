@@ -37,8 +37,14 @@ internal static partial class McpValues
     internal static bool NoSession(string? issued, string? header) => Opaque(issued) is null && Opaque(header) is null;
     private static readonly Dictionary<string, string> ConversationKeys = new(StringComparer.Ordinal)
     {
-        ["openai-mcp"] = "openai/session", ["codex-mcp-client"] = "sessionId", ["visual studio code"] = "vscode.conversationId", ["visual studio code - insiders"] = "vscode.conversationId",
-        ["claude-code"] = "com.anthropic/session", ["anthropic/claudeai"] = "com.anthropic/session", ["cursor"] = "gen_ai.conversation.id", ["cursor-vscode"] = "gen_ai.conversation.id",
+        ["openai-mcp"] = "openai/session",
+        ["codex-mcp-client"] = "sessionId",
+        ["visual studio code"] = "vscode.conversationId",
+        ["visual studio code - insiders"] = "vscode.conversationId",
+        ["claude-code"] = "com.anthropic/session",
+        ["anthropic/claudeai"] = "com.anthropic/session",
+        ["cursor"] = "gen_ai.conversation.id",
+        ["cursor-vscode"] = "gen_ai.conversation.id",
     };
     /// <summary>The client's own conversation ID for its <c>client_name</c>, hashed; the raw value is never kept (spec/fixtures/mcp-derived-session-v0.1.json).</summary>
     internal static string? Conversation(string? clientName, JsonObject? meta)
@@ -49,7 +55,7 @@ internal static partial class McpValues
         if (key is "sessionId" or "vscode.conversationId")
         {
             value = value.ToLowerInvariant();
-            if (!Match(value, @"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z") || !value.Any(c => c is >= '1' and <= '9' or >= 'a' and <= 'f')) return null;
+            if (!Match(value, @"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z") || !value.Any(c => c is (>= '1' and <= '9') or (>= 'a' and <= 'f'))) return null;
         }
         return "sha256:" + Hash(key + ":" + value)[..16];
     }

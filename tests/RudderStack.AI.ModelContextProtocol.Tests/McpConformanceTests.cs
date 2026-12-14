@@ -117,10 +117,16 @@ public sealed class McpConformanceTests
             if (expected is not null && expected.StartsWith('@'))
             {
                 Assert.True(id is not null && McpValues.Match(id, @"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z"), at + ": minted " + id);
-                if (labels.TryGetValue(expected, out var known)) Assert.Equal(known, id);
+                if (labels.TryGetValue(expected, out var known))
+                {
+                    Assert.Equal(known, id);
+                }
                 else { Assert.DoesNotContain(id, labels.Values); labels[expected] = id!; }
             }
-            else Equal(step["expected_session"], id is null ? null : JsonValue.Create(id), at + " session");
+            else
+            {
+                Equal(step["expected_session"], id is null ? null : JsonValue.Create(id), at + " session");
+            }
         }
     }
     [Fact]
