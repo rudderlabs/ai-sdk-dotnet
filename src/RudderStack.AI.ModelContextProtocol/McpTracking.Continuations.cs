@@ -193,7 +193,7 @@ internal sealed partial class McpTracking
             position ??= original;
             completed.Add((action, original, fields));
         }
-        if (r.Scope.Length > 0)
+        if (r.Scope.Length > 0 || r.DerivedSession is not null)
         {
             if (position is null)
             {

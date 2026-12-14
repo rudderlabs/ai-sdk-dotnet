@@ -33,6 +33,26 @@ internal static partial class McpValues
     internal static string? ClientId(string? s) => s is not null && Match(s.Trim(), @"\A(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\z") && s.Any(c => c is (>= '1' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F')) ? s.Trim() : null;
     internal static string? SessionId(JsonNode? issued, JsonNode? header) => SessionId(Text(issued), Text(header));
     internal static string? SessionId(string? issued, string? header) => Opaque(issued) ?? ClientId(header);
+    internal static string? SessionSource(string? issued, string? header) => Opaque(issued) is not null ? "transport" : ClientId(header) is not null ? "client_header" : null;
+    internal static bool NoSession(string? issued, string? header) => Opaque(issued) is null && Opaque(header) is null;
+    private static readonly Dictionary<string, string> ConversationKeys = new(StringComparer.Ordinal)
+    {
+        ["openai-mcp"] = "openai/session", ["codex-mcp-client"] = "sessionId", ["visual studio code"] = "vscode.conversationId", ["visual studio code - insiders"] = "vscode.conversationId",
+        ["claude-code"] = "com.anthropic/session", ["anthropic/claudeai"] = "com.anthropic/session", ["cursor"] = "gen_ai.conversation.id", ["cursor-vscode"] = "gen_ai.conversation.id",
+    };
+    /// <summary>The client's own conversation ID for its <c>client_name</c>, hashed; the raw value is never kept (spec/fixtures/mcp-derived-session-v0.1.json).</summary>
+    internal static string? Conversation(string? clientName, JsonObject? meta)
+    {
+        if (clientName is null || meta is null || !ConversationKeys.TryGetValue(string.Concat(clientName.Select(c => c is >= 'A' and <= 'Z' ? (char)(c + 32) : c)), out var key)) return null;
+        var value = Opaque(Text(meta[key]), int.MaxValue);
+        if (value is null || value.Length > 128 || value.Any(c => c is < ' ' or > '~')) return null;
+        if (key is "sessionId" or "vscode.conversationId")
+        {
+            value = value.ToLowerInvariant();
+            if (!Match(value, @"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z") || !value.Any(c => c is >= '1' and <= '9' or >= 'a' and <= 'f')) return null;
+        }
+        return "sha256:" + Hash(key + ":" + value)[..16];
+    }
     internal static JsonObject Joins(JsonNode? meta)
     {
         var p = new JsonObject();

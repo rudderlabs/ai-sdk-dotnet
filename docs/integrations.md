@@ -91,7 +91,22 @@ app.MapMcp("/mcp");
 
 Configure the analytics client with `RudderStackAI.Configure`. Call `ShutdownAsync` after requests drain. A second `WithRudderStack` replaces options and preserves one tracking pipeline. Application handlers and filters keep their order.
 
-Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by default. Calls emit `mcp_tool_called`, `mcp_resource_read` and `mcp_prompt_used`; elicitation emits `mcp_elicitation_completed`. Identity is resolved once per request from its verified claims. Client details prefer initialize and request metadata, then session state, `ResolveClient`, remembered initialization, `ClientInfoFallback` and the HTTP User-Agent allowlist. Raw User-Agent headers are never emitted. Session IDs use the transport's issued ID; a header fallback must be a nonzero UUID or 32 hex digits. Request `_meta` supplies interaction and trace joins.
+Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by default. Calls emit `mcp_tool_called`, `mcp_resource_read` and `mcp_prompt_used`; elicitation emits `mcp_elicitation_completed`. Identity is resolved once per request from its verified claims. Client details prefer initialize and request metadata, then session state, `ResolveClient`, remembered initialization, `ClientInfoFallback` and the HTTP User-Agent allowlist. Raw User-Agent headers are never emitted. Request `_meta` supplies interaction and trace joins. `mcp_session_id` comes from the first of these that applies, and `mcp_session_id_source` names it:
+
+1. `transport`: the ID the transport issued.
+2. `client_header`: the `Mcp-Session-Id` header, when it is a nonzero UUID or 32 hex digits. Any other non-blank header sends no `mcp_session_id`.
+3. `client_conversation`: for a request with neither, the client's own conversation ID from `params._meta` (table below), sent as `sha256:` plus the first 16 hex digits of the SHA-256 of `<key>:<value>`. The raw value is never sent. It must be a string of 1 to 128 printable ASCII characters after trimming; for `sessionId` and `vscode.conversationId` it must be a UUID (lowercased; 32 bare hex digits do not count). A key from another client, or a value that fails, is ignored.
+4. `inactivity`: a UUID the SDK mints per server name, client name (from any source), OAuth client ID, user ID (else anonymous ID) and account ID. A request 30 minutes or more after the key's latest one starts a new ID. This needs a user ID, anonymous ID or OAuth client ID; without one there is no `mcp_session_id`. Requests with a session or a conversation ID neither use nor extend the window.
+
+| Client (`client_name`, any ASCII case) | `_meta` key |
+| --- | --- |
+| `openai-mcp` | `openai/session` |
+| `codex-mcp-client` | `sessionId` |
+| `Visual Studio Code`, `Visual Studio Code - Insiders` | `vscode.conversationId` |
+| `claude-code`, `Anthropic/ClaudeAI` | `com.anthropic/session` |
+| `Cursor`, `cursor-vscode` | `gen_ai.conversation.id` |
+
+Claude Code 2.1.335 sends no conversation key, so its calls get `inactivity` sessions. VS Code sends a UUID only for local chats. An `inactivity` session lives in one process: behind several replicas without sticky routing, or after a restart, one conversation can carry several `mcp_session_id`s, just as each process reports its own `mcp_client_seen`. A `client_conversation` ID is the same hash everywhere and does not split. `call_index`, `ms_since_previous_call` and `retry_count` count within the raw session, else the caller's valid `interaction_id`, else the derived session; with none of them they are left out. `mcp_event_subscription_changed` and `mcp_event_delivered` carry the session ID your code passes and no source ([fixture](../spec/fixtures/mcp-derived-session-v0.1.json)).
 
 Tool arguments, results, resource contents, prompt text and elicitation answers are never automatically captured. `CaptureContent` enables masked, capped `call_reason`, feedback text and final error messages. `true` or `Default = true` also sends an elicitation's `requested_fields` ([Elicitation](#elicitation)). Content and declared-event properties wait for transport acceptance, with a ten-second bound; acceptance does not prove client receipt. Tracking uses the core sampling, size budgets, error reporter and shutdown flush.
 
@@ -159,6 +174,8 @@ Every difference from the Node.js, Python and Go SDKs, with its reason.
 | MCP requests rejected before message filters run are not tracked. | Authentication, session and built-in metadata validation can reject a request before the package sees it. |
 | MCP low-level list handlers may run after the triggering request has finished. | Read the caller from `RequestContext.User` rather than `IHttpContextAccessor`. |
 | Malformed JSON-RPC IDs are not tracked. | The C# SDK deserializer accepts strings and Int64 IDs; fractional, overflowing and other-shaped IDs are rejected before filters. |
+| The `inactivity` session map holds 10,000 entries per process; the oldest go first. | It sits beside the `mcp_client_seen` window map; an evicted key starts a new ID on its next request. |
+| A 2026-07-28 request that waits for input and is answered 30 minutes or more later starts a new `inactivity` session. | The retry carries the new `mcp_session_id`. |
 | Stdio has no HTTP headers or HTTP claims. | Supply identity and client resolvers for stdio. User-Agent and client session-header fallback apply only to HTTP requests. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
 | Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |

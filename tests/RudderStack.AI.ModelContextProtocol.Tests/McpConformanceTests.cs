@@ -7,7 +7,7 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 
 public sealed class McpConformanceTests
 {
-    private static readonly string[] Fixtures = ["client-info", "client-user-agent", "identity", "session-id", "traceparent", "caller-model", "agent-text", "error-message", "requested-fields"];
+    private static readonly string[] Fixtures = ["client-info", "client-user-agent", "identity", "session-id", "traceparent", "caller-model", "agent-text", "error-message", "requested-fields", "derived-session"];
     public static IEnumerable<TheoryDataRow<string, string>> Cases(string fixture) => Load(fixture).Select(c => new TheoryDataRow<string, string>(c!["name"]!.GetValue<string>(), c.ToJsonString()));
     private static JsonArray Load(string fixture) => JsonNode.Parse(File.ReadAllText(Path.Combine(SpecPaths.Spec, "fixtures", "mcp-" + fixture + "-v0.1.json")))!["cases"]!.AsArray();
     public static IEnumerable<TheoryDataRow<string, string>> ClientInfoCases => Cases("client-info");
@@ -19,13 +19,14 @@ public sealed class McpConformanceTests
     public static IEnumerable<TheoryDataRow<string, string>> AgentCases => Cases("agent-text");
     public static IEnumerable<TheoryDataRow<string, string>> ErrorCases => Cases("error-message");
     public static IEnumerable<TheoryDataRow<string, string>> RequestedFieldsCases => Cases("requested-fields");
+    public static IEnumerable<TheoryDataRow<string, string>> DerivedSessionCases => Cases("derived-session");
 
     [Fact]
     public void EveryFixtureCaseIsEnumerated()
     {
         var paths = Directory.GetFiles(Path.Combine(SpecPaths.Spec, "fixtures"), "mcp-*-v0.1.json").Select(Path.GetFileName).Order().ToArray();
         Assert.Equal(Fixtures.Select(f => "mcp-" + f + "-v0.1.json").Order(), paths);
-        Assert.Equal(321, Fixtures.Sum(f => Load(f).Count));
+        Assert.Equal(363, Fixtures.Sum(f => Load(f).Count));
         foreach (var f in Fixtures) Assert.Equal(Load(f).Count, Cases(f).Count());
     }
     [Theory, MemberData(nameof(ClientInfoCases))]
@@ -93,6 +94,37 @@ public sealed class McpConformanceTests
         var c = Parse(json); var value = McpValues.SessionId(c["issued"], c["header"]);
         Equal(c["expected"], value is null ? null : JsonValue.Create(value), name);
     }
+    [Theory, MemberData(nameof(DerivedSessionCases))]
+    public void DerivedSession(string name, string json)
+    {
+        McpTracking.ResetForTests();
+        var labels = new Dictionary<string, string>();
+        foreach (var step in Parse(json)["steps"]!.AsArray().OfType<JsonObject>())
+        {
+            var issued = McpValues.Text(step["issued"]); var header = McpValues.Text(step["header"]);
+            string? id, source;
+            if (!McpValues.NoSession(issued, header)) { id = McpValues.SessionId(issued, header); source = McpValues.SessionSource(issued, header); }
+            else
+            {
+                var identity = new McpIdentity { UserId = McpValues.Text(step["user_id"]), AnonymousId = McpValues.Text(step["anonymous_id"]), OAuthClientId = McpValues.Text(step["oauth_client_id"]), AccountId = McpValues.Text(step["account_id"]) };
+                var client = McpValues.Text(step["client_name"]);
+                var derived = McpTracking.Derive(McpValues.Text(step["server_name"]), identity, client, step["meta"] as JsonObject, DateTimeOffset.UnixEpoch.AddMilliseconds(step["at_ms"]!.GetValue<long>()));
+                id = derived?.Id; source = derived?.Source;
+            }
+            var at = name + " @" + step["at_ms"];
+            Equal(step["expected_source"], source is null ? null : JsonValue.Create(source), at + " source");
+            var expected = McpValues.Text(step["expected_session"]);
+            if (expected is not null && expected.StartsWith('@'))
+            {
+                Assert.True(id is not null && McpValues.Match(id, @"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z"), at + ": minted " + id);
+                if (labels.TryGetValue(expected, out var known)) Assert.Equal(known, id);
+                else { Assert.DoesNotContain(id, labels.Values); labels[expected] = id!; }
+            }
+            else Equal(step["expected_session"], id is null ? null : JsonValue.Create(id), at + " session");
+        }
+    }
+    [Fact]
+    public void InactivityWindowMatchesTheFixture() => Assert.Equal(1_800_000, JsonNode.Parse(File.ReadAllText(Path.Combine(SpecPaths.Spec, "fixtures", "mcp-derived-session-v0.1.json")))!["inactivity_ms"]!.GetValue<int>());
     [Theory, MemberData(nameof(TraceCases))]
     public void Traceparent(string name, string json)
     {
