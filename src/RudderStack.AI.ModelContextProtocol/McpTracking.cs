@@ -696,6 +696,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         if (type is null && wire["error"]?["code"] is JsonValue code) type = McpValues.ErrorType(code.GetValue<int>());
         if (type == "api_error" || (type is null && action is not ("accept" or "decline" or "cancel"))) type = "invalid_request";
         McpValues.Put(p, "error_type", type);
+        // Names kept while capture was on are not sent once it is off.
+        if (!Capture(r.Options).Fallback) p.Remove("requested_fields");
         Send(r, "mcp_elicitation_completed", p);
     }
 }

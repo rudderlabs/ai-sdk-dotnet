@@ -119,6 +119,26 @@ public sealed class EventPrivacyTests
         Assert.Equal(capture == "on" ? "[\"ok\"]" : null, p["requested_fields"]?.ToJsonString());
     }, protocol: protocol, configure: Asks);
 
+    [Theory]
+    [InlineData("2025-11-25")]
+    [InlineData("2026-07-28")]
+    public Task RequestedFieldsNotSentOnceCaptureIsOff(string protocol)
+    {
+        McpTracking? tracker = null;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            tracker.Options.CaptureContent = true;
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            Assert.False(Elicitation(recorder).ContainsKey("requested_fields"));
+        }, protocol: protocol, configure: Asks, clientConfigure: o => o.Handlers.ElicitationHandler = (_, _) =>
+        {
+            tracker!.Options.CaptureContent = null;
+            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
+        });
+    }
+
     [Fact]
     public Task RequestedFieldsWhenTheClientCannotElicit() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
     {

@@ -29,7 +29,7 @@ Two limits apply, and they are different:
 An event over budget is trimmed in this order, until it fits:
 
 1. `output_text` and `output_tool_calls` that overflow on their own, then the call's `input_messages` (oldest after the system prompt first, then the longest strings), with `input_truncated: true`.
-2. Captured text: `output_text`, `output_tool_calls`, `response_text`, `prompt_text`, `requested_fields`, `action_details.feedback_text`.
+2. Captured text: `output_text`, `output_tool_calls`, `response_text`, `prompt_text`, an elicitation's `requested_fields`, `action_details.feedback_text`.
 3. `tool_breakdown` and `usage_breakdown` entries, from the end, so the metrics still arrive.
 4. When the rest of the message (large IDs, your `Context`) leaves less room than the budget, the properties are trimmed into what is left. Then the app's `context` is dropped, keeping `context.wrapperLibrary` and any outer one. Then the outer `wrapperLibrary`. Then the event itself, with a warning that names only the event.
 

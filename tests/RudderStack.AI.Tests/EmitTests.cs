@@ -236,6 +236,15 @@ public sealed class EmitTests : IDisposable
     }
 
     [Fact]
+    public void Fit_CustomRequestedFieldsOnAnotherEvent_Kept()
+    {
+        var p = Clr(new JsonObject { ["requested_fields"] = new JsonArray("kept"), ["action_details"] = new JsonObject { ["feedback_text"] = new string('x', 40_000) } });
+        var fitted = EventFitter.FitProperties("ai_feedback_submitted", p);
+        Assert.Equal(["requested_fields", "action_details"], fitted.Keys);
+        Assert.Empty((Dictionary<string, object?>)fitted["action_details"]!);
+    }
+
+    [Fact]
     public void Fit_OversizeAppContext_KeepsWrapperLibrary()
     {
         var recorder = Configured();
