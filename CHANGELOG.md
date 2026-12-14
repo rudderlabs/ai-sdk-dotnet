@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.4](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.3...v0.19.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* **core:** mask bare Groq, xAI and Hugging Face API keys [SDK-7658] ([#35](https://github.com/rudderlabs/ai-sdk-dotnet/issues/35)) ([b576643](https://github.com/rudderlabs/ai-sdk-dotnet/commit/b576643d810f6dbf14a91b79af93481013113054))
+
 ## [0.19.3](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.2...v0.19.3) (2026-12-11)
 
 
