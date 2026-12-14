@@ -558,6 +558,7 @@ public sealed class EventPrivacyTests
                 await RegisterQuestion(tracking, server, 120 + index, state, ct);
                 await RetryQuestion(tracking, server, 130 + index, state, ct);
             }
+            if (eviction == "pending") await RetryQuestion(tracking, server, 200, "evict-1", ct);
             await RegisterQuestion(tracking, server, 201, "fresh", ct);
             await RetryQuestion(tracking, server, 202, "fresh", ct);
             clock.Advance(TimeSpan.FromHours(1));
@@ -565,6 +566,7 @@ public sealed class EventPrivacyTests
             await RetryQuestion(tracking, server, 204, "fresh", ct);
             Assert.True(await RudderStackAI.FlushAsync(ct: ct));
             JsonNode? Fields(string id) => Assert.Single(recorder.Tracks, track => McpValues.Text(track["event"]) == "mcp_elicitation_completed" && McpValues.Text(track["properties"]?["request_id"]) == id)["properties"]?["requested_fields"];
+            if (eviction == "pending") Assert.Null(Fields("111"));
             Assert.Equal(eviction == "expired" ? "[\"ok\"]" : null, Fields("201")?.ToJsonString());
             Assert.Equal("[\"ok\"]", Fields("203")?.ToJsonString());
         }

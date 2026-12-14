@@ -213,7 +213,11 @@ internal sealed partial class McpTracking
                     p["request_id"] = McpValues.RequestId(original.Message.Id.Id);
                     // The retry's arrival ends the user's response interval; catalog discovery only delays publication.
                     p["duration_ms"] = Stopwatch.GetElapsedTime(original.End ?? original.Start, r.Arrived).TotalMilliseconds;
-                    if (fields is not null && await fields.ConfigureAwait(false) is { } names && Capture(r.Options).Fallback) p["requested_fields"] = names;
+                    if (fields is not null && await fields.ConfigureAwait(false) is { } names && Capture(r.Options).Fallback)
+                    {
+                        lock (gate)
+                            if (original.State.Tracker.inputNamesBlockedUntil <= RudderStackAI.Clock.GetUtcNow()) p["requested_fields"] = names;
+                    }
                 }
                 Send(r, "mcp_elicitation_completed", p);
             }
