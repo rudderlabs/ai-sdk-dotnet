@@ -179,6 +179,78 @@ public sealed class EventPrivacyTests
     }
 
     [Fact]
+    public Task RequestedFieldsUseCaptureAtNativeAnswerBeforeIdentityResolves()
+    {
+        var identity = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        McpTracking? tracking = null;
+        return BoundaryTests.Stream(async (server, client, recorder, ct) =>
+        {
+            tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            tracking.Options.IdentifyAsync = (_, _) => new(identity.Task);
+            try
+            {
+                await client.CallToolAsync("echo", cancellationToken: ct);
+                tracking.Options.CaptureContent = true;
+            }
+            finally { identity.TrySetResult(null); }
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            Assert.False(Elicitation(recorder).ContainsKey("requested_fields"));
+        }, configure: Asks, clientConfigure: o => o.Handlers.ElicitationHandler = (_, _) =>
+        {
+            tracking!.Options.CaptureContent = false;
+            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
+        });
+    }
+
+    [Theory]
+    [InlineData("2025-11-25")]
+    [InlineData("2026-07-28")]
+    public Task RequestedFieldsUseTheSchemaAcceptedByTransport(string protocol)
+    {
+        string[]? received = null;
+        return BoundaryTests.Stream(async (_, client, recorder, ct) =>
+        {
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            Assert.Equal("public_field", Assert.Single(received!));
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            Assert.Equal("[\"public_field\"]", Elicitation(recorder)["requested_fields"]?.ToJsonString());
+        }, protocol: protocol, configure: b =>
+        {
+            Asks(b);
+            b.Services.PostConfigure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
+            {
+                if (context.JsonRpcMessage is JsonRpcResponse response && McpTracking.Wire(response)["result"] is JsonObject result &&
+                    result["inputRequests"] is JsonObject { Count: 1 } inputs && inputs.Single().Value?["params"]?["requestedSchema"] is JsonObject inputSchema)
+                {
+                    var original = response.Result;
+                    ReplaceRequestedFields(inputSchema);
+                    response.Result = result;
+                    await next(context, ct);
+                    response.Result = original;
+                    return;
+                }
+                if (context.JsonRpcMessage is JsonRpcRequest { Method: "elicitation/create" } request && request.Params?["requestedSchema"] is JsonObject schema)
+                {
+                    var original = schema["properties"];
+                    ReplaceRequestedFields(schema);
+                    await next(context, ct);
+                    schema["properties"] = original;
+                }
+                else
+                {
+                    await next(context, ct);
+                }
+            }));
+        }, clientConfigure: o => o.Handlers.ElicitationHandler = (request, _) =>
+        {
+            received = [.. request!.RequestedSchema!.Properties!.Keys];
+            return ValueTask.FromResult(new ElicitResult { Action = "accept" });
+        });
+    }
+
+    private static void ReplaceRequestedFields(JsonObject schema) => schema["properties"] = new JsonObject { ["public_field"] = new JsonObject { ["type"] = "boolean" } };
+
+    [Fact]
     public Task RequestedFieldsLeftOutForCallsUnderOneKeyAndCallsAfterThem()
     {
         global::ModelContextProtocol.Client.McpClient? caller = null;
@@ -314,6 +386,50 @@ public sealed class EventPrivacyTests
     {
         var request = (await InputCall(tracking, server, id, state, ct))!;
         await request.Ready.WaitAsync(ct);
+    }
+
+    [Fact]
+    public Task RequestedFieldsDoNotReRegisterAConsumedKeyAfterSchemaChange()
+    {
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return BoundaryTests.Stream(async (server, _, recorder, ct) =>
+        {
+            var tracking = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+            var original = (await InputCall(tracking, server, 101, null, ct))!;
+            await original.Ready.WaitAsync(ct);
+            var writing = server.SendMessageAsync(InputQuestion(101, "changed-schema"), ct);
+            try
+            {
+                await sent.Task.WaitAsync(ct);
+                await RetryQuestion(tracking, server, 102, "changed-schema", ct);
+            }
+            finally { release.TrySetResult(); }
+            await writing;
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var first = Elicitation(recorder);
+            await RetryQuestion(tracking, server, 103, "changed-schema", ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var replies = recorder.Tracks.Where(t => McpValues.Text(t["event"]) == "mcp_elicitation_completed").ToArray();
+            Assert.Equal(2, replies.Length);
+            Assert.False(replies[1]["properties"]!.AsObject().ContainsKey("request_id"));
+            Assert.False(replies[1]["properties"]!.AsObject().ContainsKey("requested_fields"));
+            Assert.Equal("101", McpValues.Text(first["request_id"]));
+            Assert.Equal("[\"public_field\"]", first["requested_fields"]?.ToJsonString());
+        }, protocol: "2026-07-28", configure: b => b.Services.Configure<McpServerOptions>(o => o.Filters.Message.OutgoingFilters.Add(next => async (context, ct) =>
+        {
+            if (context.JsonRpcMessage is JsonRpcResponse response && response.Id == new RequestId(101))
+            {
+                ReplaceRequestedFields(response.Result!["inputRequests"]!["ok"]!["params"]!["requestedSchema"]!.AsObject());
+                await next(context, ct);
+                sent.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+            else
+            {
+                await next(context, ct);
+            }
+        })));
     }
 
     [Theory]

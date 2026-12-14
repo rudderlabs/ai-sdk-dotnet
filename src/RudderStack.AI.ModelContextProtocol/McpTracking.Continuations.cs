@@ -28,29 +28,31 @@ internal sealed partial class McpTracking
         internal int Count;
         internal bool Shared;
     }
-    internal sealed record InputEntry(string Key, string CoarseKey, JsonNode? Params)
+    internal sealed record InputEntry(string Key, string CoarseKey)
     {
         internal UnresolvedInput? Unresolved;
     }
-    internal sealed record InputQuestion(string? State, JsonObject Requests, bool Capture, InputEntry[] Entries)
+    internal sealed record InputQuestion(string? State, bool Capture, InputEntry[] Entries)
     {
-        internal readonly TaskCompletionSource<bool> Write = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<JsonObject?> Write = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Registered;
     }
     private static JsonObject? InputResult(JsonObject wire) =>
         wire["error"] is null && wire["result"] is JsonObject result && McpValues.Text(result["resultType"]) == "input_required" ? result : null;
+    private static JsonObject? InputRequests(JsonObject wire) => InputResult(wire)?["inputRequests"] as JsonObject;
+    private static bool IsInputElicitation(JsonNode? node) => node is JsonObject input && McpValues.Text(input["method"]) == "elicitation/create";
 
     private static InputQuestion? PrepareInputQuestion(Request r, JsonObject wire, bool? capture = null)
     {
         if (r.Injected || r.Message.Method != "tools/call" || InputResult(wire) is not { } result || result["inputRequests"] is not JsonObject requests) return null;
         var state = McpValues.Text(result["requestState"]);
-        var entries = requests.Where(pair => pair.Value is JsonObject input && McpValues.Text(input["method"]) == "elicitation/create")
-            .Select(pair => new InputEntry(pair.Key, InputKey(r, pair.Key, state, scoped: false), pair.Value!["params"])).ToArray();
+        var entries = requests.Where(pair => IsInputElicitation(pair.Value))
+            .Select(pair => new InputEntry(pair.Key, InputKey(r, pair.Key, state, scoped: false))).ToArray();
         if (entries.Length == 0) return null;
         lock (gate)
         {
             var now = RudderStackAI.Clock.GetUtcNow();
-            var question = new InputQuestion(state, requests, (capture ?? Capture(r.Options).Fallback) && r.State.Tracker.inputNamesBlockedUntil <= now, entries);
+            var question = new InputQuestion(state, (capture ?? Capture(r.Options).Fallback) && r.State.Tracker.inputNamesBlockedUntil <= now, entries);
             if (r.State.Ended) return question;
             if (r.IdentityReady.IsCompletedSuccessfully)
             {
@@ -91,10 +93,14 @@ internal sealed partial class McpTracking
     {
         if (question is null) return PrepareInputQuestion(r, wire);
         var result = InputResult(wire);
-        if (result is not null && question.State == McpValues.Text(result["requestState"]) && JsonNode.DeepEquals(question.Requests, result["inputRequests"])) return question;
+        if (result?["inputRequests"] is JsonObject requests && question.State == McpValues.Text(result["requestState"]) &&
+            question.Entries.All(entry => IsInputElicitation(requests[entry.Key])) && requests.Count(pair => IsInputElicitation(pair.Value)) == question.Entries.Length)
+        {
+            return question;
+        }
 
         // A downstream filter can replace the question after we reserved its key.
-        question.Write.TrySetResult(false);
+        question.Write.TrySetResult(null);
         lock (gate)
         {
             var map = Continuations(r);
@@ -145,13 +151,13 @@ internal sealed partial class McpTracking
             {
                 var key = InputKey(r, entry.Key, question.State);
                 if (map.TryGetValue(key, out var stored) && (!sharedKeys.TryGetValue(key, out var marker) || marker.Until <= now))
-                    stored.Fields = FieldsWhenAccepted(question.Write.Task, entry.Params);
+                    stored.Fields = FieldsWhenAccepted(question.Write.Task, entry.Key);
             }
         }
     }
     // A late-identity registration can see an already-completed write under the lock.
-    private static async Task<JsonArray?> FieldsWhenAccepted(Task<bool> write, JsonNode? pars) =>
-        await write.ConfigureAwait(ConfigureAwaitOptions.ForceYielding) ? McpValues.RequestedFields(pars) : null;
+    private static async Task<JsonArray?> FieldsWhenAccepted(Task<JsonObject?> write, string key) =>
+        (await write.ConfigureAwait(ConfigureAwaitOptions.ForceYielding))?[key] is JsonObject input ? McpValues.RequestedFields(input["params"]) : null;
     private static void BoundInputs<T>(Request r, BoundedMap<T> map, Func<T, (McpTracking Tracker, DateTimeOffset Until)> marker, DateTimeOffset now)
     {
         var limit = r.State.ContinuationLimit;

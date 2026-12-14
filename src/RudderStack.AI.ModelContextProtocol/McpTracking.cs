@@ -110,10 +110,20 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal Task<Action?> IdentityReady = Task.FromResult<Action?>(null);
         internal Task Ready = Task.CompletedTask;
         internal TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal JsonArray? ElicitationFields;
-        internal TaskCompletionSource<bool>? ElicitationWrite;
+        internal TaskCompletionSource<JsonArray?>? ElicitationWrite;
     }
-    internal sealed record Completion(Request Request, JsonObject Wire, bool ElicitationSend = false, InputQuestion? Question = null);
+    internal sealed record Completion(Request Request, JsonObject Wire, bool ElicitationSend = false, InputQuestion? Question = null)
+    {
+        internal JsonObject? AcceptedWire;
+
+        internal bool Matches(JsonRpcMessage message) => message switch
+        {
+            JsonRpcRequest { Method: "elicitation/create" } request => ElicitationSend && request.Id == Request.Message.Id,
+            JsonRpcResponse response => !ElicitationSend && response.Id == Request.Message.Id,
+            JsonRpcError error => !ElicitationSend && error.Id == Request.Message.Id,
+            _ => false,
+        };
+    }
     private sealed class Scope(Request? previous) : IDisposable
     {
         public void Dispose() => current.Value = previous;
@@ -418,8 +428,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 var r = new Request { Server = parent.Server, State = parent.State, Options = parent.Options, Message = request, Params = [], Identity = new(), Base = [], Scope = parent.Scope, Owner = parent.Owner, ClientKey = parent.ClientKey, Name = parent.Name };
                 r.Ready = InheritIdentity(r, parent);
                 if (parent.Message.Method == "tools/call") r.Extra["request_id"] = McpValues.RequestId(parent.Message.Id.Id);
-                r.ElicitationFields = Capture(r.Options).Fallback ? McpValues.RequestedFields(request.Params) : null;
-                if (r.ElicitationFields is not null) r.ElicitationWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (Capture(r.Options).Fallback) r.ElicitationWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 lock (gate)
                 {
                     if (state.Ended) return null;
@@ -466,7 +475,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         using var timeout = new CancellationTokenSource();
         if (await Task.WhenAny(done, Task.Delay(WriteBound, RudderStackAI.Clock, timeout.Token)).ConfigureAwait(false) != done)
         {
-            if (c.ElicitationSend) c.Request.ElicitationWrite?.TrySetResult(false);
+            if (c.ElicitationSend) c.Request.ElicitationWrite?.TrySetResult(null);
             else OutgoingFinished(c, false);
         }
         await timeout.CancelAsync().ConfigureAwait(false);
@@ -475,8 +484,11 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         if (c?.ElicitationSend == true)
         {
-            c.Request.ElicitationWrite?.TrySetResult(accepted);
-            try { if (!accepted) FinishElicitation(c.Request, new JsonObject { ["error"] = new JsonObject { ["type"] = "connection_error" } }); }
+            try
+            {
+                c.Request.ElicitationWrite?.TrySetResult(accepted ? McpValues.RequestedFields(c.Wire["params"]) : null);
+                if (!accepted) FinishElicitation(c.Request, new JsonObject { ["error"] = new JsonObject { ["type"] = "connection_error" } });
+            }
             catch (Exception e) { Report(e); }
             return;
         }
@@ -497,7 +509,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         try
         {
             var question = FinalInputQuestion(c.Request, c.Question, c.Wire);
-            question?.Write.TrySetResult(accepted);
+            question?.Write.TrySetResult(accepted ? InputRequests(c.Wire) : null);
             await c.Request.IdentityReady.ConfigureAwait(false);
             if (question is { Registered: false }) InputRequired(c.Request, question);
             await c.Request.Ready.ConfigureAwait(false);
@@ -690,17 +702,18 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     {
         if (Interlocked.CompareExchange(ref r.Finished, 1, 0) != 0) return;
         r.End = Stopwatch.GetTimestamp();
-        if (!wire.ContainsKey("id")) r.ElicitationWrite?.TrySetResult(false);
+        var capture = Capture(r.Options).Fallback;
+        if (!wire.ContainsKey("id")) r.ElicitationWrite?.TrySetResult(null);
         lock (gate) r.State.Pending.Remove("elicit:" + Id(r.Message.Id));
-        FlushCoordinator.TrackPending(ElicitationReady(r, wire));
+        FlushCoordinator.TrackPending(ElicitationReady(r, wire, capture));
     }
-    private static async Task ElicitationReady(Request r, JsonObject wire)
+    private static async Task ElicitationReady(Request r, JsonObject wire, bool capture)
     {
         try
         {
             await r.Ready.ConfigureAwait(false);
-            var accepted = r.ElicitationWrite is { } write && await write.Task.ConfigureAwait(false);
-            EmitElicitation(r, wire, accepted ? r.ElicitationFields : null);
+            var fields = capture && r.ElicitationWrite is { } write ? await write.Task.ConfigureAwait(false) : null;
+            EmitElicitation(r, wire, fields);
         }
         catch (Exception e) { Report(e); }
     }
