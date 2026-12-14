@@ -24,7 +24,9 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         .SingleOrDefault(f => typeof(McpServer).IsAssignableFrom(f.FieldType));
     private static readonly BoundedMap<DateTimeOffset> seen = [];
     private static readonly BoundedMap<(McpClientInfo Client, DateTimeOffset Until, long Sequence)> remembered = [];
-    private static readonly BoundedMap<Counter> counters = [];
+    internal static readonly BoundedMap<Counter> counters = [];
+    private static readonly BoundedMap<(string Id, DateTimeOffset Last)> inactivity = [];
+    private static readonly TimeSpan InactivityWindow = TimeSpan.FromMinutes(30);
     private static long initializeSequence;
     private readonly BoundedMap<Catalog> catalogs = [];
     private DateTimeOffset inputNamesBlockedUntil;
@@ -34,7 +36,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     private const int MaxListPages = 100;
     private static readonly TimeSpan WriteBound = TimeSpan.FromSeconds(10);
     internal static Request? Current => current.Value;
-    internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); continuations.Clear(); sharedKeys.Clear(); unresolvedInputs.Clear(); initializeSequence = 0; } }
+    internal static void ResetForTests() { lock (gate) { seen.Clear(); remembered.Clear(); counters.Clear(); inactivity.Clear(); continuations.Clear(); sharedKeys.Clear(); unresolvedInputs.Clear(); initializeSequence = 0; } }
     internal static readonly ConditionalWeakTable<McpServerOptions, McpTracking> Owners = [];
 
     internal sealed class ServerState
@@ -91,6 +93,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal JsonObject? Arguments;
         internal Tool? Tool;
         internal string Name = "unknown";
+        // Counter scope for a request with no raw session and no interaction_id.
+        internal string? DerivedSession;
         internal JsonObject Extra = [];
         internal long Start = Stopwatch.GetTimestamp();
         // Set on entry: identity work and the ownership wait must not move a retry's arrival.
@@ -102,6 +106,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal bool Injected;
         internal int ElicitationSends;
         internal Counter? Counter;
+        internal string? CounterKey;
         internal string? InjectedEvent;
         internal bool Http;
         internal long InitializeSequence;
@@ -223,6 +228,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             p["server_name"] = name;
             McpValues.Put(p, "server_version", McpValues.Opaque(context.Server.ServerOptions.ServerInfo?.Version));
             McpValues.Put(p, "mcp_session_id", McpValues.SessionId(context.Server.SessionId, headers.GetValueOrDefault("Mcp-Session-Id")));
+            McpValues.Put(p, "mcp_session_id_source", McpValues.SessionSource(context.Server.SessionId, headers.GetValueOrDefault("Mcp-Session-Id")));
             var protocol = McpValues.Text(meta?["io.modelcontextprotocol/protocolVersion"]) ?? (message.Method == "initialize" ? McpValues.Text(pars["protocolVersion"]) : state.Protocol ?? context.Server.NegotiatedProtocolVersion ?? headers.GetValueOrDefault("Mcp-Protocol-Version"));
             if (protocol is not null) p["protocol_version"] = McpValues.Protocol(protocol);
             var r = new Request { Server = context.Server, State = state, Options = o, Message = message, Params = pars, Identity = new(), Base = p, Owner = "", ClientKey = "", Http = http is not null, Scope = context.Server.SessionId ?? headers.GetValueOrDefault("Mcp-Session-Id") ?? suppliedInteraction ?? "", InitializeSequence = receiptSequence, RememberUntil = receiptUntil, Arrived = arrived, EligibleClientSeen = meta?.ContainsKey("io.modelcontextprotocol/clientInfo") == true || meta?.ContainsKey("io.modelcontextprotocol/protocolVersion") == true };
@@ -350,13 +356,14 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             if (client is null && r.Message.Method != "initialize" && remembered.TryGetValue(r.ClientKey, out var old) && old.Until > RudderStackAI.Clock.GetUtcNow()) client = old.Client;
         client ??= seenClient = Resolve(o.ClientInfoFallback, identify) ?? McpValues.Client(McpValues.UserAgent(identify.Headers.GetValueOrDefault("User-Agent")));
         r.Client = client; r.SeenClient = seenClient;
+        if (McpValues.NoSession(r.Server.SessionId, identify.Headers.GetValueOrDefault("Mcp-Session-Id"))) DeriveSession(r, meta);
         McpValues.Put(r.Base, "account_id", McpValues.Opaque(identity.AccountId));
         McpValues.Put(r.Base, "oauth_client_id", McpValues.Opaque(identity.OAuthClientId));
         McpValues.Put(r.Base, "auth_method", McpValues.Opaque(identity.AuthMethod, 64));
         McpValues.Put(r.Base, "client_name", client?.Name); McpValues.Put(r.Base, "client_version", client?.Version);
         if (r.Message.Method != "tools/call" || r.Injected) return null;
         var inputResponses = InputResponses(r, retryCapture);
-        if (inputResponses is null && r.Scope.Length > 0) Position(r);
+        if (inputResponses is null && (r.Scope.Length > 0 || r.DerivedSession is not null)) Position(r);
         return inputResponses;
     }
     internal static void Cancelled(Request? request)
@@ -381,9 +388,39 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         try { return McpValues.Client(callback?.Invoke(context)); }
         catch (Exception e) { CallbackError(e, "resolveClient"); return null; }
     }
-    private static void Position(Request r)
+    private static void DeriveSession(Request r, JsonObject? meta)
     {
-        var key = JsonSerializer.Serialize(new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope });
+        if (Derive(McpValues.Text(r.Base["server_name"]), r.Identity, r.Client?.Name, meta, RudderStackAI.Clock.GetUtcNow()) is not var (id, source)) return;
+        r.Base["mcp_session_id"] = id; r.Base["mcp_session_id_source"] = source; r.DerivedSession = id;
+    }
+    internal static (string Id, string Source)? Derive(string? server, McpIdentity identity, string? clientName, JsonObject? meta, DateTimeOffset now)
+    {
+        if (McpValues.Conversation(clientName, meta) is { } conversation) return (conversation, "client_conversation");
+        if (DerivedUser(identity) is null && McpValues.Opaque(identity.OAuthClientId) is null) return null;
+        var key = JsonSerializer.Serialize(new[] { server, identity.AccountId, clientName, McpValues.Opaque(identity.OAuthClientId) is null ? null : identity.OAuthClientId, DerivedUser(identity) });
+        lock (gate)
+        {
+            var id = Guid.NewGuid().ToString(); var last = now;
+            if (inactivity.TryGetValue(key, out var old))
+            {
+                if (now - old.Last < InactivityWindow) id = old.Id;
+                last = now > old.Last ? now : old.Last;
+            }
+            inactivity.Remove(key); inactivity[key] = (id, last); Bound(inactivity); // re-added so an active session stays newest
+            return (id, "inactivity");
+        }
+    }
+    // Blank values count as absent; a present one keys raw and uncapped.
+    private static string? DerivedUser(McpIdentity identity) => McpValues.Opaque(identity.UserId) is not null ? identity.UserId : McpValues.Opaque(identity.AnonymousId) is not null ? identity.AnonymousId : null;
+    private static string SeenKey(string? server, McpIdentity identity, string? clientName) => JsonSerializer.Serialize(new[] { server, identity.AccountId, clientName, identity.OAuthClientId, identity.UserId ?? identity.AnonymousId });
+    private static string CounterKey(Request r) =>
+        // A derived session keys a longer array, so it cannot equal a raw session's key.
+        JsonSerializer.Serialize(r.Scope.Length > 0
+            ? new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.Identity.UserId, r.Identity.UserId is null ? r.Identity.AnonymousId : null, r.Scope }
+            : [McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, DerivedUser(r.Identity), "derived", r.DerivedSession]);
+    private static void Position(Request r, bool countRetry = true)
+    {
+        var key = r.CounterKey = CounterKey(r);
         var map = r.Server.SessionId is not null ? r.State.Counters : counters;
         lock (gate)
         {
@@ -394,6 +431,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             if (c.Last is { } last) r.Extra["ms_since_previous_call"] = Math.Max(0, Stopwatch.GetElapsedTime(last, r.Start).TotalMilliseconds);
             c.Last = Math.Max(c.Last ?? r.Start, r.End ?? r.Start);
             var hash = McpValues.Hash(McpValues.Text(r.Params["name"]) + ":" + McpValues.Canonical(r.Arguments)?.ToJsonString());
+            if (!countRetry) return;
             r.Extra["retry_count"] = c.Hashes.GetValueOrDefault(hash);
             c.Hashes[hash] = c.Hashes.GetValueOrDefault(hash) + 1;
             c.Hashes.Bound(1000);
@@ -606,7 +644,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     private static void ClientSeen(Request r)
     {
-        var key = JsonSerializer.Serialize(new[] { McpValues.Text(r.Base["server_name"]), r.Identity.AccountId, r.SeenClient?.Name, r.Identity.OAuthClientId, r.Identity.UserId ?? r.Identity.AnonymousId });
+        var key = SeenKey(McpValues.Text(r.Base["server_name"]), r.Identity, r.SeenClient?.Name);
         var now = RudderStackAI.Clock.GetUtcNow(); var window = r.Options.ClientSeenWindow ?? DefaultClientSeenWindow;
         lock (gate)
         {
@@ -616,7 +654,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         var p = r.Base.DeepClone().AsObject(); p.Remove("interaction_id"); p.Remove("trace_id");
         p.Remove("client_name"); p.Remove("client_version");
         McpValues.Put(p, "client_name", r.SeenClient?.Name); McpValues.Put(p, "client_version", r.SeenClient?.Version);
-        McpValues.Put(p, "mcp_session_id", McpValues.Opaque(r.Server.SessionId) ?? McpValues.Text(p["mcp_session_id"]));
+        if (McpValues.Opaque(r.Server.SessionId) is { } issued) { p["mcp_session_id"] = issued; p["mcp_session_id_source"] = "transport"; }
         McpValues.Put(p, "client_title", McpValues.ClientText((r.Params["clientInfo"] as JsonObject)?["title"] ?? ((r.Params["_meta"] as JsonObject)?["io.modelcontextprotocol/clientInfo"] as JsonObject)?["title"]));
         var caps = r.Params["capabilities"] as JsonObject ?? (r.Params["_meta"] as JsonObject)?["io.modelcontextprotocol/clientCapabilities"] as JsonObject;
         if (caps is not null && caps.Any(k => k.Value is not null)) p["client_capabilities"] = McpValues.Names(caps.Where(k => k.Value is not null).Select(k => k.Key).OrderBy(k => k, McpValues.CodePointOrder).Select(k => k is "elicitation" or "experimental" or "extensions" or "roots" or "sampling" or "tasks" ? k : "unknown").Distinct(StringComparer.Ordinal));
@@ -646,7 +684,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     internal static void Send(Request r, string name, JsonObject p) => Emitter.Emit(new(name, p, null, McpValues.Opaque(r.Identity.UserId), McpValues.Opaque(r.Identity.AnonymousId), r.CompletedAt ?? RudderStackAI.Clock.GetUtcNow(), "mcp", null), new(Integration: r.Options.Analytics));
     internal static void Merge(JsonObject p, JsonObject extra) { foreach (var pair in extra) p[pair.Key] = pair.Value?.DeepClone(); }
-    private static readonly HashSet<string> Owned = new(StringComparer.Ordinal) { "mcp_session_id", "server_name", "server_version", "account_id", "oauth_client_id", "auth_method", "client_name", "client_version", "protocol_version", "interaction_id", "trace_id", "tool_name", "tool_status", "request_id" };
+    private static readonly HashSet<string> Owned = new(StringComparer.Ordinal) { "mcp_session_id", "mcp_session_id_source", "server_name", "server_version", "account_id", "oauth_client_id", "auth_method", "client_name", "client_version", "protocol_version", "interaction_id", "trace_id", "tool_name", "tool_status", "request_id" };
 
     private static void Declared(Request r, JsonObject? result, string status, bool accepted)
     {
