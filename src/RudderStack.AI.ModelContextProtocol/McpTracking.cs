@@ -99,6 +99,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
         internal long Start = Stopwatch.GetTimestamp();
         // Set on entry: identity work and the ownership wait must not move a retry's arrival.
         internal long Arrived = Stopwatch.GetTimestamp();
+        internal DateTimeOffset ArrivedAt;
         internal long? End;
         internal DateTimeOffset? CompletedAt;
         internal long? Cancelled;
@@ -209,7 +210,8 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 return null;
             }
             var receiptSequence = message.Method == "initialize" ? Interlocked.Increment(ref initializeSequence) : 0;
-            var receiptUntil = RudderStackAI.Clock.GetUtcNow() + (Options.ClientSeenWindow ?? DefaultClientSeenWindow);
+            var arrivedAt = RudderStackAI.Clock.GetUtcNow();
+            var receiptUntil = arrivedAt + (Options.ClientSeenWindow ?? DefaultClientSeenWindow);
             var pars = Wire(message)["params"] as JsonObject ?? [];
             var meta = pars["_meta"] as JsonObject;
             var http = context.Services?.GetService<IHttpContextAccessor>()?.HttpContext;
@@ -231,7 +233,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
             McpValues.Put(p, "mcp_session_id_source", McpValues.SessionSource(context.Server.SessionId, headers.GetValueOrDefault("Mcp-Session-Id")));
             var protocol = McpValues.Text(meta?["io.modelcontextprotocol/protocolVersion"]) ?? (message.Method == "initialize" ? McpValues.Text(pars["protocolVersion"]) : state.Protocol ?? context.Server.NegotiatedProtocolVersion ?? headers.GetValueOrDefault("Mcp-Protocol-Version"));
             if (protocol is not null) p["protocol_version"] = McpValues.Protocol(protocol);
-            var r = new Request { Server = context.Server, State = state, Options = o, Message = message, Params = pars, Identity = new(), Base = p, Owner = "", ClientKey = "", Http = http is not null, Scope = context.Server.SessionId ?? headers.GetValueOrDefault("Mcp-Session-Id") ?? suppliedInteraction ?? "", InitializeSequence = receiptSequence, RememberUntil = receiptUntil, Arrived = arrived, EligibleClientSeen = meta?.ContainsKey("io.modelcontextprotocol/clientInfo") == true || meta?.ContainsKey("io.modelcontextprotocol/protocolVersion") == true };
+            var r = new Request { Server = context.Server, State = state, Options = o, Message = message, Params = pars, Identity = new(), Base = p, Owner = "", ClientKey = "", Http = http is not null, Scope = context.Server.SessionId ?? headers.GetValueOrDefault("Mcp-Session-Id") ?? suppliedInteraction ?? "", InitializeSequence = receiptSequence, RememberUntil = receiptUntil, Arrived = arrived, ArrivedAt = arrivedAt, EligibleClientSeen = meta?.ContainsKey("io.modelcontextprotocol/clientInfo") == true || meta?.ContainsKey("io.modelcontextprotocol/protocolVersion") == true };
             var catalogReady = Task.CompletedTask;
             if (message.Method == "tools/call")
             {
@@ -390,7 +392,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
     }
     private static void DeriveSession(Request r, JsonObject? meta)
     {
-        if (Derive(McpValues.Text(r.Base["server_name"]), r.Identity, r.Client?.Name, meta, RudderStackAI.Clock.GetUtcNow()) is not var (id, source)) return;
+        if (Derive(McpValues.Text(r.Base["server_name"]), r.Identity, r.Client?.Name, meta, r.ArrivedAt) is not var (id, source)) return;
         r.Base["mcp_session_id"] = id; r.Base["mcp_session_id_source"] = source; r.DerivedSession = id;
     }
     internal static (string Id, string Source)? Derive(string? server, McpIdentity identity, string? clientName, JsonObject? meta, DateTimeOffset now)
