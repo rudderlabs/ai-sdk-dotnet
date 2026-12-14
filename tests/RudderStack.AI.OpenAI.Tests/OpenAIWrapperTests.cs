@@ -48,6 +48,43 @@ public sealed class OpenAIWrapperTests : IDisposable
         Assert.Null(p["total_cost_usd"]);
     }
 
+    [Theory]
+    [InlineData("ttl_expired")]
+    [InlineData("shutdown")]
+    public async Task OpenAIStream_SdkEndsTheCallsOwnInteraction_KeepsEndReason(string endReason)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        rig.Script("openai.chat", Sse([Chunk("Hi")], hangAfter: true));
+
+        await using var stream = rig.Chat().CompleteChatStreamingAsync([new UserChatMessage("hi")], cancellationToken: ct).GetAsyncEnumerator(ct);
+        Assert.True(await stream.MoveNextAsync());
+        if (endReason == "ttl_expired")
+        {
+            clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+            await Task.Run(() => InteractionRegistry.Sweep(), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await RudderStackAI.FlushAsync(ct: ct);
+        }
+        else
+        {
+            Assert.True(await RudderStackAI.ShutdownAsync(ct: ct));
+        }
+
+        var ended = rig.Recorder.Response();
+        Assert.Equal("incomplete", (string?)ended["response_status"]);
+        Assert.Equal(endReason, (string?)ended["end_reason"]);
+        Assert.Equal(1, (long)ended["llm_call_count"]!);
+        var call = Assert.Single(rig.Recorder.Named("ai_llm_response_received"));
+        Assert.Equal("cancelled", (string?)call["error_type"]);
+    }
+
+    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = start;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     [Fact]
     public async Task OpenAI_StreamOptionsRejected_ResendsWithout()
     {

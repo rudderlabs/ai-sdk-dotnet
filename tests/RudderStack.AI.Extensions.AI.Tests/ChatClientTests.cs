@@ -69,6 +69,49 @@ public sealed class ChatClientTests : IDisposable
         Assert.NotNull(p["time_to_first_token_ms"]);
     }
 
+    [Theory]
+    [InlineData("ttl_expired")]
+    [InlineData("shutdown")]
+    public async Task ChatClientStream_SdkEndsTheCallsOwnInteraction_KeepsEndReason(string endReason)
+    {
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Configure(o =>
+        {
+            o.Limits = new Limits(InteractionTtl: TimeSpan.FromMinutes(1));
+            o.EmitLlmCalls = true;
+        });
+        var inner = new FakeChatClient(token => FakeChatClient.Updates(
+            [new ChatResponseUpdate(ChatRole.Assistant, "Hi"), new ChatResponseUpdate(ChatRole.Assistant, " there")], token: token));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await using var stream = client.GetStreamingResponseAsync("hi", cancellationToken: Ct).GetAsyncEnumerator(Ct);
+        Assert.True(await stream.MoveNextAsync());
+        if (endReason == "ttl_expired")
+        {
+            clock.Now += TimeSpan.FromMinutes(2);
+            await Task.Run(() => InteractionRegistry.Sweep(), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            await RudderStackAI.FlushAsync(ct: Ct);
+        }
+        else
+        {
+            Assert.True(await RudderStackAI.ShutdownAsync(ct: Ct));
+        }
+
+        var ended = recorder.Response();
+        Assert.Equal("incomplete", (string?)ended["response_status"]);
+        Assert.Equal(endReason, (string?)ended["end_reason"]);
+        Assert.Equal(1, (long)ended["llm_call_count"]!);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal("cancelled", (string?)call["error_type"]);
+    }
+
+    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = start;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     [Fact]
     public async Task ChatClientStream_ReturnedAfterFirstRead_DrainedAfterHandler_RecordsSuccessWithUsage()
     {

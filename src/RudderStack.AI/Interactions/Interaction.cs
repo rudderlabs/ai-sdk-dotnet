@@ -55,6 +55,7 @@ public sealed partial class Interaction
     private string? integration;
     private bool draining;
     private bool settled;
+    private bool ending;
     private bool ended;
     private bool clientDisconnected;
     private DateTimeOffset segmentStart;
@@ -966,7 +967,7 @@ public sealed partial class Interaction
             bool pausedBefore;
             lock (gate)
             {
-                if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
+                if (ended || ending || pausing || (o.EndReason is not null && pausedAt is not null)) return;
                 if (Untracked)
                 {
                     ended = true;
@@ -985,6 +986,7 @@ public sealed partial class Interaction
                 pauseNow = o.EndReason is null && (status == "paused" || (status is null && pauseHint?.Status == "paused"));
                 pauseReason = o.PauseReason ?? pauseHint?.PauseReason;
                 pausedBefore = pausedAt is not null;
+                if (!pauseNow) ending = true;
             }
             if (pauseNow)
             {
@@ -994,6 +996,7 @@ public sealed partial class Interaction
             RunBeforeEnd("end");
             lock (gate)
             {
+                ending = false;
                 if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
                 // A pause a finalizer requested stands unless the caller named a final status.
                 if (!pausedBefore && o.EndReason is null && status is null && pausedAt is not null) return;
@@ -1038,6 +1041,7 @@ public sealed partial class Interaction
             ErrorReporter.Report(ErrorKind.Internal, "end", ex);
             lock (gate)
             {
+                ending = false;
                 ended = true;
                 closed = true;
             }
