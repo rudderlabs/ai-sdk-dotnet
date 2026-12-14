@@ -25,7 +25,7 @@ public sealed class McpConformanceTests
     {
         var paths = Directory.GetFiles(Path.Combine(SpecPaths.Spec, "fixtures"), "mcp-*-v0.1.json").Select(Path.GetFileName).Order().ToArray();
         Assert.Equal(Fixtures.Select(f => "mcp-" + f + "-v0.1.json").Order(), paths);
-        Assert.Equal(316, Fixtures.Sum(f => Load(f).Count));
+        Assert.Equal(321, Fixtures.Sum(f => Load(f).Count));
         foreach (var f in Fixtures) Assert.Equal(Load(f).Count, Cases(f).Count());
     }
     [Theory, MemberData(nameof(ClientInfoCases))]
@@ -149,6 +149,12 @@ public sealed class McpConformanceTests
     {
         var pars = new JsonObject { ["requestedSchema"] = new JsonObject { ["properties"] = new JsonObject { [new string('a', 32_001)] = new JsonObject(), ["ok"] = new JsonObject() } } };
         Equal(new JsonArray("ok"), McpValues.RequestedFields(pars), "over 32,000 code points");
+    }
+    [Fact]
+    public void RequestedFieldsReadNamesThatDifferOnlyByCaseOrRepeat()
+    {
+        var pars = JsonNode.Parse("""{ "requestedSchema": { "properties": { "ok": {}, "OK": {}, "Ok": {}, "a": {}, "a": {} } } }""", new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+        Equal(new JsonArray("OK", "Ok", "a", "ok"), McpValues.RequestedFields(pars), "case-insensitive object");
     }
     private static JsonObject Parse(string json) => JsonNode.Parse(json)!.AsObject();
     private static void Equal(JsonNode? expected, JsonNode? actual, string name) => Assert.True(JsonNode.DeepEquals(expected, actual), name + ": expected " + expected?.ToJsonString() + ", got " + actual?.ToJsonString());

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -93,16 +94,22 @@ internal static partial class McpValues
     /// </summary>
     internal static JsonArray? RequestedFields(JsonNode? pars)
     {
-        if (pars is not JsonObject o || Text(o["mode"]) == "url" || (o["requestedSchema"] as JsonObject)?["properties"] is not JsonObject props) return null;
-        var kept = new List<string>();
-        foreach (var name in props.Select(p => p.Key).OrderBy(k => k, CodePointOrder))
+        try
         {
-            if (kept.Count == MaxListItems) break;
-            var cut = Cap(name, MaxLabelLength);
-            if (Sensitive(name) || Sensitive(cut) || (kept.Count > 0 && kept[^1] == cut)) continue;
-            kept.Add(cut);
+            if (pars is not JsonObject o || Text(o["mode"]) == "url" || (o["requestedSchema"] as JsonObject)?["properties"] is not JsonObject props) return null;
+            // Read the names from the JSON: enumerating a case-insensitive object with names that differ only by case throws.
+            using var json = JsonDocument.Parse(props.ToJsonString());
+            var kept = new List<string>();
+            foreach (var name in json.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(k => k, CodePointOrder))
+            {
+                if (kept.Count == MaxListItems) break;
+                var cut = Cap(name, MaxLabelLength);
+                if (Sensitive(name) || Sensitive(cut) || (kept.Count > 0 && kept[^1] == cut)) continue;
+                kept.Add(cut);
+            }
+            return kept.Count == 0 ? null : Names(kept);
         }
-        return kept.Count == 0 ? null : Names(kept);
+        catch (Exception) { return null; } // a schema that fails to read costs the names, not the event
     }
     internal static JsonNode? Canonical(JsonNode? n) => n switch { JsonObject o => new JsonObject(o.OrderBy(p => p.Key, CodePointOrder).Select(p => KeyValuePair.Create(p.Key, Canonical(p.Value)))), JsonArray a => new JsonArray([.. a.Select(Canonical)]), _ => n?.DeepClone() };
     internal static string ErrorType(int code) => code switch { -32700 or -32600 or -32601 or -32602 or -32020 or -32021 or -32022 => "invalid_request", -32001 => "timeout", -32000 => "connection_error", -32042 => "auth_error", _ => "api_error" };
