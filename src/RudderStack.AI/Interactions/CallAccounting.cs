@@ -32,6 +32,8 @@ internal sealed class RecordedCall
 
     internal string? ServiceTier { get; set; }
 
+    internal string? UsageServiceTier { get; set; }
+
     internal long ServerToolCallCount { get; set; }
 
     internal decimal? ServerToolCostUsd { get; set; }
@@ -541,6 +543,7 @@ internal sealed class CallAccounting
             kept.CachedInputTokens = later.CachedInputTokens;
             kept.CacheWriteTokens = later.CacheWriteTokens;
             kept.CacheWrite1hTokens = later.CacheWrite1hTokens;
+            kept.UsageServiceTier = later.UsageServiceTier;
             kept.ServerToolCallCount = later.ServerToolCallCount;
             kept.ServerToolCostUsd = later.ServerToolCostUsd;
             kept.CostUsd = later.CostUsd;

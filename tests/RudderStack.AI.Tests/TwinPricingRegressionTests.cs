@@ -134,6 +134,42 @@ public sealed class TwinPricingRegressionTests : IDisposable
         Assert.Equal("flex", (string?)recorder.Response()["usage_breakdown"]![0]!["service_tier"]);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void TwinCreditsHookUsesTheTierOfTheRetainedUsage(bool spanFirst, bool reentrant)
+    {
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall { Provider = "openai", Model = "m", ResponseId = "twin", Integration = "tracing", ServiceTier = "priority", InputTokens = 10, StartedAt = now, EndedAt = now };
+        var wrapper = span with { Integration = "openai", ServiceTier = "default", InputTokens = 100 };
+        var first = spanFirst ? span : wrapper;
+        var second = spanFirst ? wrapper : span;
+        var priced = new List<(long InputTokens, string? Tier)>();
+        Interaction interaction = null!;
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                priced.Add((input.InputTokens, input.ServiceTier));
+                if (reentrant && priced.Count == 1) interaction.RecordCall(second);
+                return input.InputTokens * (input.ServiceTier == "fast" ? 2 : 1);
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(first);
+        if (!reentrant) interaction.RecordCall(second);
+        interaction.End();
+
+        Assert.Equal([(first.InputTokens, spanFirst ? "fast" : "standard"), (100L, "standard")], priced);
+        Assert.Equal(100, (double?)recorder.Response()["total_credits"]);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(100, (double?)call["credits"]);
+        Assert.Equal(spanFirst ? "fast" : "standard", (string?)call["service_tier"]);
+    }
+
     [Fact]
     public async Task ClassifierAndPrimaryModelFollowAdmissionOrder()
     {
