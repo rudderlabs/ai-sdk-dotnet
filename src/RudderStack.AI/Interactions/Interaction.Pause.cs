@@ -8,6 +8,25 @@ public sealed partial class Interaction
 {
     private const int MaxContextBytes = 32_768;
 
+    [ThreadStatic]
+    private static SdkEnd? sdkBeforeEnd;
+
+    private sealed class SdkEnd(Interaction owner) : IDisposable
+    {
+        private TaskCompletionSource? deferred;
+
+        internal Interaction Owner { get; } = owner;
+
+        internal void TrackDeferred()
+        {
+            if (deferred is not null) return;
+            deferred = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            FlushCoordinator.TrackPending(deferred.Task);
+        }
+
+        public void Dispose() => deferred?.TrySetResult();
+    }
+
     private readonly List<Action> beforeEnd = [];
     private readonly Dictionary<string, string?> spanParents = new(StringComparer.Ordinal);
     private bool pausing;
@@ -78,7 +97,12 @@ public sealed partial class Interaction
         }
     }
 
-    private void RunBeforeEnd(string where)
+    internal void TrackDeferredOwnEnd()
+    {
+        if (sdkBeforeEnd is { } sdkEnd && ReferenceEquals(sdkEnd.Owner, this)) sdkEnd.TrackDeferred();
+    }
+
+    private void RunBeforeEnd(string where, SdkEnd? sdkEnd = null)
     {
         List<Action> hooks;
         lock (gate)
@@ -86,16 +110,25 @@ public sealed partial class Interaction
             hooks = [.. beforeEnd];
             beforeEnd.Clear();
         }
-        foreach (var hook in hooks)
+        var previous = sdkBeforeEnd;
+        if (sdkEnd is not null) sdkBeforeEnd = sdkEnd;
+        try
         {
-            try
+            foreach (var hook in hooks)
             {
-                hook();
+                try
+                {
+                    hook();
+                }
+                catch (Exception ex)
+                {
+                    ErrorReporter.Report(ErrorKind.Internal, where, ex);
+                }
             }
-            catch (Exception ex)
-            {
-                ErrorReporter.Report(ErrorKind.Internal, where, ex);
-            }
+        }
+        finally
+        {
+            sdkBeforeEnd = previous;
         }
     }
 

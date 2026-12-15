@@ -11,11 +11,11 @@ What happened, and what you expected to happen.
 A minimal snippet or repository, and the steps to run it.
 
 **Events**
-The emitted event payloads (with debug logs if relevant). Remove any personal data.
+The emitted event payloads (with `RUDDERSTACK_AI_DEBUG=1` logs if relevant). Remove any personal data.
 
 **Environment**
 
 - `RudderStack.AI` version:
-- Integration (e.g. `RudderStack.AI.OpenAI` or `RudderStack.AI.Extensions.AI`) and its version:
+- Integration (`RudderStack.AI.OpenAI` / `RudderStack.AI.Extensions.AI` / `RudderStack.AI.ModelContextProtocol`) and its version:
 - `RudderAnalytics` version:
 - .NET version (`dotnet --info`):

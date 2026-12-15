@@ -69,6 +69,161 @@ public sealed class ChatClientTests : IDisposable
         Assert.NotNull(p["time_to_first_token_ms"]);
     }
 
+    [Theory]
+    [InlineData("ttl_expired")]
+    [InlineData("shutdown")]
+    public async Task ChatClientStream_SdkEndsTheCallsOwnInteraction_KeepsEndReason(string endReason)
+    {
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Configure(o =>
+        {
+            o.Limits = new Limits(InteractionTtl: TimeSpan.FromMinutes(1));
+            o.EmitLlmCalls = true;
+        });
+        var inner = new FakeChatClient(token => FakeChatClient.Updates(
+            [new ChatResponseUpdate(ChatRole.Assistant, "Hi"), new ChatResponseUpdate(ChatRole.Assistant, " there")], token: token));
+        var client = inner.AsBuilder().UseRudderStack().Build();
+
+        await using var stream = client.GetStreamingResponseAsync("hi", cancellationToken: Ct).GetAsyncEnumerator(Ct);
+        Assert.True(await stream.MoveNextAsync());
+        if (endReason == "ttl_expired")
+        {
+            clock.Now += TimeSpan.FromMinutes(2);
+            await Task.Run(() => InteractionRegistry.Sweep(), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            await RudderStackAI.FlushAsync(ct: Ct);
+        }
+        else
+        {
+            Assert.True(await RudderStackAI.ShutdownAsync(ct: Ct));
+        }
+
+        var ended = recorder.Response();
+        Assert.Equal("incomplete", (string?)ended["response_status"]);
+        Assert.Equal(endReason, (string?)ended["end_reason"]);
+        Assert.Equal(1, (long)ended["llm_call_count"]!);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal("cancelled", (string?)call["error_type"]);
+    }
+
+    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = start;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Theory]
+    [InlineData("ttl_expired", "dispose")]
+    [InlineData("shutdown", "cancelled")]
+    public async Task ChatClientStream_SdkHookWins_FlushDoesNotSkipDeferredEvents(string endReason, string completion)
+    {
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+        var bound = TimeSpan.FromSeconds(10);
+        var afterStreamHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var callStop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var updates = new List<ChatResponseUpdate>
+        {
+            new(ChatRole.Assistant, "Hi"),
+        };
+        if (completion == "cancelled") updates.Add(new ChatResponseUpdate(ChatRole.Assistant, " there"));
+        using var client = new FakeChatClient(token => FakeChatClient.Updates(updates, token: token)).AsBuilder().UseRudderStack().Build();
+        await using var stream = client.GetStreamingResponseAsync("hi", cancellationToken: callStop.Token).GetAsyncEnumerator(callStop.Token);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.True(await RudderStackAI.FlushAsync(ct: Ct));
+        Assert.Empty(recorder.Named("ai_response_received"));
+
+        Assert.Single(InteractionRegistry.OpenInteractions()).OnBeforeEnd(() =>
+        {
+            afterStreamHook.SetResult();
+            releaseHook.Task.WaitAsync(bound, Ct).GetAwaiter().GetResult();
+        });
+
+        if (endReason == "ttl_expired") clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+        var sdkEnd = endReason == "ttl_expired"
+            ? Task.Run(() => InteractionRegistry.Sweep(), Ct)
+            : Task.Run(() => RudderStackAI.ShutdownAsync(ct: Ct), Ct);
+        Task<bool> delivery;
+        try
+        {
+            await afterStreamHook.Task.WaitAsync(bound, Ct);
+            if (completion == "dispose")
+            {
+                await stream.DisposeAsync().AsTask().WaitAsync(bound, Ct);
+            }
+            else
+            {
+                callStop.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stream.MoveNextAsync().AsTask().WaitAsync(bound, Ct));
+            }
+
+            if (await RudderStackAI.FlushAsync(TimeSpan.FromSeconds(1), Ct))
+            {
+                Assert.Single(recorder.Named("ai_response_received"));
+                Assert.Single(recorder.Named("ai_llm_response_received"));
+            }
+            delivery = RudderStackAI.FlushAsync(ct: Ct);
+        }
+        finally
+        {
+            releaseHook.TrySetResult();
+            await sdkEnd.WaitAsync(bound, Ct);
+        }
+        Assert.True(await delivery.WaitAsync(bound, Ct));
+        Assert.Single(recorder.Named("ai_response_received"));
+        Assert.Single(recorder.Named("ai_llm_response_received"));
+    }
+
+    [Theory]
+    [InlineData("ttl_expired")]
+    [InlineData("shutdown")]
+    public async Task ChatClient_IndependentCompletionDuringSdkEnd_IsDeliveredBeforeFlush(string endReason)
+    {
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+        var bound = TimeSpan.FromSeconds(10);
+        var reply = new TaskCompletionSource<ChatResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new FakeChatClient(response: token => reply.Task.WaitAsync(token)).AsBuilder().UseRudderStack().Build();
+        var call = client.GetResponseAsync("hi", cancellationToken: Ct);
+        var interaction = Assert.Single(InteractionRegistry.OpenInteractions());
+        interaction.OnBeforeEnd(() =>
+        {
+            inHook.SetResult();
+            releaseHook.Task.WaitAsync(bound, Ct).GetAwaiter().GetResult();
+        });
+
+        if (endReason == "ttl_expired") clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+        var sdkEnd = endReason == "ttl_expired"
+            ? Task.Run(() => { RudderStackAI.StartInteraction(new() { UserId = "other" }); }, Ct)
+            : Task.Run(() => RudderStackAI.ShutdownAsync(ct: Ct), Ct);
+        try
+        {
+            await inHook.Task.WaitAsync(bound, Ct);
+            var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, "Answer"));
+            reply.SetResult(response);
+            Assert.Same(response, await call.WaitAsync(bound, Ct));
+
+            Assert.True(await RudderStackAI.FlushAsync(ct: Ct));
+            var answer = recorder.Response();
+            Assert.Equal("success", (string?)answer["response_status"]);
+            Assert.Null(answer["end_reason"]);
+            Assert.Null(answer["error_type"]);
+            Assert.Equal(1, (long)answer["llm_call_count"]!);
+            Assert.Null(Assert.Single(recorder.Named("ai_llm_response_received"))["error_type"]);
+        }
+        finally
+        {
+            releaseHook.TrySetResult();
+            await sdkEnd.WaitAsync(bound, Ct);
+        }
+        Assert.Single(recorder.Named("ai_response_received"));
+    }
+
     [Fact]
     public async Task ChatClientStream_ReturnedAfterFirstRead_DrainedAfterHandler_RecordsSuccessWithUsage()
     {
