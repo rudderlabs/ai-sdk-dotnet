@@ -91,6 +91,8 @@ app.MapMcp("/mcp");
 
 Configure the analytics client with `RudderStackAI.Configure`. Call `ShutdownAsync` after requests drain. A second `WithRudderStack` replaces options and preserves one tracking pipeline. Application handlers and filters keep their order.
 
+If `IdentifyAsync` leaves `OAuthClientId` null, the SDK uses the request principal's `client_id` claim. If it returns an empty or whitespace-only ID, the SDK omits `oauth_client_id` from events and treats the ID as absent for inactivity sessions, without falling back to the claim.
+
 Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by default. Calls emit `mcp_tool_called`, `mcp_resource_read` and `mcp_prompt_used`; elicitation emits `mcp_elicitation_completed`. Identity is resolved once per request from its verified claims. Client details prefer initialize and request metadata, then session state, `ResolveClient`, remembered initialization, `ClientInfoFallback` and the HTTP User-Agent allowlist. Raw User-Agent headers are never emitted. Request `_meta` supplies interaction and trace joins. `mcp_session_id` comes from the first of these that applies, and `mcp_session_id_source` names it:
 
 1. `transport`: the ID the transport issued.
