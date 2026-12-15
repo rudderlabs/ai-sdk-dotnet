@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Text.Json;
 
 namespace RudderStack.AI;
 
@@ -14,8 +15,8 @@ internal sealed record PriceEntry(
     FrozenDictionary<string, decimal>? ServerTools);
 
 /// <summary>
-/// The registered prices, keyed <c>provider|model</c> lower-cased (Node <c>pricing.ts</c>). Writes replace the table
-/// whole, so lookups read a snapshot without locking.
+/// Registered and default prices, keyed <c>provider|model</c> lower-cased (Node <c>pricing.ts</c>).
+/// Writes replace the registered table whole, so lookups read a snapshot without locking.
 /// </summary>
 internal static class PriceRegistry
 {
@@ -33,6 +34,9 @@ internal static class PriceRegistry
 
     private static readonly object WriteGate = new();
     private static Dictionary<string, PriceEntry> prices = new(StringComparer.Ordinal);
+    private static readonly Lazy<Dictionary<string, Dictionary<string, PriceEntry>>> ShippedDefaults =
+        new(DefaultPrices.Load);
+    private static Lazy<Dictionary<string, Dictionary<string, PriceEntry>>> defaults = ShippedDefaults;
 
     /// <summary>
     /// Validates one price. <paramref name="param"/> is the argument or option named by the
@@ -105,16 +109,31 @@ internal static class PriceRegistry
         lock (WriteGate) Volatile.Write(ref prices, new Dictionary<string, PriceEntry>(StringComparer.Ordinal));
     }
 
-    internal static void ResetForTests() => Clear();
+    internal static void ResetForTests()
+    {
+        Clear();
+        SetDefaultPrices(default(JsonElement));
+    }
+
+    internal static void SetDefaultPrices(JsonElement? entries = null)
+    {
+        if (entries is not { } json)
+        {
+            Volatile.Write(ref defaults, ShippedDefaults);
+            return;
+        }
+        var copy = json.ValueKind == JsonValueKind.Undefined ? json : json.Clone();
+        Volatile.Write(ref defaults, new(() => DefaultPrices.Index(copy)));
+    }
 
     /// <summary>
-    /// The price of a call: a registered name matches the model exactly or followed by a version suffix; the longest name
-    /// wins, then a price for the call's provider, then one for its alias, then a generic one, then the more literal model
+    /// The price of a call, from registered prices first, then defaults. A name matches exactly or with a version suffix.
+    /// The longest name wins, then a price for the call's provider, then its alias, then a generic one, then the more literal model
     /// form, whatever the registration order. For <c>aws.bedrock</c> the model also matches without its inference-profile
     /// prefix and then without its vendor prefix; for <c>azure.ai.openai</c> a mapped deployment is priced as its base
     /// model; a router's vendor-prefixed name (<c>openai/gpt-4o</c>) also matches the bare name's price.
     /// </summary>
-    internal static PriceEntry? Lookup(string? provider, string? model)
+    internal static (PriceEntry Price, CostSource Source)? Lookup(string? provider, string? model)
     {
         if (string.IsNullOrEmpty(model)) return null;
         var p = (provider ?? "").ToLowerInvariant();
@@ -137,18 +156,27 @@ internal static class PriceRegistry
         var slash = m.LastIndexOf('/');
         if (slash >= 0 && slash < m.Length - 1) candidates.Add(m[(slash + 1)..]);
 
+        if (Best(Volatile.Read(ref prices), p, candidates, shipped: false) is { } registered)
+            return (registered, CostSource.Registered);
+        return Volatile.Read(ref defaults).Value.TryGetValue(Service(p), out var bucket) &&
+            Best(bucket, p, candidates, shipped: true) is { } fallback ? (fallback, CostSource.Default) : null;
+    }
+
+    private static PriceEntry? Best(Dictionary<string, PriceEntry> table, string provider, List<string> candidates, bool shipped)
+    {
         PriceEntry? best = null;
         int bestLength = -1, bestRank = -1, bestIndex = int.MaxValue;
-        foreach (var (key, entry) in Volatile.Read(ref prices))
+        var tagged = shipped ? candidates.Select(HasLetterTag).ToArray() : null;
+        foreach (var (key, entry) in table)
         {
             var sep = key.IndexOf('|', StringComparison.Ordinal);
             var kp = key[..sep];
             var km = key[(sep + 1)..];
-            var rank = kp == p ? 2 : kp.Length == 0 ? 0 : Service(kp) == Service(p) ? 1 : -1;
+            var rank = kp == provider ? 2 : kp.Length == 0 ? 0 : shipped || Service(kp) == Service(provider) ? 1 : -1;
             if (rank < 0) continue;
             for (var index = 0; index < candidates.Count; index++)
             {
-                if (!ProviderNormalization.IsVersionOf(candidates[index], km)) continue;
+                if (tagged?[index] == true ? candidates[index] != km : !ProviderNormalization.IsVersionOf(candidates[index], km)) continue;
                 if (km.Length > bestLength ||
                     (km.Length == bestLength && (rank != bestRank ? rank > bestRank : index < bestIndex)))
                 {
@@ -159,7 +187,14 @@ internal static class PriceRegistry
         return best;
     }
 
-    private static string Service(string provider) => SameService.GetValueOrDefault(provider, provider);
+    internal static string Service(string provider) => SameService.GetValueOrDefault(provider, provider);
+
+    private static bool HasLetterTag(string model)
+    {
+        for (var index = 1; index < model.Length; index++)
+            if (model[index - 1] == ':' && model[index] is >= 'a' and <= 'z') return true;
+        return false;
+    }
 
     private static TokenRates Rates(decimal input, decimal output, decimal? cachedInput, decimal? cacheWrite, decimal? cacheWrite1h, string param, string label)
     {

@@ -3,7 +3,7 @@ namespace RudderStack.AI;
 public static partial class RudderStackAI
 {
     /// <summary>
-    /// Adds or replaces the price of a model. No prices ship with the SDK, so cost is only reported for models you price.
+    /// Adds or replaces the price of a model. A matching registered price overrides the SDK's default list price.
     /// <paramref name="model"/> prices calls to exactly that model or to it with a version suffix: <c>gpt-4o</c> also
     /// prices <c>gpt-4o-2024-08-06</c> and a router's <c>openai/gpt-4o</c>, never <c>gpt-4o-mini</c> (register that too).
     /// </summary>
@@ -32,11 +32,11 @@ public static partial class RudderStackAI
         PriceRegistry.Publish(PriceRegistry.Entries(prices, nameof(prices)));
     }
 
-    /// <summary>Removes every registered price, including those set with <see cref="AIOptions.Prices"/>.</summary>
+    /// <summary>Removes every registered price, including those set with <see cref="AIOptions.Prices"/>, leaving defaults intact.</summary>
     public static void ClearPrices() => PriceRegistry.Clear();
 
     /// <summary>
-    /// Estimates the cost of a call in USD from the registered prices, as a recorded call is priced: long-context rates,
+    /// Estimates the cost of a call in USD from registered prices, then defaults, as a recorded call is priced: long-context rates,
     /// the service tier's multiplier and server-tool fees apply; rounded to 8 decimal places.
     /// </summary>
     /// <param name="input">The call's usage.</param>

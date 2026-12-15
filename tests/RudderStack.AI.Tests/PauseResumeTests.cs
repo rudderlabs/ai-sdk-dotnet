@@ -159,6 +159,7 @@ public sealed class PauseResumeTests : IDisposable
         {
             snapshot["pending_calls"]![0]!["unpriced"] = true;
             expected.Remove("total_cost_usd");
+            expected.Remove("total_cost_source");
         }
         var ruleRuns = 0;
         var recorder = Configure(o =>
@@ -197,6 +198,43 @@ public sealed class PauseResumeTests : IDisposable
         Assert.Equal(0, ruleRuns);
         if (unpriced) Assert.False(Last(recorder).ContainsKey("total_cost_usd"));
         Assert.Empty(recorder.Named("ai_llm_response_received"));
+    }
+
+    [Theory]
+    [InlineData(false, "default", "default")]
+    [InlineData(true, "reported", "reported")]
+    [InlineData(true, "default", "default")]
+    [InlineData(false, null, "registered")]
+    [InlineData(false, "unknown", "registered")]
+    [InlineData(true, null, "reported")]
+    [InlineData(true, "unknown", "reported")]
+    public void Pause_PendingCostSource_RoundTripsOrUsesLegacyFallback(bool reported, string? stored, string expected)
+    {
+        using var defaults = JsonDocument.Parse("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":3}]""");
+        PriceRegistry.SetDefaultPrices(defaults.RootElement);
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+        var original = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        recorder.OnNext("ai_response_received", () => original.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            InputTokens = 1000,
+            CostUsd = reported ? 0.5 : null,
+        }));
+        var snapshot = Portable(original.Pause());
+        var pending = snapshot["pending_calls"]![0]!.AsObject();
+        Assert.Equal(reported ? "reported" : "default", (string?)pending["cost_source"]);
+        Assert.Equal(reported, (bool?)pending["cost_explicit"]);
+        if (stored is null) pending.Remove("cost_source");
+        else pending["cost_source"] = stored;
+
+        PriceRegistry.SetDefaultPrices(default(JsonElement));
+        Restore(snapshot).End();
+
+        var response = Last(recorder);
+        Assert.Equal(expected, (string?)response["total_cost_source"]);
+        Assert.Equal(expected, (string?)response["usage_breakdown"]![0]!["cost_source"]);
+        Assert.Equal(reported ? 0.5 : 0.002, (double?)response["total_cost_usd"]);
     }
 
     private void ExplicitCredits(JsonObject fixture)

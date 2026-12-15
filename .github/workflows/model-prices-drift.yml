@@ -1,0 +1,40 @@
+name: Model prices drift
+
+on:
+  pull_request:
+    paths: ['spec/model-prices-v1.json']
+  schedule:
+    - cron: '23 8 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with Node main
+        shell: bash
+        run: |
+          curl -fsSL 'https://raw.githubusercontent.com/rudderlabs/ai-sdk-node/main/spec/model-prices-v1.json' -o "$RUNNER_TEMP/node-model-prices-v1.json"
+          if ! cmp -s "$RUNNER_TEMP/node-model-prices-v1.json" spec/model-prices-v1.json; then
+            echo "Copy spec/model-prices-v1.json from the Node SDK's main branch."
+            exit 1
+          fi

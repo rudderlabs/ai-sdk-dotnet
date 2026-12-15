@@ -1,8 +1,7 @@
 namespace RudderStack.AI;
 
 /// <summary>
-/// A model's price in USD per one million tokens. No prices ship with the SDK: list prices change and customers
-/// negotiate their own, so cost is only reported for models you price.
+/// A model's price in USD per one million tokens. A matching registered price overrides the SDK's default list price.
 /// </summary>
 /// <param name="InputPerMillion">USD per million uncached input tokens.</param>
 /// <param name="OutputPerMillion">USD per million output tokens.</param>

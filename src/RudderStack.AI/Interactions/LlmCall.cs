@@ -39,7 +39,7 @@ public sealed record LlmCall
     /// <summary>Provider-run tool calls by kind (<c>web_search</c>, ...), priced when every kind has a fee.</summary>
     public IReadOnlyDictionary<string, int>? ServerToolCalls { get; init; }
 
-    /// <summary>A cost the provider or framework reported in USD; wins over registered prices. Negative or not finite is ignored.</summary>
+    /// <summary>A cost the provider or framework reported in USD; wins over all estimates. Negative or not finite is ignored.</summary>
     public double? CostUsd { get; init; }
 
     /// <summary>Credits the provider reported; without them the configured <see cref="AIOptions.Credits"/> hook prices successful calls.</summary>

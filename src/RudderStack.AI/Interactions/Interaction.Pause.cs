@@ -634,6 +634,7 @@ public sealed partial class Interaction
         r["cache_write_1h_tokens"] = c.CacheWrite1hTokens;
         if (c.CostUsd is { } cost) r["cost_usd"] = (double)cost;
         r["cost_explicit"] = c.CostExplicit;
+        if (c.CostSource is { } source) r["cost_source"] = source.Wire();
         if (c.Credits is { } credits) r["credits"] = (double)credits;
         r["credits_explicit"] = c.CreditsExplicit;
         Str("call_purpose", c.CallPurpose);
@@ -916,6 +917,8 @@ public sealed partial class Interaction
             c.ErrorType = null;
         }
         if (Flag("fees_unknown") == true) c.ServerToolCostUsd = null;
+        c.CostSource = c.CostUsd is null ? null : CostSources.Parse(Str("cost_source")) ??
+            (c.CostExplicit ? CostSource.Reported : CostSource.Registered);
         // Legacy Go snapshots used this flag for a folded group's partial credits.
         if (Flag("uncredited") == true) c.Credits = null;
         if (p["span_source"] is JsonObject spanNode) c.Span = SpanSourceOf(spanNode);

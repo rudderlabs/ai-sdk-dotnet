@@ -110,7 +110,7 @@ public sealed class AIOptions
 
     /// <summary>
     /// Model prices by model name, each for its <see cref="ModelPrice.Provider"/> or any provider, merged into the
-    /// registered prices on configure.
+    /// registered prices on configure. A matching registered price overrides the SDK's default list price.
     /// </summary>
     public IReadOnlyDictionary<string, ModelPrice>? Prices { get; set; }
 

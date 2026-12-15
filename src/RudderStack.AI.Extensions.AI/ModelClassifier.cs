@@ -52,7 +52,7 @@ public static class ModelClassifierExtensions
                     var usage = response.Usage;
                     var cost = usage is null
                         ? null
-                        : RudderStackAI.EstimateCost(new CostInput
+                        : CostCalculator.Price(new CostInput
                         {
                             Provider = provider,
                             Model = served,
@@ -64,7 +64,7 @@ public static class ModelClassifierExtensions
                     {
                         ModelBacked = true,
                         ClassifierModel = response.ModelId,
-                        ClassifierCostUsd = cost,
+                        ClassifierCost = cost,
                         IntentSummary = intentSummary ? label.IntentSummary : null,
                     };
                 },

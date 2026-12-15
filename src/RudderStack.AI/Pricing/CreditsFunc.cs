@@ -39,6 +39,9 @@ public sealed record CreditsInput
     /// <summary>The call's USD cost, when known.</summary>
     public double? CostUsd { get; init; }
 
+    /// <summary>The source of <see cref="CostUsd"/>: <c>reported</c>, <c>registered</c> or <c>default</c>.</summary>
+    public string? CostSource { get; init; }
+
     /// <summary>Calls this record stands for.</summary>
     public int CallCount { get; init; } = 1;
 

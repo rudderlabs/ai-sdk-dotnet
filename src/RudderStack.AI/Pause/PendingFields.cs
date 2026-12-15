@@ -52,6 +52,7 @@ internal static class PendingFields
         ("cache_write_1h_tokens", PendingKind.Int),
         ("cost_usd", PendingKind.OptFloat),
         ("cost_explicit", PendingKind.OptBool),
+        ("cost_source", PendingKind.Str),
         ("credits", PendingKind.OptFloat),
         ("credits_explicit", PendingKind.OptBool),
         ("call_purpose", PendingKind.Str),

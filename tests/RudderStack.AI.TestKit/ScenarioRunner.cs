@@ -26,6 +26,7 @@ public sealed class ScenarioRunner(OpRegistry ops)
         ArgumentNullException.ThrowIfNull(c);
         var json = c.Json;
         RudderStackAI.ResetForTests();
+        if (json.TryGetProperty("default_prices", out var prices)) PriceRegistry.SetDefaultPrices(prices);
         using var llm = new MockLlmHandler();
         var context = new StepContext(fixture, c, llm, ops);
 

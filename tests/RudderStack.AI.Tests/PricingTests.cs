@@ -17,6 +17,188 @@ public sealed class PricingTests : IDisposable
     public void Dispose() => RudderStackAI.ResetForTests();
 
     [Fact]
+    public void DefaultPricing_MatchesServiceCandidatesTagsAndRegisteredOverrides()
+    {
+        SetDefaults("""
+            [
+              {"provider":"google","model":"m","input_per_mtok":1,"output_per_mtok":0},
+              {"provider":"gcp.gemini","model":"m","input_per_mtok":2,"output_per_mtok":0},
+              {"provider":"gcp.gemini","model":"m-20251201","input_per_mtok":3,"output_per_mtok":0},
+              {"provider":"gcp.gemini","model":"m:free","input_per_mtok":0,"output_per_mtok":0},
+              {"provider":"aws.bedrock","model":"m","input_per_mtok":4,"output_per_mtok":0},
+              {"provider":"aws.bedrock","model":"anthropic.m","input_per_mtok":5,"output_per_mtok":0},
+              {"provider":"azure.ai.openai","model":"m","input_per_mtok":6,"output_per_mtok":0},
+              {"provider":"openrouter","model":"m","input_per_mtok":7,"output_per_mtok":0},
+              {"provider":"openai","model":"bad","input_per_mtok":0,"output_per_mtok":-1},
+              {"provider":"openai","model":"incomplete","input_per_mtok":0},
+              {"model":"m","input_per_mtok":0,"output_per_mtok":0},
+              null
+            ]
+            """);
+        RudderStackAI.Configure(o => o.AzureDeploymentModels = new Dictionary<string, string> { ["prod"] = "m" });
+
+        Assert.Equal(1, Cost("google", "m-20251101", 1_000_000));
+        Assert.Equal(2, Cost("GCP.GEMINI", "M", 1_000_000));
+        Assert.Equal(3, Cost("google", "m-20251201", 1_000_000));
+        Assert.Equal(0, Cost("google", "m:FREE", 1_000_000));
+        Assert.Null(Cost("google", "m-20251201:free", 1_000_000));
+        Assert.Null(Cost("google", "m-mini", 1_000_000));
+        Assert.Null(Cost("google.vertex", "m", 1_000_000));
+        Assert.Null(Cost(null, "m", 1_000_000));
+        Assert.Null(Cost("openai", "bad", 1_000_000));
+        Assert.Null(Cost("openai", "incomplete", 1_000_000));
+        Assert.Equal(5, Cost("aws.bedrock", "us.anthropic.m-20251201-v1:0", 1_000_000));
+        Assert.Equal(6, Cost("azure.ai.openai", "PROD", 1_000_000));
+        Assert.Equal(7, Cost("openrouter", "vendor/m", 1_000_000));
+
+        RudderStackAI.RegisterPrice("m", new ModelPrice(9, 0));
+        Assert.Equal(9, Cost("google", "m-20251201", 1_000_000));
+        Assert.Equal(9, Cost("google", "m-20251201:free", 1_000_000));
+        RudderStackAI.ClearPrices();
+        Assert.Equal(3, Cost("google", "m-20251201", 1_000_000));
+        SetDefaults("[]");
+        Assert.Null(Cost("google", "m", 1_000_000));
+    }
+
+    [Fact]
+    public void DefaultPricing_ParsesAllRateDimensions()
+    {
+        SetDefaults("""
+            [{"provider":"openai","model":"m","input_per_mtok":1,"output_per_mtok":2,
+              "tier_multipliers":{"batch":0.5},"server_tool_per_call":{"web_search":0.01},
+              "long_context":{"threshold_tokens":100,"input_per_mtok":10,"output_per_mtok":20,
+                "cached_input_per_mtok":1,"cache_write_per_mtok":15,"cache_write_1h_per_mtok":25}}]
+            """);
+        var input = new CostInput
+        {
+            Provider = "openai",
+            Model = "m",
+            InputTokens = 1_000_000,
+            CachedInputTokens = 200_000,
+            CacheWriteTokens = 200_000,
+            CacheWrite1hTokens = 100_000,
+            OutputTokens = 100_000,
+            ServiceTier = "batch",
+            ServerToolCalls = new Dictionary<string, int> { ["web_search"] = 2 },
+        };
+        var priced = Assert.IsType<CallCost>(CostCalculator.Price(input));
+        Assert.Equal(CostSource.Default, priced.Source);
+        Assert.Equal(6.12m, priced.CostUsd);
+        Assert.Equal(0.02m, priced.ServerToolCostUsd);
+        Assert.Equal(0.0001, Cost("openai", "m", 100));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DefaultPricing_TwinCreditsUseReportedCostWithWrapperUsage(bool spanFirst)
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.Credits = input =>
+            {
+                inputs.Add(input);
+                return (decimal?)input.CostUsd * input.InputTokens;
+            };
+        });
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "tracing",
+            CostUsd = 0.5,
+            UsageUnknown = true,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "openai",
+            InputTokens = 1000,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        Assert.Equal("reported", inputs[^1].CostSource);
+        Assert.Equal(0.5, inputs[^1].CostUsd);
+        Assert.Equal(1000, inputs[^1].InputTokens);
+        if (!spanFirst) Assert.Equal("default", inputs[0].CostSource);
+        var response = recorder.Response();
+        Assert.Equal(0.5, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)response["total_cost_source"]);
+        Assert.Equal("reported", (string?)response["usage_breakdown"]![0]!["cost_source"]);
+        Assert.Equal(500, (double?)response["total_credits"]);
+        var emitted = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(spanFirst ? "reported" : "default", (string?)emitted["cost_source"]);
+    }
+
+    [Fact]
+    public void DefaultPricing_FailedAndFoldedCallsKeepTheRightSource()
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.Limits = new Limits { MaxCallsPerInteraction = 1 };
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new() { Provider = "openai", Model = "failed", ErrorType = "api_error" });
+        interaction.RecordCall(new() { Provider = "openai", Model = "m", ErrorType = "api_error", InputTokens = 1000, CostUsd = 0.5 });
+        interaction.RecordCall(new() { Provider = "openai", Model = "m", ErrorType = "api_error", InputTokens = 1000 });
+        interaction.RecordCall(new() { Provider = "openai", Model = "m", InputTokens = 1000 });
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(0.502, (double?)response["total_cost_usd"]);
+        Assert.Equal("default", (string?)response["total_cost_source"]);
+        var entries = response["usage_breakdown"]!.AsArray();
+        Assert.Null(entries.Single(entry => (string?)entry!["model"] == "failed")!["cost_source"]);
+        Assert.Equal("default", (string?)entries.Single(entry => (string?)entry!["model"] == "m")!["cost_source"]);
+    }
+
+    [Fact]
+    public void DefaultPricing_EmbedsTableAndCanRestoreItAfterAnOverride()
+    {
+        using var stream = typeof(PriceRegistry).Assembly.GetManifestResourceStream("model-prices-v1.json");
+        Assert.NotNull(stream);
+        using var document = JsonDocument.Parse(stream);
+        var entry = document.RootElement.GetProperty("prices")[0];
+        var provider = entry.GetProperty("provider").GetString();
+        var model = entry.GetProperty("model").GetString();
+        SetDefaults("[]");
+        Assert.Null(PriceRegistry.Lookup(provider, model));
+        PriceRegistry.SetDefaultPrices();
+        Assert.Equal(CostSource.Default, PriceRegistry.Lookup(provider, model)?.Source);
+    }
+
+    [Fact]
+    public void DefaultPricing_TotalsHandleManyPricedGroups()
+    {
+        var calls = new RecordedCall[150_000];
+        Array.Fill(calls, new RecordedCall { CostUsd = 1, CostSource = CostSource.Reported });
+        calls[^2] = new RecordedCall { CostUsd = 1, CostSource = CostSource.Registered };
+        Assert.Equal((150_000m, CostSource.Registered), Totals.Priced(calls));
+        calls[^1] = new RecordedCall { CostUsd = 1, CostSource = CostSource.Default };
+        Assert.Equal((150_000m, CostSource.Default), Totals.Priced(calls));
+    }
+
+    private static void SetDefaults(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        PriceRegistry.SetDefaultPrices(document.RootElement);
+    }
+
+    [Fact]
     public void Pricing_VersionSuffixAndBedrockProfile()
     {
         RudderStackAI.RegisterPrice("claude-x", new ModelPrice(3, 15));

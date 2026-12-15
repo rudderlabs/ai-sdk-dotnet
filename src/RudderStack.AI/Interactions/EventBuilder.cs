@@ -56,7 +56,11 @@ internal static class EventBuilder
         Set(p, "service_tier", c.ServiceTier);
         if (c.ServerToolCallCount > 0) p["server_tool_call_count"] = c.ServerToolCallCount;
         if (c.ServerToolCostUsd is { } fee) p["server_tool_cost_usd"] = (double)fee;
-        if (c.CostUsd is { } cost) p["cost_usd"] = (double)cost;
+        if (c.CostUsd is { } cost)
+        {
+            p["cost_usd"] = (double)cost;
+            p["cost_source"] = (c.CostSource ?? CostSource.Registered).Wire();
+        }
         if (c.Credits is { } credits) p["credits"] = (double)credits;
         if (c.LatencyMs is { } latency) p["latency_ms"] = (long)Math.Round(latency, MidpointRounding.AwayFromZero);
         if (c.TimeToFirstTokenMs is { } ttft) p["time_to_first_token_ms"] = (long)Math.Round(ttft, MidpointRounding.AwayFromZero);

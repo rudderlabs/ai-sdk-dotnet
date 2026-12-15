@@ -161,9 +161,9 @@ Token counts follow one convention for every provider: input includes cached and
 
 ## Cost
 
-A call's cost is, in order: the `CostUsd` the provider or gateway reported (OpenRouter and LiteLLM `usage.cost`, LiteLLM's `x-litellm-response-cost` header); otherwise the [registered price](configuration.md#pricing) of its provider and model with tier multipliers, long-context rates and server-tool fees; otherwise none, and the call keeps its tokens without `cost_usd`.
+A call's cost is, in order: the `CostUsd` the provider or gateway reported (OpenRouter and LiteLLM `usage.cost`, LiteLLM's `x-litellm-response-cost` header); a matching [registered price](configuration.md#pricing); or a matching default list price. If none is available, the call keeps its tokens without `cost_usd`. Call events and `usage_breakdown` entries pair `cost_usd` with `cost_source` (`reported`, `registered`, or `default`).
 
-A failed call or one with unknown usage is priced only from a reported `CostUsd`; a cancelled call is never priced. `total_cost_usd` is the sum of the priced calls, sent only when at least one call was priced and every successful call was, so a partial total never understates spend. A priced `0` is sent as `0`. Costs round half-up to 8 decimals. `Credits` follows the same rule: omitted when any successful call has no credit price.
+A failed call (including a cancelled call) or one with unknown usage is priced only from a reported `CostUsd`. `total_cost_usd` is sent only when at least one call was priced and every successful call was, so a partial total never understates spend. `total_cost_source` is the least certain source among the summed calls: `default`, then `registered`, then `reported`. A priced `0` is sent as `0`. Costs round half-up to 8 decimals. `Credits` follows the same rule: omitted when any successful call has no credit price.
 
 ## tool_breakdown
 
@@ -180,7 +180,7 @@ Built from the same de-duplicated calls as `tool_call_count`. A flat `mcp__serve
 
 ## ai_llm_response_received
 
-Only with `EmitLlmCalls`: one per recorded call, with `provider`, `model`, the token counts, `service_tier`, `cost_usd`, `response_id`, `finish_reason`, `call_index` (1-based, across pauses) and when known `agent_name`, `requested_model`, `reasoning_tokens`, `cache_write_1h_tokens`, `server_tool_*` and `error_type`. Totals belong on `ai_response_received`; do not add these to it.
+Only with `EmitLlmCalls`: one per recorded call, with `provider`, `model`, the token counts, `service_tier`, `cost_usd` and `cost_source`, `response_id`, `finish_reason`, `call_index` (1-based, across pauses) and when known `agent_name`, `requested_model`, `reasoning_tokens`, `cache_write_1h_tokens`, `server_tool_*` and `error_type`. Totals belong on `ai_response_received`; do not add these to it.
 
 With content capture for `LlmCalls` also on: `input_messages` (system prompt, history, tool results, in the OpenTelemetry GenAI `[{ role, parts }]` shape), `input_truncated`, `output_text` and `output_tool_calls`. Strings are masked; one over 32,000 code points is shortened first; a failed hook drops the whole field. A `uri` part's URL is sent without its query string and fragment. Binary content is never sent: `data:` URIs become blob parts without bytes, and tool definitions are not sent. Calls folded past `MaxCallsPerInteraction` send no content.
 
@@ -231,7 +231,7 @@ Sent after the configured [classifier](configuration.md#classifier-and-evaluator
 }
 ```
 
-`classifier` is `custom` for your callback, `model` or `custom` from `TrackClassification`. `intent_summary` is masked, cut to one sentence of at most 25 words and 280 characters, and withheld when it still matches a sensitive pattern; it is withheld when `CaptureContent.IntentSummary` is false. `TrackClassification` needs the interaction ID, a conversation ID (or the context's), a non-empty `Intent` and a non-null `Outcome`, or it drops the event with a warning. Labels follow the configured `Intents` and `Outcomes`. `classifier_cost_usd` is never added to the interaction's totals.
+`classifier` is `custom` for your callback, `model` or `custom` from `TrackClassification`. `intent_summary` is masked, cut to one sentence of at most 25 words and 280 characters, and withheld when it still matches a sensitive pattern; it is withheld when `CaptureContent.IntentSummary` is false. `TrackClassification` needs the interaction ID, a conversation ID (or the context's), a non-empty `Intent` and a non-null `Outcome`, or it drops the event with a warning. Labels follow the configured `Intents` and `Outcomes`. `classifier_cost_usd` is never added to the interaction's totals. `classifier_cost_source` is `registered` or `default` for a model estimate, and `reported` for a cost supplied to `TrackClassification`.
 
 ## ai_interaction_scored
 

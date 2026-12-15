@@ -15,11 +15,11 @@ Every example has two modes, chosen by its first argument:
 | Example                                    | Shows                                                                                  |
 | ------------------------------------------ | -------------------------------------------------------------------------------------- |
 | [`ManualInteraction`](ManualInteraction)   | `StartInteraction`, `RecordCall`, `RecordToolCall`, `RecordToolResult` around plain HTTP |
-| [`RecordCall`](RecordCall)                 | One model call reported with `RecordCall` and priced with `RegisterPrice`               |
+| [`RecordCall`](RecordCall)                 | One model call reported with `RecordCall` and a `RegisterPrice` override                 |
 | [`ApprovalLoop`](ApprovalLoop)             | A task that pauses twice for approval and resumes from saved JSON                       |
 | [`BackgroundAgent`](BackgroundAgent)       | A scheduled `RunTaskAsync` with a chained sub-task and automatic flush                  |
 | [`ScoresEvaluator`](ScoresEvaluator)       | A code check and an LLM judge through the evaluator, and a human review with `TrackScore` |
-| [`CostEstimation`](CostEstimation)         | Registered prices, `total_cost_usd` and an `EstimateCost` what-if                       |
+| [`CostEstimation`](CostEstimation)         | Override default prices, inspect `total_cost_usd` and try an `EstimateCost` what-if      |
 | [`CookielessBot`](CookielessBot)           | A Slack mention and a daily digest with explicit identity and no cookies                |
 | [`OpenAIChat`](OpenAIChat)                 | `ChatClient` with `AddRudderStack()`: a tool round inside `RunInteractionAsync`          |
 | [`OpenAIResponses`](OpenAIResponses)       | The Responses API through the same pipeline policy                                      |

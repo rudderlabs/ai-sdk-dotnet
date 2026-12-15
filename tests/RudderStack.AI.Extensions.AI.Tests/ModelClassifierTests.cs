@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 using RudderStack.AI.TestKit;
 using Xunit;
@@ -13,8 +14,10 @@ public sealed class ModelClassifierTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    [Fact]
-    public async Task ModelClassifier_LabelsTurn_SendsModelCostAndStaysUntracked()
+    [Theory]
+    [InlineData("registered")]
+    [InlineData("default")]
+    public async Task ModelClassifier_LabelsTurn_SendsModelCostAndStaysUntracked(string source)
     {
         using var llm = new MockLlmHandler();
         var tracked = OpenAiOver(llm).AsBuilder().UseRudderStack().Build();
@@ -22,7 +25,15 @@ public sealed class ModelClassifierTests : IDisposable
         {
             o.Classifier = ClassifierOptions.FromChatClient(tracked, "gpt-4.1-mini", intents: ["refund_request", "order_status"], intentSummary: true);
         });
-        RudderStackAI.RegisterPrice("gpt-4.1-mini", new ModelPrice(1_000_000, 2_000_000));
+        if (source == "registered")
+        {
+            RudderStackAI.RegisterPrice("gpt-4.1-mini", new ModelPrice(1_000_000, 2_000_000));
+        }
+        else
+        {
+            using var defaults = JsonDocument.Parse("""[{"provider":"openai","model":"gpt-4.1-mini","input_per_mtok":1000000,"output_per_mtok":2000000}]""");
+            PriceRegistry.SetDefaultPrices(defaults.RootElement);
+        }
         llm.Script(
             "openai.chat",
             Text("c1", "Refund started."),
@@ -44,6 +55,7 @@ public sealed class ModelClassifierTests : IDisposable
         Assert.Equal("model", (string?)labels["classifier"]);
         Assert.Equal("gpt-4.1-mini", (string?)labels["classifier_model"]);
         Assert.Equal(140, (double)labels["classifier_cost_usd"]!, 6);
+        Assert.Equal(source, (string?)labels["classifier_cost_source"]);
         Assert.NotNull(labels["classifier_duration_ms"]);
         Assert.Equal("The user asked for a refund.", (string?)labels["intent_summary"]);
         // The classifier's own call is not part of the answer.

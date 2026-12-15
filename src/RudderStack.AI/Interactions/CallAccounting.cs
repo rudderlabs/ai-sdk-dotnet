@@ -37,6 +37,7 @@ internal sealed class RecordedCall
     internal decimal? ServerToolCostUsd { get; set; }
 
     internal decimal? CostUsd { get; set; }
+    internal CostSource? CostSource { get; set; }
 
     internal bool CostExplicit { get; set; }
 
@@ -354,11 +355,11 @@ internal sealed class CallAccounting
     }
 
     /// <summary>A twin report of <paramref name="kept"/>: a twin that stands for more calls takes more places in <c>call_index</c>.</summary>
-    internal void MergeTwin(RecordedCall kept, RecordedCall later)
+    internal void MergeTwin(RecordedCall kept, RecordedCall later, decimal? pricedReportedCost)
     {
         CallSequence = Totals.Add(CallSequence, Math.Max(0, later.CallCount - kept.CallCount));
         kept.Revision++;
-        MergeInto(kept, later);
+        MergeInto(kept, later, pricedReportedCost);
         var seq = Calls.IndexOf(kept);
         if (seq >= 0) NoteOutcome(kept, seq);
     }
@@ -454,7 +455,11 @@ internal sealed class CallAccounting
                 }
             }
             entry["error_count"] = errors;
-            if (Totals.Priced(calls) is { } cost) entry["cost_usd"] = (double)cost;
+            if (Totals.Priced(calls) is { } cost)
+            {
+                entry["cost_usd"] = (double)cost.CostUsd;
+                entry["cost_source"] = cost.Source.Wire();
+            }
             if (Totals.Credited(calls) is { } credits) entry["credits"] = (double)credits;
             breakdown.Add(entry);
         }
@@ -513,10 +518,12 @@ internal sealed class CallAccounting
     }
 
     /// <summary>Folds a second report of one call into the first (Node <c>mergeTwin</c>): the adapter's numbers win when it knew the usage.</summary>
-    private static void MergeInto(RecordedCall kept, RecordedCall later)
+    private static void MergeInto(RecordedCall kept, RecordedCall later, decimal? pricedReportedCost)
     {
         var reportedCost = later.CostExplicit ? later.CostUsd : kept.CostExplicit ? kept.CostUsd : null;
         var reportedCredits = later.CreditsExplicit ? later.Credits : kept.CreditsExplicit ? kept.Credits : null;
+        var keptReportedCredits = kept.CostExplicit && !later.CostExplicit ? kept.Credits : null;
+        var keptReportedCreditsExplicit = keptReportedCredits is not null && kept.CreditsExplicit;
         kept.Matched = true;
         kept.SpanId ??= later.SpanId;
         kept.Content = later.FromSpan ? kept.Content ?? later.Content : later.Content ?? kept.Content;
@@ -536,11 +543,16 @@ internal sealed class CallAccounting
             kept.ServerToolCostUsd = later.ServerToolCostUsd;
             kept.CostUsd = later.CostUsd;
             kept.CostExplicit = later.CostExplicit;
+            kept.CostSource = later.CostSource;
             kept.Credits = later.Credits;
             kept.CreditsExplicit = later.CreditsExplicit;
             kept.UsageKnown = true;
         }
-        if (kept.CostUsd is null && kept.ErrorType is null && !kept.UsageKnown) kept.CostUsd = later.CostUsd;
+        if (kept.CostUsd is null && kept.ErrorType is null && !kept.UsageKnown)
+        {
+            kept.CostUsd = later.CostUsd;
+            kept.CostSource = later.CostSource;
+        }
         // The latest provider classification wins; a known finish failure stays more specific.
         if (later.ErrorType is not null || !later.FromSpan)
         {
@@ -559,20 +571,34 @@ internal sealed class CallAccounting
         {
             kept.CostUsd = reportedCost;
             kept.CostExplicit = reportedCost is not null;
+            kept.CostSource = reportedCost is not null ? CostSource.Reported : null;
             kept.Credits = reportedCredits;
             kept.CreditsExplicit = reportedCredits is not null;
             kept.ServerToolCostUsd = null;
+        }
+        else if (!kept.CostExplicit && reportedCost is not null)
+        {
+            kept.CostUsd = reportedCost;
+            kept.CostExplicit = true;
+            kept.CostSource = CostSource.Reported;
+            kept.ServerToolCostUsd = null;
+            if (!kept.CreditsExplicit)
+            {
+                var useLater = later.CreditsExplicit || pricedReportedCost == reportedCost;
+                kept.Credits = useLater ? later.Credits : keptReportedCredits;
+                kept.CreditsExplicit = useLater ? later.CreditsExplicit : keptReportedCreditsExplicit;
+            }
+        }
+        else if (kept.Credits is null && !kept.UsageKnown)
+        {
+            kept.Credits = later.Credits;
+            kept.CreditsExplicit = later.CreditsExplicit;
         }
         kept.Model ??= later.Model;
         kept.RequestedModel ??= later.RequestedModel;
         kept.AgentName ??= later.AgentName;
         kept.ResponseId ??= later.ResponseId;
         kept.ServiceTier ??= later.ServiceTier;
-        if (kept.Credits is null && kept.ErrorType is null && !kept.UsageKnown)
-        {
-            kept.Credits = later.Credits;
-            kept.CreditsExplicit = later.CreditsExplicit;
-        }
         kept.CallPurpose ??= later.CallPurpose;
         kept.FallbackUsed ??= later.FallbackUsed;
         kept.Byok ??= later.Byok;
@@ -600,6 +626,7 @@ internal sealed class CallAccounting
         into.ServerToolCallCount = Totals.Add(into.ServerToolCallCount, call.ServerToolCallCount);
         into.ServerToolCostUsd = o.UnpricedServerTools ? null : Totals.Sum([into.ServerToolCostUsd ?? 0, call.ServerToolCostUsd ?? 0]);
         into.CostUsd = o.UnpricedOk || (into.CostUsd is null && call.CostUsd is null) ? null : Totals.Sum([into.CostUsd ?? 0, call.CostUsd ?? 0]);
+        into.CostSource = into.CostUsd is null ? null : CostSources.LeastCertain(into.CostSource, call.CostUsd is null ? null : call.CostSource);
         into.Credits = o.UncreditedOk || (into.Credits is null && call.Credits is null) ? null : Totals.Sum([into.Credits ?? 0, call.Credits ?? 0]);
         // Read as one call by the totals: successful when any was.
         into.ErrorType = o.Ok ? null : into.ErrorType ?? call.ErrorType;
@@ -638,10 +665,30 @@ internal static class Totals
     /// Sum of the known costs, or null when no call was priced or a successful one was not (a partial total would
     /// understate spend). Failed calls add only a cost their framework reported (Node <c>pricedTotal</c>).
     /// </summary>
-    internal static decimal? Priced(IReadOnlyCollection<RecordedCall> calls)
+    internal static (decimal CostUsd, CostSource Source)? Priced(IReadOnlyCollection<RecordedCall> calls)
     {
-        if (!calls.Any(c => c.CostUsd is not null) || calls.Any(c => c.ErrorType is null && c.CostUsd is null)) return null;
-        return Sum(calls.Select(c => c.CostUsd));
+        CostSource? source = null;
+        decimal total = 0;
+        try
+        {
+            foreach (var call in calls)
+            {
+                if (call.CostUsd is { } cost)
+                {
+                    total += cost;
+                    source = CostSources.LeastCertain(source, call.CostSource ?? CostSource.Registered);
+                }
+                else if (call.ErrorType is null)
+                {
+                    return null;
+                }
+            }
+            return source is { } known ? (CostCalculator.Round8(total), known) : null;
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Sum of the calls' credits, under the same rule as <see cref="Priced"/>.</summary>

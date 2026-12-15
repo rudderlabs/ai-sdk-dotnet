@@ -553,12 +553,14 @@ public sealed partial class Interaction
         var usageKnown = !input.UsageUnknown;
         var reported = CostCalculator.ReportedCost(input.CostUsd);
         var cost = reported is { } rc ? InteractionState.Money(rc) : null;
+        CostSource? costSource = cost is not null ? CostSource.Reported : null;
         decimal? serverFee = null;
         // Failed calls keep reported amounts, but never estimates from usage.
         if (input.ErrorType is null && cost is null && usageKnown)
         {
             var priced = CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens, serviceTier, serverTools);
             cost = priced?.CostUsd;
+            costSource = priced?.Source;
             serverFee = priced?.ServerToolCostUsd;
         }
         var callCount = Math.Max(input.CallCount, 1);
@@ -584,6 +586,7 @@ public sealed partial class Interaction
             ServerToolCallCount = serverTools.Values.Aggregate(0L, (a, n) => Totals.Add(a, n)),
             ServerToolCostUsd = serverFee,
             CostUsd = cost,
+            CostSource = costSource,
             CostExplicit = reported is not null,
             AgentName = agentName,
             CallPurpose = InteractionState.NonEmpty(input.CallPurpose),
@@ -638,6 +641,7 @@ public sealed partial class Interaction
         }
 
         var credits = join.Credits;
+        decimal? pricedReportedCost = null;
         var hook = join.RunHook && !suppressed ? options.Credits : null;
 
         // Pricing is in flight until the call is admitted: a pause from another thread waits for it (and the call joins its segment).
@@ -684,7 +688,12 @@ public sealed partial class Interaction
                                         snapshot.PricingActive = true;
                                         if (join.Repeat) snapshot.Credits = null;
                                     }
-                                    return (CreditsInputOf(useOwn ? recorded : snapshot!, pricedCalls, meta), snapshot?.Revision ?? 0);
+                                    var basis = useOwn ? recorded : snapshot!;
+                                    var other = useOwn ? snapshot : recorded;
+                                    var costBasis = snapshot is not null && CallAccounting.IsTwin(snapshot, fromSpan) &&
+                                        basis.CostSource != CostSource.Reported && other?.CostSource == CostSource.Reported ? other : basis;
+                                    pricedReportedCost = costBasis.CostSource == CostSource.Reported ? costBasis.CostUsd : null;
+                                    return (CreditsInputOf(basis, pricedCalls, meta, costBasis), snapshot?.Revision ?? 0);
                                 }
                             },
                             () =>
@@ -752,7 +761,7 @@ public sealed partial class Interaction
                 }
                 if (match is not null && CallAccounting.IsTwin(match, fromSpan))
                 {
-                    MergeTwin(match, recorded);
+                    MergeTwin(match, recorded, pricedReportedCost);
                     // A folded call is not read again: its first token marks the answer now.
                     if (match.ErrorType is null && match.AnswerFirstTokenAt is { } late && !calls.Calls.Contains(match)) MarkFirstToken(late);
                     EmitReadyCalls();
@@ -802,17 +811,17 @@ public sealed partial class Interaction
     }
 
     // Folds a twin report in; one that names the agent of an agentless call moves that call's place in the wait order.
-    private void MergeTwin(RecordedCall kept, RecordedCall later)
+    private void MergeTwin(RecordedCall kept, RecordedCall later, decimal? pricedReportedCost)
     {
         var named = string.IsNullOrEmpty(kept.AgentName);
-        calls.MergeTwin(kept, later);
+        calls.MergeTwin(kept, later, pricedReportedCost);
         if (ReferenceEquals(spanResponseSource, later)) spanResponseSource = kept;
         kept.AnswerText = later.AnswerText ?? kept.AnswerText;
         if (named && !string.IsNullOrEmpty(kept.AgentName)) tools.RestampCall(kept, calls.Calls, calls.AllCalls);
     }
 
     // The credits hook's input: the basis call's usage with the report's merged metadata.
-    private static CreditsInput CreditsInputOf(RecordedCall b, int callCount, RecordedCall meta) => new()
+    private static CreditsInput CreditsInputOf(RecordedCall b, int callCount, RecordedCall meta, RecordedCall costBasis) => new()
     {
         Provider = b.Provider,
         Model = b.RawModel ?? b.Model,
@@ -822,7 +831,8 @@ public sealed partial class Interaction
         CachedInputTokens = b.CachedInputTokens,
         CacheWriteTokens = b.CacheWriteTokens,
         ServiceTier = b.ServiceTier,
-        CostUsd = b.CostUsd is { } c ? (double)c : null,
+        CostUsd = costBasis.CostUsd is { } c ? (double)c : null,
+        CostSource = costBasis.CostSource?.Wire(),
         CallCount = callCount,
         AgentName = meta.AgentName,
         CallPurpose = meta.CallPurpose,
@@ -1178,7 +1188,11 @@ public sealed partial class Interaction
             p["total_cached_input_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CachedInputTokens));
             p["total_cache_write_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CacheWriteTokens));
         }
-        if (Totals.Priced(all) is { } cost) p["total_cost_usd"] = (double)cost;
+        if (Totals.Priced(all) is { } cost)
+        {
+            p["total_cost_usd"] = (double)cost.CostUsd;
+            p["total_cost_source"] = cost.Source.Wire();
+        }
         if (Totals.Credited(all) is { } credits) p["total_credits"] = (double)credits;
         if (calls.Compactions > 0) p["compaction_count"] = calls.Compactions;
         if (lastOk?.FinishReason is { } finish) p["finish_reason"] = finish;
