@@ -213,6 +213,7 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             call.AwaitRecorded();
             return;
         }
+        if (call.Ephemeral) call.Interaction.TrackDeferredOwnEnd();
         var errorType = streamError;
         using var scope = call.Recording();
         try
@@ -241,7 +242,7 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             call.Recorded();
         }
         if (!call.Ephemeral) return;
-        if (errorType is null) call.Interaction.End();
-        else call.Interaction.End(new EndOptions { Status = ErrorClassifier.StatusFor(errorType), ErrorType = errorType });
+        if (errorType is null) call.Interaction.EndOwnInteraction();
+        else call.Interaction.EndOwnInteraction(new EndOptions { Status = ErrorClassifier.StatusFor(errorType), ErrorType = errorType });
     }
 }

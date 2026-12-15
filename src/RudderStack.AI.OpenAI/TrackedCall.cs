@@ -77,8 +77,8 @@ internal sealed class TrackedCall
     internal void EndEphemeral(string? errorType = null)
     {
         if (!Ephemeral) return;
-        if (errorType is null) Interaction.End();
-        else Interaction.End(new EndOptions { Status = ErrorClassifier.StatusFor(errorType), ErrorType = errorType });
+        if (errorType is null) Interaction.EndOwnInteraction();
+        else Interaction.EndOwnInteraction(new EndOptions { Status = ErrorClassifier.StatusFor(errorType), ErrorType = errorType });
     }
 
     // A call that failed before or instead of an answer: its model and error type only.

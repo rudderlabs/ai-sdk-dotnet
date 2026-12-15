@@ -48,6 +48,86 @@ public sealed class OpenAIWrapperTests : IDisposable
         Assert.Null(p["total_cost_usd"]);
     }
 
+    [Theory]
+    [InlineData("ttl_expired", true)]
+    [InlineData("shutdown", false)]
+    public async Task OpenAIStream_SdkEndsTheCallsOwnInteraction_KeepsEndReasonAndDisconnect(string endReason, bool disconnectDuringEnd)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        rig.Script("openai.chat", Sse([Chunk("Hi")], hangAfter: true));
+        using var disconnect = new CancellationTokenSource();
+        using var context = RudderStackAI.UseContext(new() { Disconnected = () => disconnect.IsCancellationRequested });
+        if (disconnectDuringEnd)
+        {
+            RudderStackAI.Configure(o =>
+            {
+                o.CaptureContent = true;
+                o.RedactHook = text =>
+                {
+                    if (text.Contains("Hi", StringComparison.Ordinal)) disconnect.Cancel();
+                    return text;
+                };
+            });
+        }
+
+        await using var stream = rig.Chat().CompleteChatStreamingAsync([new UserChatMessage("hi")], cancellationToken: ct).GetAsyncEnumerator(ct);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.False(disconnect.IsCancellationRequested);
+
+        var bound = TimeSpan.FromSeconds(10);
+        var afterStreamHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.Single(InteractionRegistry.OpenInteractions()).OnBeforeEnd(() =>
+        {
+            afterStreamHook.SetResult();
+            releaseHook.Task.WaitAsync(bound, ct).GetAwaiter().GetResult();
+        });
+
+        if (endReason == "ttl_expired") clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+        var sdkEnd = endReason == "ttl_expired"
+            ? Task.Run(() =>
+            {
+                InteractionRegistry.Sweep(force: true);
+                return true;
+            }, ct)
+            : Task.Run(() => RudderStackAI.ShutdownAsync(ct: ct), ct);
+        bool sdkEnded;
+        try
+        {
+            await afterStreamHook.Task.WaitAsync(bound, ct);
+            await stream.DisposeAsync().AsTask().WaitAsync(bound, ct);
+            if (await RudderStackAI.FlushAsync(TimeSpan.FromSeconds(1), ct))
+            {
+                Assert.Single(rig.Recorder.Named("ai_response_received"));
+                Assert.Single(rig.Recorder.Named("ai_llm_response_received"));
+            }
+        }
+        finally
+        {
+            releaseHook.TrySetResult();
+            sdkEnded = await sdkEnd.WaitAsync(bound, ct);
+        }
+        Assert.True(sdkEnded);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+
+        Assert.Equal(disconnectDuringEnd, disconnect.IsCancellationRequested);
+        var ended = rig.Recorder.Response();
+        Assert.Equal("incomplete", (string?)ended["response_status"]);
+        Assert.Equal(endReason, (string?)ended["end_reason"]);
+        Assert.Equal(disconnectDuringEnd ? true : null, (bool?)ended["client_disconnected"]);
+        Assert.Equal(1, (long)ended["llm_call_count"]!);
+        var call = Assert.Single(rig.Recorder.Named("ai_llm_response_received"));
+        Assert.Equal("cancelled", (string?)call["error_type"]);
+    }
+
+    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = start;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     [Fact]
     public async Task OpenAI_StreamOptionsRejected_ResendsWithout()
     {

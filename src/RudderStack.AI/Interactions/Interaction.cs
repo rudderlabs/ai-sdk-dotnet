@@ -465,6 +465,9 @@ public sealed partial class Interaction
     /// <param name="options">How it ended; unset fields are derived from the calls.</param>
     public void End(EndOptions? options = null) => EndCore(options ?? new EndOptions(), wait: options?.EndReason is null);
 
+    // A call's own finalizer must not overwrite the SDK's end reason.
+    internal void EndOwnInteraction(EndOptions? options = null) => EndCore(options ?? new EndOptions(), wait: true, ownInteraction: true);
+
     // A status hint: what End reports unless a call is recorded after it.
     internal void HintOutcome(string status, string? errorType = null, string? pauseReason = null)
     {
@@ -940,8 +943,9 @@ public sealed partial class Interaction
         call.CaptureReport = null;
     }
 
-    private void EndCore(EndOptions o, bool wait)
+    private void EndCore(EndOptions o, bool wait, bool ownInteraction = false)
     {
+        using var sdkEnd = o.EndReason is null ? null : new SdkEnd(this);
         if (wait) WaitForReports();
         var gone = false;
         if (disconnected is { } check && o.ClientDisconnected != true)
@@ -981,6 +985,7 @@ public sealed partial class Interaction
                     status = null;
                 }
                 if (o.ClientDisconnected == true || gone) clientDisconnected = true;
+                if (ownInteraction && ReferenceEquals(sdkBeforeEnd?.Owner, this)) return;
                 var pauseHint = hint is { } h && h.Calls == calls.Reports ? h : (OutcomeHint?)null;
                 pauseNow = o.EndReason is null && (status == "paused" || (status is null && pauseHint?.Status == "paused"));
                 pauseReason = o.PauseReason ?? pauseHint?.PauseReason;
@@ -991,7 +996,7 @@ public sealed partial class Interaction
                 PauseCore(pauseReason, o.ResponseText, o.ExtraProperties);
                 return;
             }
-            RunBeforeEnd("end");
+            RunBeforeEnd("end", sdkEnd);
             lock (gate)
             {
                 if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
