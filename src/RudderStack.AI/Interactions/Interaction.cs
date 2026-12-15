@@ -55,7 +55,6 @@ public sealed partial class Interaction
     private string? integration;
     private bool draining;
     private bool settled;
-    private bool sdkEnding;
     private bool ended;
     private bool clientDisconnected;
     private DateTimeOffset segmentStart;
@@ -946,6 +945,7 @@ public sealed partial class Interaction
 
     private void EndCore(EndOptions o, bool wait, bool ownInteraction = false)
     {
+        using var sdkEnd = o.EndReason is null ? null : new SdkEnd(this);
         if (wait) WaitForReports();
         var gone = false;
         if (disconnected is { } check && o.ClientDisconnected != true)
@@ -962,7 +962,6 @@ public sealed partial class Interaction
         var closed = false;
         string? warning = null;
         TurnSnapshot? text = null;
-        var sdkEnd = o.EndReason is not null;
         try
         {
             string? status;
@@ -986,22 +985,20 @@ public sealed partial class Interaction
                     status = null;
                 }
                 if (o.ClientDisconnected == true || gone) clientDisconnected = true;
-                if (ownInteraction && sdkEnding) return;
+                if (ownInteraction && ReferenceEquals(sdkBeforeEnd?.Owner, this)) return;
                 var pauseHint = hint is { } h && h.Calls == calls.Reports ? h : (OutcomeHint?)null;
                 pauseNow = o.EndReason is null && (status == "paused" || (status is null && pauseHint?.Status == "paused"));
                 pauseReason = o.PauseReason ?? pauseHint?.PauseReason;
                 pausedBefore = pausedAt is not null;
-                if (sdkEnd) sdkEnding = true;
             }
             if (pauseNow)
             {
                 PauseCore(pauseReason, o.ResponseText, o.ExtraProperties);
                 return;
             }
-            RunBeforeEnd("end");
+            RunBeforeEnd("end", sdkEnd);
             lock (gate)
             {
-                if (sdkEnd) sdkEnding = false;
                 if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
                 // A pause a finalizer requested stands unless the caller named a final status.
                 if (!pausedBefore && o.EndReason is null && status is null && pausedAt is not null) return;
@@ -1046,7 +1043,6 @@ public sealed partial class Interaction
             ErrorReporter.Report(ErrorKind.Internal, "end", ex);
             lock (gate)
             {
-                if (sdkEnd) sdkEnding = false;
                 ended = true;
                 closed = true;
             }

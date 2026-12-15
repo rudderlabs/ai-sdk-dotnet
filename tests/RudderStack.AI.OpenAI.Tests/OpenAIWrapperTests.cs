@@ -75,16 +75,42 @@ public sealed class OpenAIWrapperTests : IDisposable
         await using var stream = rig.Chat().CompleteChatStreamingAsync([new UserChatMessage("hi")], cancellationToken: ct).GetAsyncEnumerator(ct);
         Assert.True(await stream.MoveNextAsync());
         Assert.False(disconnect.IsCancellationRequested);
-        if (endReason == "ttl_expired")
+
+        var bound = TimeSpan.FromSeconds(10);
+        var afterStreamHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.Single(InteractionRegistry.OpenInteractions()).OnBeforeEnd(() =>
         {
-            clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
-            await Task.Run(() => InteractionRegistry.Sweep(force: true), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
-            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
-        }
-        else
+            afterStreamHook.SetResult();
+            releaseHook.Task.WaitAsync(bound, ct).GetAwaiter().GetResult();
+        });
+
+        if (endReason == "ttl_expired") clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+        var sdkEnd = endReason == "ttl_expired"
+            ? Task.Run(() =>
+            {
+                InteractionRegistry.Sweep(force: true);
+                return true;
+            }, ct)
+            : Task.Run(() => RudderStackAI.ShutdownAsync(ct: ct), ct);
+        bool sdkEnded;
+        try
         {
-            Assert.True(await RudderStackAI.ShutdownAsync(ct: ct));
+            await afterStreamHook.Task.WaitAsync(bound, ct);
+            await stream.DisposeAsync().AsTask().WaitAsync(bound, ct);
+            if (await RudderStackAI.FlushAsync(TimeSpan.FromSeconds(1), ct))
+            {
+                Assert.Single(rig.Recorder.Named("ai_response_received"));
+                Assert.Single(rig.Recorder.Named("ai_llm_response_received"));
+            }
         }
+        finally
+        {
+            releaseHook.TrySetResult();
+            sdkEnded = await sdkEnd.WaitAsync(bound, ct);
+        }
+        Assert.True(sdkEnded);
+        Assert.True(await RudderStackAI.FlushAsync(ct: ct));
 
         Assert.Equal(disconnectDuringEnd, disconnect.IsCancellationRequested);
         var ended = rig.Recorder.Response();

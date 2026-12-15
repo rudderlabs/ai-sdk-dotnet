@@ -213,6 +213,7 @@ public sealed class RudderStackChatClient : DelegatingChatClient
             call.AwaitRecorded();
             return;
         }
+        if (call.Ephemeral) call.Interaction.TrackDeferredOwnEnd();
         var errorType = streamError;
         using var scope = call.Recording();
         try

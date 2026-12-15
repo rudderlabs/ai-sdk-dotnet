@@ -4,13 +4,16 @@ using Microsoft.Extensions.AI;
 namespace RudderStack.AI.Extensions.AI.Tests;
 
 /// <summary>An inner client that plays a script, for streams the mock server cannot break.</summary>
-internal sealed class FakeChatClient(Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>> stream) : IChatClient
+internal sealed class FakeChatClient(
+    Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>>? stream = null,
+    Func<CancellationToken, Task<ChatResponse>>? response = null) : IChatClient
 {
     public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+        response?.Invoke(cancellationToken) ?? throw new NotSupportedException();
 
     public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) => stream(cancellationToken);
+        IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        stream?.Invoke(cancellationToken) ?? throw new NotSupportedException();
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
         serviceType == typeof(ChatClientMetadata) ? new ChatClientMetadata("openai", null, "gpt-4.1-mini") : null;
