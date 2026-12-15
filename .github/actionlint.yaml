@@ -1,0 +1,4 @@
+# actionlint fails on a vars.* name missing from this list.
+config-variables:
+  - NUGET_USER
+  - RELEASE_APP_CLIENT_ID

@@ -1,5 +1,7 @@
 # RudderStack AI SDK for .NET
 
+[![CI](https://github.com/rudderlabs/ai-sdk-dotnet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rudderlabs/ai-sdk-dotnet/actions/workflows/ci.yml) [![NuGet](https://img.shields.io/nuget/v/RudderStack.AI)](https://www.nuget.org/packages/RudderStack.AI)
+
 ## What it is
 
 AI product events for .NET services, sent through your [RudderAnalytics](https://www.nuget.org/packages/RudderAnalytics) client using the [AI events spec v0.4](spec/ai-events-v0.4.schema.json):

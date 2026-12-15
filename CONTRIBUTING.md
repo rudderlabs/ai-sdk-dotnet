@@ -30,6 +30,8 @@ examples/                              runnable console examples
 | `dotnet format RudderStack.AI.slnx --verify-no-changes` | Checks formatting and code style (CI lint); drop `--verify-no-changes` to fix |
 | `dotnet test --solution RudderStack.AI.slnx -p:ProviderVersions=floor` (or `latest`) | Runs the tests with every provider range pinned to its floor or to the latest version tested; discard the `packages.lock.json` changes it makes |
 
+CI lint also checks workflows with actionlint, scans for secrets with gitleaks, and blocks high, critical or unrated advisories across all lockfiles with osv-scanner.
+
 Line coverage of the packages, as CI measures it (CI fails below 90%; the report is in `coverage/`):
 
 ```sh
