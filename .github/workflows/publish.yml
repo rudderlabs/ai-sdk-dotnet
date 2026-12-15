@@ -131,7 +131,7 @@ jobs:
     name: Verify the published release
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 75
     permissions:
       contents: read # actions/checkout
     env:
@@ -157,13 +157,14 @@ jobs:
         run: |
           version="${TAG#v}"
           packages="${RUNNER_TEMP}/consumer-packages"
-          if ! timeout 600 bash -s -- "$version" "$packages" <<'BASH'; then
+          # nuget.org can take up to an hour to list a new version.
+          if ! timeout 3600 bash -s -- "$version" "$packages" <<'BASH'; then
           until dotnet restore tests/PackageConsumer --configfile nuget.config --no-http-cache -p:Version="$1" -p:RestorePackagesPath="$2"; do
             echo "Waiting for the packages for $1 on nuget.org"
-            sleep 20
+            sleep 60
           done
           BASH
-            echo "::error::Could not restore the packages for ${TAG} from nuget.org within 10 minutes"
+            echo "::error::Could not restore the packages for ${TAG} from nuget.org within 60 minutes"
             exit 1
           fi
           dotnet build tests/PackageConsumer --no-restore -p:Version="$version" -p:RestorePackagesPath="$packages"
