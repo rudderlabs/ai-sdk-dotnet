@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.20.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.4...v0.20.0) (2026-12-15)
+
+
+### Features
+
+* **mcp:** derive mcp_session_id for requests with no session [SDK-7667] ([#39](https://github.com/rudderlabs/ai-sdk-dotnet/issues/39)) ([43fb4df](https://github.com/rudderlabs/ai-sdk-dotnet/commit/43fb4df36693420e3f641266e331b2e14a95eb63))
+* **mcp:** send requested field names on mcp_elicitation_completed [SDK-7662] ([#37](https://github.com/rudderlabs/ai-sdk-dotnet/issues/37)) ([ac8b765](https://github.com/rudderlabs/ai-sdk-dotnet/commit/ac8b7654a0916b6273161c38ce1e1ac7c03d08f1))
+* **pricing:** ship a default model price table [SDK-7666] ([#46](https://github.com/rudderlabs/ai-sdk-dotnet/issues/46)) ([f753e3b](https://github.com/rudderlabs/ai-sdk-dotnet/commit/f753e3bcc44f0023e994a72736b5ff3463fafefd))
+* **spec:** check mcp_session_id against its source [SDK-7668] ([#47](https://github.com/rudderlabs/ai-sdk-dotnet/issues/47)) ([d7f322e](https://github.com/rudderlabs/ai-sdk-dotnet/commit/d7f322eac68f183d4b3c8260836a78d02e2e5f85))
+
+
+### Bug Fixes
+
+* **core:** don't let a stream finalizer override an SDK end [SDK-7549] ([#43](https://github.com/rudderlabs/ai-sdk-dotnet/issues/43)) ([c75f0ba](https://github.com/rudderlabs/ai-sdk-dotnet/commit/c75f0bac5f2ebb3f7383306d2c6e968738bd3d28))
+* **credits:** take the retained usage's tier for a merged twin [SDK-7666] ([#49](https://github.com/rudderlabs/ai-sdk-dotnet/issues/49)) ([2fe5857](https://github.com/rudderlabs/ai-sdk-dotnet/commit/2fe58570f34a7b66f28d855c5b78b19409fbb565))
+* **mcp:** time inactivity sessions from request arrival [SDK-7669] ([#44](https://github.com/rudderlabs/ai-sdk-dotnet/issues/44)) ([e620880](https://github.com/rudderlabs/ai-sdk-dotnet/commit/e6208809bca81b1d6093e7072c2a2887fe3a8c5a))
+
+
+### Miscellaneous
+
+* align security scans and repo docs [SDK-7635, SDK-7636, SDK-7642] ([#41](https://github.com/rudderlabs/ai-sdk-dotnet/issues/41)) ([54ba52c](https://github.com/rudderlabs/ai-sdk-dotnet/commit/54ba52cfc06046c24a03ca32ee75d7631e41e080))
+* **mcp:** pin a blank OAuth client ID as absent [SDK-7671] ([#45](https://github.com/rudderlabs/ai-sdk-dotnet/issues/45)) ([f257c10](https://github.com/rudderlabs/ai-sdk-dotnet/commit/f257c10db1a1550d6b00223f1e5c7561f38e389e))
+* **mcp:** pin the agent-text trim for separators and Unicode spaces [SDK-6936] ([#40](https://github.com/rudderlabs/ai-sdk-dotnet/issues/40)) ([74fb0d3](https://github.com/rudderlabs/ai-sdk-dotnet/commit/74fb0d342ddff77015becfeffd40c099570e6a4d))
+
 ## [0.19.4](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.3...v0.19.4) (2026-12-14)
 
 
