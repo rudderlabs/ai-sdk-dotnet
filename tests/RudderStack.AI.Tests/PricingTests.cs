@@ -155,6 +155,75 @@ public sealed class PricingTests : IDisposable
         Assert.Equal(spanFirst ? "reported" : "default", (string?)emitted["cost_source"]);
     }
 
+    [Theory]
+    [InlineData(null, 100)]
+    [InlineData(5.0, 5)]
+    public void DefaultPricing_TwinArrivingDuringWrapperHookRepricesMergedInput(double? explicitCredits, int expectedCredits)
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            Integration = "openai",
+            InputTokens = 100,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        Interaction? interaction = null;
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                inputs.Add(input);
+                if (inputs.Count == 1)
+                {
+                    interaction!.RecordCall(wrapper with
+                    {
+                        Integration = "tracing",
+                        InputTokens = 10,
+                        CostUsd = 0.5,
+                        Credits = explicitCredits,
+                        CallPurpose = "answer",
+                    });
+                }
+                return input.InputTokens;
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        Assert.True(interaction.RecordCall(wrapper));
+        interaction.End();
+
+        if (explicitCredits is null)
+        {
+            Assert.Equal(3, inputs.Count);
+            Assert.Equal(100, inputs[^1].InputTokens);
+            Assert.Equal(0.5, inputs[^1].CostUsd);
+            Assert.Equal("reported", inputs[^1].CostSource);
+            Assert.Equal("answer", inputs[^1].CallPurpose);
+        }
+        else
+        {
+            Assert.Single(inputs);
+        }
+        var response = recorder.Response();
+        Assert.Equal(expectedCredits, (double?)response["total_credits"]);
+        Assert.Equal(0.5, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)response["total_cost_source"]);
+        var breakdown = Assert.Single(response["usage_breakdown"]!.AsArray());
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        foreach (var entry in new[] { breakdown!, call })
+        {
+            Assert.Equal(expectedCredits, (double?)entry["credits"]);
+            Assert.Equal(0.5, (double?)entry["cost_usd"]);
+            Assert.Equal("reported", (string?)entry["cost_source"]);
+        }
+    }
+
     [Fact]
     public void DefaultPricing_FailedAndFoldedCallsKeepTheRightSource()
     {

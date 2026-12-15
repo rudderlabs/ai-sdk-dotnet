@@ -11,7 +11,11 @@ internal static class CreditsRunner
     /// <paramref name="revision"/> is unchanged after the hook returns, since a re-entrant or concurrent enrichment of the
     /// same call may have changed it. Call outside any SDK lock: the hook is user code.
     /// </summary>
-    internal static decimal? Price(CreditsFunc hook, Func<(CreditsInput Input, long Revision)> basis, Func<long> revision)
+    internal static decimal? Price(CreditsFunc hook, Func<(CreditsInput Input, long Revision)> basis, Func<long> revision) =>
+        Price(hook, basis, (_, seen, _) => revision() == seen);
+
+    internal static decimal? Price(CreditsFunc hook, Func<(CreditsInput Input, long Revision)> basis,
+        Func<CreditsInput, long, decimal?, bool> accept)
     {
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
@@ -32,7 +36,7 @@ internal static class CreditsRunner
                     new RudderStackAIException(ErrorKind.UserCallback, "credits must return a non-negative number or null"));
                 return null;
             }
-            if (revision() == seen) return credits;
+            if (accept(input, seen, credits)) return credits;
         }
         ErrorReporter.Report(ErrorKind.CreditsUnstable, "credits",
             new RudderStackAIException(ErrorKind.CreditsUnstable, "pricing basis changed during three credits attempts"));

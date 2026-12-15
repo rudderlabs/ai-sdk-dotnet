@@ -646,6 +646,9 @@ public sealed partial class Interaction
         var credits = join.Credits;
         decimal? pricedReportedCost = null;
         var hook = join.RunHook && !suppressed ? options.Credits : null;
+        CreditsInput? retryInput = null;
+        CaptureReport? report = null;
+        var capped = false;
 
         // Pricing is in flight until the call is admitted: a pause from another thread waits for it (and the call joins its segment).
         var pricing = hook is not null;
@@ -655,6 +658,7 @@ public sealed partial class Interaction
         }
         try
         {
+            bool? result = null;
             if (hook is not null)
             {
                 var pricedCalls = join.Repeat ? retained!.CallCount : Math.Max(callCount, retained?.CallCount ?? 1);
@@ -672,6 +676,7 @@ public sealed partial class Interaction
                             {
                                 lock (gate)
                                 {
+                                    if (retryInput is not null) return (retryInput, 0);
                                     var meta = recorded;
                                     if (attempt++ > 0 && snapshot is not null)
                                     {
@@ -699,13 +704,15 @@ public sealed partial class Interaction
                                     return (CreditsInputOf(basis, pricedCalls, meta, costBasis), snapshot?.Revision ?? 0);
                                 }
                             },
-                            () =>
+                            (pricedInput, revision, pricedCredits) =>
                             {
                                 lock (gate)
                                 {
                                     snapshot?.PricingActive = false;
-                                    return snapshot?.Revision ?? 0;
+                                    if (retryInput is null && (snapshot?.Revision ?? 0) != revision) return false;
                                 }
+                                result = Admit(pricedInput, pricedCredits);
+                                return result is not null;
                             });
                     }
                     finally
@@ -717,12 +724,29 @@ public sealed partial class Interaction
                     }
                 }
             }
-            recorded.Credits = credits;
+            result ??= Admit(null, credits);
+            if (capped) ReportCap();
+            return result.GetValueOrDefault();
+        }
+        finally
+        {
+            if (pricing)
+            {
+                lock (gate)
+                {
+                    pricingInFlight--;
+                    Monitor.PulseAll(gate);
+                }
+            }
+        }
+
+        bool? Admit(CreditsInput? pricedInput, decimal? pricedCredits)
+        {
+            recorded.Credits = retryInput is null ? pricedCredits : null;
             recorded.CreditsExplicit = join.CreditsExplicit;
 
             // Captured and masked outside the lock: app serializers and the redact hook are user code.
-            CaptureReport? report = null;
-            if (options.EmitLlmCalls && Capture.LlmCalls && (input.InputMessages is not null || input.OutputText is not null || input.OutputToolCalls is not null))
+            if (report is null && options.EmitLlmCalls && Capture.LlmCalls && (input.InputMessages is not null || input.OutputText is not null || input.OutputToolCalls is not null))
             {
                 report = new CaptureReport();
                 try
@@ -735,10 +759,25 @@ public sealed partial class Interaction
                 }
             }
 
-            var capped = false;
             lock (gate)
             {
                 if (ended) return false;
+                // Matched again: the credits hook may have recorded (or matched) a twin meanwhile.
+                var (match, counted) = calls.Match(responseKey, recorded, agentName);
+                var twin = match is not null && CallAccounting.IsTwin(match, fromSpan);
+                if (twin && !fromSpan && !ReferenceEquals(match, retained) && !recorded.CostExplicit &&
+                    match is { CostExplicit: true, CreditsExplicit: false } && (pricedInput is not null || retryInput is not null))
+                {
+                    var merged = CallAccounting.PreviewTwin(match, recorded);
+                    var mergedInput = CreditsInputOf(merged, merged.CallCount, merged, merged);
+                    if (pricedInput is not null && pricedInput != mergedInput)
+                    {
+                        retryInput = mergedInput;
+                        return null;
+                    }
+                    recorded.Credits = pricedCredits;
+                    pricedReportedCost = merged.CostUsd;
+                }
                 integration ??= input.Integration;
                 var recordedWhilePaused = pausedAt is not null;
                 Resume();
@@ -748,21 +787,19 @@ public sealed partial class Interaction
                     spanResponseText = input.OutputText;
                     spanResponseSource = recorded;
                 }
-                // Matched again: the credits hook may have recorded (or matched) a twin meanwhile.
-                var (match, counted) = calls.Match(responseKey, recorded, agentName);
                 if (counted && match is null) return false;
                 // Only new calls and twins contribute timing; repeats can enrich metadata only.
                 // A call recorded while paused belongs to the delivered segment, not the resumed one.
                 // The token stays with the call until the answer is built: a twin can still change the call's outcome.
                 // One before the segment start is not the answer's, and kept it would hide a twin's valid one.
                 // Nor is one before the call's own start, which is clamped when the call ends first.
-                if (!recordedWhilePaused && (match is null || CallAccounting.IsTwin(match, fromSpan)) &&
+                if (!recordedWhilePaused && (match is null || twin) &&
                     recorded.TimeToFirstTokenMs is not null && input.ErrorType is null && input.FirstTokenAt >= segmentStart &&
                     input.FirstTokenAt >= input.StartedAt)
                 {
                     recorded.AnswerFirstTokenAt = input.FirstTokenAt;
                 }
-                if (match is not null && CallAccounting.IsTwin(match, fromSpan))
+                if (match is not null && twin)
                 {
                     MergeTwin(match, recorded, pricedReportedCost);
                     // A folded call is not read again: its first token marks the answer now.
@@ -773,7 +810,7 @@ public sealed partial class Interaction
                 if (match is not null)
                 {
                     var named = string.IsNullOrEmpty(match.AgentName);
-                    CallAccounting.Enrich(match, recorded, join.Repeat, hook is not null);
+                    CallAccounting.Enrich(match, recorded, join.Repeat, hook is not null && retryInput is null);
                     if (named && !string.IsNullOrEmpty(match.AgentName)) tools.RestampCall(match, calls.Calls, calls.AllCalls);
                     if (pausedAt is null) EmitReadyCalls();
                     return false;
@@ -797,19 +834,7 @@ public sealed partial class Interaction
                     EmitReadyCalls();
                 }
             }
-            if (capped) ReportCap();
             return true;
-        }
-        finally
-        {
-            if (pricing)
-            {
-                lock (gate)
-                {
-                    pricingInFlight--;
-                    Monitor.PulseAll(gate);
-                }
-            }
         }
     }
 

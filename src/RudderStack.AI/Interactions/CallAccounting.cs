@@ -517,6 +517,13 @@ internal sealed class CallAccounting
         return ProviderNormalization.IsVersionOf(x, y) || ProviderNormalization.IsVersionOf(y, x);
     }
 
+    internal static RecordedCall PreviewTwin(RecordedCall kept, RecordedCall later)
+    {
+        var merged = kept.Clone();
+        MergeInto(merged, later, null);
+        return merged;
+    }
+
     /// <summary>Folds a second report of one call into the first (Node <c>mergeTwin</c>): the adapter's numbers win when it knew the usage.</summary>
     private static void MergeInto(RecordedCall kept, RecordedCall later, decimal? pricedReportedCost)
     {
