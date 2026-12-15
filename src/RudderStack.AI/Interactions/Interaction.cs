@@ -554,23 +554,7 @@ public sealed partial class Interaction
         var serverTools = input.ServerToolCalls?.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) ?? [];
         var usageKnown = !input.UsageUnknown;
         var reported = CostCalculator.ReportedCost(input.CostUsd);
-        var cost = reported is { } rc ? InteractionState.Money(rc) : null;
-        CostSource? costSource = cost is not null ? CostSource.Reported : null;
-        decimal? serverFee = null;
-        var overrideReported = options.PreferRegisteredPrices && cost is not null && usageKnown &&
-            (inputTokens > 0 || outputTokens > 0) && input.ErrorType != "cancelled";
-        var costReplaced = false;
-        if ((input.ErrorType is null && cost is null && usageKnown) || overrideReported)
-        {
-            if (CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens,
-                serviceTier, serverTools, registeredOnly: overrideReported) is { } priced)
-            {
-                cost = priced.CostUsd;
-                costSource = priced.Source;
-                serverFee = priced.ServerToolCostUsd;
-                costReplaced = overrideReported;
-            }
-        }
+        var reportedUsd = reported is { } rc ? InteractionState.Money(rc) : null;
         var callCount = Math.Max(input.CallCount, 1);
         var agentName = InteractionState.NonEmpty(input.AgentName);
         var timed = input.StartedAt is not null;
@@ -592,11 +576,9 @@ public sealed partial class Interaction
             CacheWrite1hTokens = write1hTokens,
             ServiceTier = serviceTier,
             ServerToolCallCount = serverTools.Values.Aggregate(0L, (a, n) => Totals.Add(a, n)),
-            ServerToolCostUsd = serverFee,
-            CostUsd = cost,
-            CostSource = costSource,
-            CostExplicit = reported is not null && !costReplaced,
-            CostReplaced = costReplaced,
+            ServerToolCalls = serverTools.Count > 0 ? serverTools : null,
+            ReportedCost = reportedUsd is { } usd ? (usd, CostSource.Reported) : null,
+            CostExplicit = reported is not null,
             Credits = explicitCredits,
             CreditsExplicit = explicitCredits is not null,
             AgentName = agentName,
@@ -618,6 +600,8 @@ public sealed partial class Interaction
             SpanId = input.SpanId,
             Span = input.Span,
         };
+        if (recorded.ReportedCost is not null) recorded.ApplyReportedCost(model, options.PreferRegisteredPrices);
+        else if (recorded.ErrorType is null && recorded.UsageKnown) recorded.ApplyEstimatedCost(model);
         var hook = options.Credits;
         RecordedCall? repeat = null;
         var repeatMatched = false;

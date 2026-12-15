@@ -34,13 +34,16 @@ internal sealed class RecordedCall
 
     internal long ServerToolCallCount { get; set; }
 
+    internal IReadOnlyDictionary<string, int>? ServerToolCalls { get; set; }
+
     internal decimal? ServerToolCostUsd { get; set; }
 
     internal decimal? CostUsd { get; set; }
     internal CostSource? CostSource { get; set; }
 
     internal bool CostExplicit { get; set; }
-    internal bool CostReplaced { get; set; }
+
+    internal (decimal Usd, CostSource Source)? ReportedCost { get; set; }
 
     internal decimal? Credits { get; set; }
 
@@ -118,6 +121,34 @@ internal sealed class RecordedCall
     internal FoldFlags? Overflow { get; set; }
 
     internal RecordedCall Clone() => (RecordedCall)MemberwiseClone();
+
+    internal bool ApplyEstimatedCost(string? model, bool registeredOnly = false)
+    {
+        if (CostCalculator.Price(Provider, model, InputTokens, OutputTokens, CachedInputTokens, CacheWriteTokens,
+            CacheWrite1hTokens, ServiceTier, ServerToolCalls, registeredOnly) is not { } priced)
+        {
+            return false;
+        }
+        CostUsd = priced.CostUsd;
+        CostSource = priced.Source;
+        ServerToolCostUsd = priced.ServerToolCostUsd;
+        return true;
+    }
+
+    internal void ApplyReportedCost(string? model, bool preferRegistered)
+    {
+        if (ReportedCost is not null && preferRegistered && UsageKnown &&
+            (InputTokens > 0 || OutputTokens > 0) && ErrorType != "cancelled" &&
+            ApplyEstimatedCost(model, registeredOnly: true))
+        {
+            CostExplicit = false;
+            return;
+        }
+        CostUsd = ReportedCost?.Usd;
+        CostSource = ReportedCost?.Source;
+        CostExplicit = ReportedCost is not null;
+        ServerToolCostUsd = null;
+    }
 }
 
 /// <summary>What the reports folded into one group had, for the "known only when every report had one" rules.</summary>
@@ -524,10 +555,15 @@ internal sealed class CallAccounting
     /// <summary>Folds a second report of one call into the first (Node <c>mergeTwin</c>): the adapter's numbers win when it knew the usage.</summary>
     internal static void MergeInto(RecordedCall kept, RecordedCall later)
     {
-        var reportedCost = later.CostExplicit ? later.CostUsd : kept.CostExplicit ? kept.CostUsd : null;
-        var replacedTwin = later.CostReplaced ? later : kept.CostReplaced ? kept : null;
-        var replacedCost = replacedTwin?.CostUsd;
-        var replacedServerToolCost = replacedTwin?.ServerToolCostUsd;
+        var preferRegistered = RudderStackAI.Options.PreferRegisteredPrices;
+        var reportedCost = later.ReportedCost ?? kept.ReportedCost;
+        if (!preferRegistered)
+        {
+            var explicitUsd = later.CostExplicit ? later.CostUsd : kept.CostExplicit ? kept.CostUsd : null;
+            reportedCost = explicitUsd is { } usd ? (usd, CostSource.Reported) : null;
+        }
+        var modelReport = kept.Model is null ? later : kept;
+        var pricingModel = modelReport.RawModel ?? modelReport.Model;
         var earlierCredits = kept.CreditsExplicit ? kept.Credits : null;
         var laterCredits = later.CreditsExplicit ? later.Credits : null;
         kept.Matched = true;
@@ -547,10 +583,10 @@ internal sealed class CallAccounting
             kept.CacheWriteTokens = later.CacheWriteTokens;
             kept.CacheWrite1hTokens = later.CacheWrite1hTokens;
             kept.ServerToolCallCount = later.ServerToolCallCount;
+            kept.ServerToolCalls = later.ServerToolCalls;
             kept.ServerToolCostUsd = later.ServerToolCostUsd;
             kept.CostUsd = later.CostUsd;
             kept.CostExplicit = later.CostExplicit;
-            kept.CostReplaced = later.CostReplaced;
             kept.CostSource = later.CostSource;
             kept.UsageKnown = true;
         }
@@ -573,24 +609,10 @@ internal sealed class CallAccounting
         {
             kept.FinishReason = later.FinishReason;
         }
-        if (kept.ErrorType is not null)
+        kept.ReportedCost = (kept.ErrorType is null ? (useLaterUsage ? later : kept).ReportedCost : null) ?? reportedCost;
+        if (kept.ErrorType is not null || (kept.ReportedCost is not null && (preferRegistered || !kept.CostExplicit)))
         {
-            var keepReplaced = kept.ErrorType != "cancelled" && replacedCost is not null;
-            kept.CostUsd = keepReplaced ? replacedCost : reportedCost;
-            kept.CostExplicit = !keepReplaced && reportedCost is not null;
-            kept.CostReplaced = keepReplaced;
-            kept.CostSource = keepReplaced ? CostSource.Registered : reportedCost is not null ? CostSource.Reported : null;
-            kept.ServerToolCostUsd = keepReplaced ? replacedServerToolCost : null;
-        }
-        else if (!kept.CostExplicit && reportedCost is not null &&
-            !(RudderStackAI.Options.PreferRegisteredPrices && kept.CostSource == CostSource.Registered &&
-                (kept.InputTokens > 0 || kept.OutputTokens > 0)))
-        {
-            kept.CostUsd = reportedCost;
-            kept.CostExplicit = true;
-            kept.CostReplaced = false;
-            kept.CostSource = CostSource.Reported;
-            kept.ServerToolCostUsd = null;
+            kept.ApplyReportedCost(pricingModel, preferRegistered);
         }
         kept.Credits = useLaterUsage || kept.ErrorType is not null ? laterCredits ?? earlierCredits : earlierCredits ?? laterCredits;
         kept.CreditsExplicit = kept.Credits is not null;

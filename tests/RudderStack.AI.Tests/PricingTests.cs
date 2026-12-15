@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace RudderStack.AI.Tests;
@@ -146,6 +147,126 @@ public sealed class PricingTests : IDisposable
         {
             Assert.Equal(expectedCost, inputs[^1].CostUsd);
             Assert.Equal(expectedSource, inputs[^1].CostSource);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "cancelled", 1000, "gpt-4o", 0.5, "reported")]
+    [InlineData(false, "cancelled", 1000, "gpt-4o", 0.5, "reported")]
+    [InlineData(true, null, 0, "gpt-4o", 0.5, "reported")]
+    [InlineData(false, null, 0, "gpt-4o", 0.5, "reported")]
+    [InlineData(true, null, 1000, "gpt-4o-2024-08-06", 0.007, "registered")]
+    [InlineData(false, null, 1000, "gpt-4o-2024-08-06", 0.5, "reported")]
+    public void PreferRegisteredPrices_ReconcilesReportedSpanCostWithCostlessWrapper(
+        bool spanFirst, string? wrapperError, long wrapperTokens, string spanModel, double cost, string source)
+    {
+        SetDefaults("""[{"provider":"openai","model":"gpt-4o","input_per_mtok":2,"output_per_mtok":0}]""");
+        var recorder = Captured.Configure(o =>
+        {
+            o.PreferRegisteredPrices = true;
+            o.EmitLlmCalls = true;
+        });
+        RudderStackAI.RegisterPrice(spanModel, new ModelPrice(7, 0));
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = spanModel,
+            Integration = "tracing",
+            ResponseId = "twin",
+            InputTokens = 1000,
+            CostUsd = 0.5,
+            StartedAt = DateTimeOffset.UtcNow,
+        };
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "gpt-4o",
+            Integration = "openai",
+            ResponseId = "twin",
+            InputTokens = wrapperTokens,
+            ErrorType = wrapperError,
+        };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        Assert.Equal(spanFirst ? 0 : 1, recorder.Named("ai_llm_response_received").Count);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        var model = spanFirst ? spanModel : wrapper.Model;
+        var response = recorder.Response();
+        Assert.Equal(cost, (double?)response["total_cost_usd"]);
+        Assert.Equal(source, (string?)response["total_cost_source"]);
+        var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        Assert.Equal(model, (string?)entry["model"]);
+        Assert.Equal(wrapperTokens, (long?)entry["input_tokens"]);
+        Assert.Equal(cost, (double?)entry["cost_usd"]);
+        Assert.Equal(source, (string?)entry["cost_source"]);
+        var emitted = Assert.Single(recorder.Named("ai_llm_response_received"));
+        if (spanFirst)
+        {
+            Assert.Equal(model, (string?)emitted["model"]);
+            Assert.Equal(cost, (double?)emitted["cost_usd"]);
+            Assert.Equal(source, (string?)emitted["cost_source"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, 1000, 1, 0.017, 0.01)]
+    [InlineData(false, 2000, 2, 0.0305, 0.02)]
+    public void PreferRegisteredPrices_FailedTwinsPriceRetainedUsageAndToolFees(
+        bool spanFirst, long tokens, long toolCount, double cost, double fee)
+    {
+        var recorder = Captured.Configure(o =>
+        {
+            o.PreferRegisteredPrices = true;
+            o.EmitLlmCalls = true;
+        });
+        RudderStackAI.RegisterPrice("m", new ModelPrice(7, 0,
+            TierMultipliers: new Dictionary<string, decimal> { ["flex"] = 0.75m },
+            ServerToolFees: new Dictionary<string, decimal> { ["web_search"] = 0.01m }));
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "tracing",
+            ResponseId = "twin",
+            InputTokens = 1000,
+            ServerToolCalls = new Dictionary<string, int> { ["web_search"] = 1 },
+            ErrorType = "api_error",
+            CostUsd = 0.5,
+            StartedAt = DateTimeOffset.UtcNow,
+        };
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "openai",
+            ResponseId = "twin",
+            InputTokens = 2000,
+            ServiceTier = "flex",
+            ServerToolCalls = new Dictionary<string, int> { ["web_search"] = 2 },
+            ErrorType = "api_error",
+            CostUsd = 0.6,
+        };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        Assert.Equal(spanFirst ? 0 : 1, recorder.Named("ai_llm_response_received").Count);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(cost, (double?)response["total_cost_usd"]);
+        Assert.Equal("registered", (string?)response["total_cost_source"]);
+        var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        var emitted = Assert.Single(recorder.Named("ai_llm_response_received"));
+        JsonNode[] priced = spanFirst ? [entry, emitted] : [entry];
+        foreach (var properties in priced)
+        {
+            Assert.Equal(tokens, (long?)properties["input_tokens"]);
+            Assert.Equal(toolCount, (long?)properties["server_tool_call_count"]);
+            Assert.Equal(fee, (double?)properties["server_tool_cost_usd"]);
+            Assert.Equal(cost, (double?)properties["cost_usd"]);
+            Assert.Equal("registered", (string?)properties["cost_source"]);
         }
     }
 

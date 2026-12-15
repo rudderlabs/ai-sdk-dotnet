@@ -942,9 +942,7 @@ public sealed partial class Interaction
         };
         if (c.ErrorType is not null)
         {
-            c.CostReplaced = c.ErrorType != "cancelled" && costSource == CostSource.Registered && c.CostUsd is not null;
-            if (c.CostReplaced) c.CostExplicit = false;
-            if (!c.CostExplicit && !c.CostReplaced) c.CostUsd = null;
+            if (!c.CostExplicit && (c.ErrorType == "cancelled" || costSource != CostSource.Registered)) c.CostUsd = null;
             if (!c.CreditsExplicit) c.Credits = null;
         }
         if (Flag("unpriced") == true)
@@ -955,6 +953,7 @@ public sealed partial class Interaction
         if (Flag("fees_unknown") == true) c.ServerToolCostUsd = null;
         c.CostSource = c.CostUsd is null ? null : costSource ??
             (c.CostExplicit ? CostSource.Reported : CostSource.Registered);
+        if (c.CostExplicit && c.CostUsd is { } usd) c.ReportedCost = (usd, CostSource.Reported);
         // Legacy Go snapshots used this flag for a folded group's partial credits.
         if (Flag("uncredited") == true) c.Credits = null;
         if (p["span_source"] is JsonObject spanNode) c.Span = SpanSourceOf(spanNode);
