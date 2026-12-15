@@ -151,14 +151,16 @@ public sealed class PricingTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true, "cancelled", 1000, "gpt-4o", 0.5, "reported")]
-    [InlineData(false, "cancelled", 1000, "gpt-4o", 0.5, "reported")]
-    [InlineData(true, null, 0, "gpt-4o", 0.5, "reported")]
-    [InlineData(false, null, 0, "gpt-4o", 0.5, "reported")]
-    [InlineData(true, null, 1000, "gpt-4o-2024-08-06", 0.007, "registered")]
-    [InlineData(false, null, 1000, "gpt-4o-2024-08-06", 0.5, "reported")]
+    [InlineData(true, "cancelled", 1000, "gpt-4o", "gpt-4o", 0.5, "reported")]
+    [InlineData(false, "cancelled", 1000, "gpt-4o", "gpt-4o", 0.5, "reported")]
+    [InlineData(true, null, 0, "gpt-4o", "gpt-4o", 0.5, "reported")]
+    [InlineData(false, null, 0, "gpt-4o", "gpt-4o", 0.5, "reported")]
+    [InlineData(true, null, 1000, "gpt-4o-2024-08-06", "gpt-4o", 0.5, "reported")]
+    [InlineData(false, null, 1000, "gpt-4o-2024-08-06", "gpt-4o", 0.5, "reported")]
+    [InlineData(true, null, 1000, "gpt-4o-2024-08-06", null, 0.007, "registered")]
+    [InlineData(false, null, 1000, "gpt-4o-2024-08-06", null, 0.007, "registered")]
     public void PreferRegisteredPrices_ReconcilesReportedSpanCostWithCostlessWrapper(
-        bool spanFirst, string? wrapperError, long wrapperTokens, string spanModel, double cost, string source)
+        bool spanFirst, string? wrapperError, long wrapperTokens, string spanModel, string? wrapperModel, double cost, string source)
     {
         SetDefaults("""[{"provider":"openai","model":"gpt-4o","input_per_mtok":2,"output_per_mtok":0}]""");
         var recorder = Captured.Configure(o =>
@@ -180,7 +182,7 @@ public sealed class PricingTests : IDisposable
         var wrapper = new LlmCall
         {
             Provider = "openai",
-            Model = "gpt-4o",
+            Model = wrapperModel,
             Integration = "openai",
             ResponseId = "twin",
             InputTokens = wrapperTokens,
@@ -192,7 +194,7 @@ public sealed class PricingTests : IDisposable
         interaction.RecordCall(spanFirst ? wrapper : span);
         interaction.End();
 
-        var model = spanFirst ? spanModel : wrapper.Model;
+        var model = spanFirst ? spanModel : wrapperModel ?? spanModel;
         var response = recorder.Response();
         Assert.Equal(cost, (double?)response["total_cost_usd"]);
         Assert.Equal(source, (string?)response["total_cost_source"]);
@@ -211,10 +213,68 @@ public sealed class PricingTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true, 1000, 1, 0.017, 0.01)]
-    [InlineData(false, 2000, 2, 0.0305, 0.02)]
+    [InlineData(true, true, true, 0.00072, "registered")]
+    [InlineData(false, true, true, 0.00072, "registered")]
+    [InlineData(true, true, false, 0.00072, "registered")]
+    [InlineData(false, true, false, 0.00072, "registered")]
+    [InlineData(true, false, true, 0.0072, "registered")]
+    [InlineData(false, false, true, 0.0072, "registered")]
+    public void PreferRegisteredPrices_PricesMergedUsageWithDeployedWrapperModel(
+        bool spanFirst, bool registerDeployment, bool registerFamily, double cost, string source)
+    {
+        const string family = "claude-sonnet-4-5";
+        const string deployment = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+        CreditsInput? pricedUsage = null;
+        var recorder = Captured.Configure(o =>
+        {
+            o.PreferRegisteredPrices = true;
+            o.EmitLlmCalls = true;
+            o.Credits = input =>
+            {
+                pricedUsage = input;
+                return null;
+            };
+        });
+        if (registerDeployment) RudderStackAI.RegisterPrice(deployment, new ModelPrice(3, 12));
+        if (registerFamily) RudderStackAI.RegisterPrice(family, new ModelPrice(30, 120));
+        var span = new LlmCall
+        {
+            Provider = "aws.bedrock",
+            Model = family,
+            Integration = "tracing",
+            ResponseId = "twin",
+            InputTokens = 50,
+            StartedAt = DateTimeOffset.UtcNow,
+        };
+        var wrapper = span with { Model = deployment, Integration = "bedrock", InputTokens = 120, OutputTokens = 30, CostUsd = 0.5 };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        Assert.Equal(spanFirst ? 0 : 1, recorder.Named("ai_llm_response_received").Count);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        Assert.NotNull(pricedUsage);
+        Assert.Equal(deployment, pricedUsage.Model);
+        var response = recorder.Response();
+        Assert.Equal(cost, (double?)response["total_cost_usd"]);
+        Assert.Equal(source, (string?)response["total_cost_source"]);
+        var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        Assert.Equal(120, (long?)entry["input_tokens"]);
+        foreach (var properties in new[] { entry, Assert.Single(recorder.Named("ai_llm_response_received")) })
+        {
+            Assert.Equal(family, (string?)properties["model"]);
+            Assert.Equal(cost, (double?)properties["cost_usd"]);
+            Assert.Equal(source, (string?)properties["cost_source"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, 1000, 1, 0.017, 0.01)]
+    [InlineData(false, false, 2000, 2, 0.0305, 0.02)]
+    [InlineData(true, true, 2000, 2, 0.034, 0.02)]
+    [InlineData(false, true, 2000, 2, 0.034, 0.02)]
     public void PreferRegisteredPrices_FailedTwinsPriceRetainedUsageAndToolFees(
-        bool spanFirst, long tokens, long toolCount, double cost, double fee)
+        bool spanFirst, bool spanUsageUnknown, long tokens, long toolCount, double cost, double fee)
     {
         var recorder = Captured.Configure(o =>
         {
@@ -222,7 +282,7 @@ public sealed class PricingTests : IDisposable
             o.EmitLlmCalls = true;
         });
         RudderStackAI.RegisterPrice("m", new ModelPrice(7, 0,
-            TierMultipliers: new Dictionary<string, decimal> { ["flex"] = 0.75m },
+            TierMultipliers: new Dictionary<string, decimal> { ["flex"] = 0.75m, ["fast"] = 2m },
             ServerToolFees: new Dictionary<string, decimal> { ["web_search"] = 0.01m }));
         var span = new LlmCall
         {
@@ -231,6 +291,8 @@ public sealed class PricingTests : IDisposable
             Integration = "tracing",
             ResponseId = "twin",
             InputTokens = 1000,
+            UsageUnknown = spanUsageUnknown,
+            ServiceTier = spanUsageUnknown ? "fast" : null,
             ServerToolCalls = new Dictionary<string, int> { ["web_search"] = 1 },
             ErrorType = "api_error",
             CostUsd = 0.5,
@@ -243,7 +305,7 @@ public sealed class PricingTests : IDisposable
             Integration = "openai",
             ResponseId = "twin",
             InputTokens = 2000,
-            ServiceTier = "flex",
+            ServiceTier = spanUsageUnknown ? null : "flex",
             ServerToolCalls = new Dictionary<string, int> { ["web_search"] = 2 },
             ErrorType = "api_error",
             CostUsd = 0.6,
@@ -258,6 +320,7 @@ public sealed class PricingTests : IDisposable
         Assert.Equal(cost, (double?)response["total_cost_usd"]);
         Assert.Equal("registered", (string?)response["total_cost_source"]);
         var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        if (spanUsageUnknown) Assert.False(entry.AsObject().ContainsKey("service_tier"));
         var emitted = Assert.Single(recorder.Named("ai_llm_response_received"));
         JsonNode[] priced = spanFirst ? [entry, emitted] : [entry];
         foreach (var properties in priced)

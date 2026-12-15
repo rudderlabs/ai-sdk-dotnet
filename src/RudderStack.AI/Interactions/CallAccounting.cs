@@ -12,6 +12,8 @@ internal sealed class RecordedCall
     // The model as reported, for pricing and hooks; Model is canonical.
     internal string? RawModel { get; set; }
 
+    internal string? UsageModel => RawModel ?? Model;
+
     internal string? RequestedModel { get; set; }
 
     internal int CallCount { get; set; } = 1;
@@ -135,11 +137,11 @@ internal sealed class RecordedCall
         return true;
     }
 
-    internal void ApplyReportedCost(string? model, bool preferRegistered)
+    internal void ApplyReportedCost(bool preferRegistered)
     {
         if (ReportedCost is not null && preferRegistered && UsageKnown &&
             (InputTokens > 0 || OutputTokens > 0) && ErrorType != "cancelled" &&
-            ApplyEstimatedCost(model, registeredOnly: true))
+            ApplyEstimatedCost(UsageModel, registeredOnly: true))
         {
             CostExplicit = false;
             return;
@@ -562,8 +564,6 @@ internal sealed class CallAccounting
             var explicitUsd = later.CostExplicit ? later.CostUsd : kept.CostExplicit ? kept.CostUsd : null;
             reportedCost = explicitUsd is { } usd ? (usd, CostSource.Reported) : null;
         }
-        var modelReport = kept.Model is null ? later : kept;
-        var pricingModel = modelReport.RawModel ?? modelReport.Model;
         var earlierCredits = kept.CreditsExplicit ? kept.Credits : null;
         var laterCredits = later.CreditsExplicit ? later.Credits : null;
         kept.Matched = true;
@@ -574,7 +574,7 @@ internal sealed class CallAccounting
         var useLaterUsage = (adapterIsLater && later.UsageKnown && later.ErrorType is null) || (!kept.UsageKnown && later.UsageKnown);
         if (useLaterUsage)
         {
-            kept.RawModel = later.RawModel ?? later.Model;
+            kept.RawModel = later.UsageModel ?? (preferRegistered ? kept.UsageModel : null);
             kept.ServiceTier = later.ServiceTier;
             kept.InputTokens = later.InputTokens;
             kept.OutputTokens = later.OutputTokens;
@@ -589,6 +589,10 @@ internal sealed class CallAccounting
             kept.CostExplicit = later.CostExplicit;
             kept.CostSource = later.CostSource;
             kept.UsageKnown = true;
+        }
+        else if (preferRegistered && kept.UsageModel is null)
+        {
+            kept.RawModel = later.UsageModel;
         }
         if (kept.CostUsd is null && kept.ErrorType is null && !kept.UsageKnown)
         {
@@ -612,7 +616,7 @@ internal sealed class CallAccounting
         kept.ReportedCost = (kept.ErrorType is null ? (useLaterUsage ? later : kept).ReportedCost : null) ?? reportedCost;
         if (kept.ErrorType is not null || (kept.ReportedCost is not null && (preferRegistered || !kept.CostExplicit)))
         {
-            kept.ApplyReportedCost(pricingModel, preferRegistered);
+            kept.ApplyReportedCost(preferRegistered);
         }
         kept.Credits = useLaterUsage || kept.ErrorType is not null ? laterCredits ?? earlierCredits : earlierCredits ?? laterCredits;
         kept.CreditsExplicit = kept.Credits is not null;

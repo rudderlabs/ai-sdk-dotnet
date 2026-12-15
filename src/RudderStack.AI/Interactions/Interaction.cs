@@ -600,7 +600,7 @@ public sealed partial class Interaction
             SpanId = input.SpanId,
             Span = input.Span,
         };
-        if (recorded.ReportedCost is not null) recorded.ApplyReportedCost(model, options.PreferRegisteredPrices);
+        if (recorded.ReportedCost is not null) recorded.ApplyReportedCost(options.PreferRegisteredPrices);
         else if (recorded.ErrorType is null && recorded.UsageKnown) recorded.ApplyEstimatedCost(model);
         var hook = options.Credits;
         RecordedCall? repeat = null;
@@ -880,7 +880,7 @@ public sealed partial class Interaction
     private static CreditsInput CreditsInputOf(RecordedCall call) => new()
     {
         Provider = call.Provider,
-        Model = call.RawModel ?? call.Model,
+        Model = call.UsageModel,
         InputTokens = call.InputTokens,
         OutputTokens = call.OutputTokens,
         ReasoningTokens = call.ReasoningTokens,
