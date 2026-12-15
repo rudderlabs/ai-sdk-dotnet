@@ -592,6 +592,70 @@ public sealed class PauseResumeTests : IDisposable
     }
 
     [Fact]
+    public async Task Pause_DuringTwinPricing_DoesNotSplitTheCall()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var timeout = TimeSpan.FromSeconds(5);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var hookCosts = new List<double>();
+        var recorder = Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                var cost = input.CostUsd ?? 0;
+                hookCosts.Add(cost);
+                if (hookCosts.Count == 2)
+                {
+                    entered.SetResult();
+                    release.Wait(timeout + timeout, cancellation);
+                }
+                return 100 * (decimal)cost;
+            };
+        });
+        RudderStackAI.RegisterPrice("twin-model", new ModelPrice(1, 0));
+        InteractionRegistry.PricingWait = TimeSpan.FromMilliseconds(100);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = "twin-model",
+            ResponseId = "twin",
+            InputTokens = 1_000_000,
+            Integration = "tracing",
+            CostUsd = 0.50,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        Assert.True(interaction.RecordCall(span));
+        var wrapper = Task.Run(() => interaction.RecordCall(span with { Integration = "openai", CostUsd = null }), cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(timeout, cancellation);
+            Assert.Null(await Task.Run(() => interaction.Pause(), cancellation).WaitAsync(timeout, cancellation));
+            Assert.False(interaction.IsPaused);
+            Assert.Empty(recorder.Named("ai_response_received"));
+            Assert.Equal(new ErrorInfo(ErrorKind.PauseRefused, "pause", "pricing_in_flight"), Assert.Single(errors));
+        }
+        finally
+        {
+            release.Set();
+            await wrapper.WaitAsync(timeout, cancellation);
+        }
+
+        Assert.True(await wrapper);
+        Assert.NotNull(await Task.Run(() => interaction.Pause(), cancellation).WaitAsync(timeout, cancellation));
+        var response = Assert.Single(recorder.Named("ai_response_received"));
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(1, (long?)response["llm_call_count"]);
+        Assert.Equal((double?)call["cost_usd"], (double?)response["total_cost_usd"]);
+        Assert.Equal(100 * hookCosts[1], (double?)call["credits"]);
+        Assert.Equal((double?)call["credits"], (double?)response["total_credits"]);
+    }
+
+    [Fact]
     public async Task Pause_PricingPastFiveSeconds_RefusedPricingInFlight()
     {
         Assert.Equal(TimeSpan.FromSeconds(5), InteractionRegistry.PricingWait);
