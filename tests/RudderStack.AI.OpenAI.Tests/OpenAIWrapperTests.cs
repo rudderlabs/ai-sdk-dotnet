@@ -49,34 +49,151 @@ public sealed class OpenAIWrapperTests : IDisposable
     }
 
     [Theory]
-    [InlineData("ttl_expired")]
-    [InlineData("shutdown")]
-    public async Task OpenAIStream_SdkEndsTheCallsOwnInteraction_KeepsEndReason(string endReason)
+    [InlineData("ttl_expired", true)]
+    [InlineData("shutdown", false)]
+    public async Task OpenAIStream_SdkEndsTheCallsOwnInteraction_KeepsEndReasonAndDisconnect(string endReason, bool disconnectDuringEnd)
     {
         var ct = TestContext.Current.CancellationToken;
         var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
         RudderStackAI.Clock = clock;
         rig.Script("openai.chat", Sse([Chunk("Hi")], hangAfter: true));
+        using var disconnect = new CancellationTokenSource();
+        using var context = RudderStackAI.UseContext(new() { Disconnected = () => disconnect.IsCancellationRequested });
+        if (disconnectDuringEnd)
+        {
+            RudderStackAI.Configure(o =>
+            {
+                o.CaptureContent = true;
+                o.RedactHook = text =>
+                {
+                    if (text.Contains("Hi", StringComparison.Ordinal)) disconnect.Cancel();
+                    return text;
+                };
+            });
+        }
 
         await using var stream = rig.Chat().CompleteChatStreamingAsync([new UserChatMessage("hi")], cancellationToken: ct).GetAsyncEnumerator(ct);
         Assert.True(await stream.MoveNextAsync());
+        Assert.False(disconnect.IsCancellationRequested);
         if (endReason == "ttl_expired")
         {
             clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
-            await Task.Run(() => InteractionRegistry.Sweep(), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
-            await RudderStackAI.FlushAsync(ct: ct);
+            await Task.Run(() => InteractionRegistry.Sweep(force: true), ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
         }
         else
         {
             Assert.True(await RudderStackAI.ShutdownAsync(ct: ct));
         }
 
+        Assert.Equal(disconnectDuringEnd, disconnect.IsCancellationRequested);
         var ended = rig.Recorder.Response();
         Assert.Equal("incomplete", (string?)ended["response_status"]);
         Assert.Equal(endReason, (string?)ended["end_reason"]);
+        Assert.Equal(disconnectDuringEnd ? true : null, (bool?)ended["client_disconnected"]);
         Assert.Equal(1, (long)ended["llm_call_count"]!);
         var call = Assert.Single(rig.Recorder.Named("ai_llm_response_received"));
         Assert.Equal("cancelled", (string?)call["error_type"]);
+    }
+
+    [Fact]
+    public async Task OpenAIStream_ShutdownWaitsForFinalizationAlreadyInProgress()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var bound = TimeSpan.FromSeconds(10);
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        rig.Script("openai.chat", Sse([Chunk("Hi")], hangAfter: true));
+        var (finalizing, release) = BlockStreamFinalization(bound, ct);
+
+        await using var stream = rig.Chat().CompleteChatStreamingAsync([new UserChatMessage("hi")], cancellationToken: ct).GetAsyncEnumerator(ct);
+        Assert.True(await stream.MoveNextAsync());
+        clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+        var owner = Task.Run(() => InteractionRegistry.Sweep(force: true), ct);
+        Task<bool> shutdown;
+        try
+        {
+            await finalizing.Task.WaitAsync(bound, ct);
+            Assert.False(await RudderStackAI.ShutdownAsync(TimeSpan.FromSeconds(1), ct).WaitAsync(bound, ct));
+            shutdown = RudderStackAI.ShutdownAsync(ct: ct);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await owner.WaitAsync(bound, ct);
+        }
+
+        Assert.True(await shutdown.WaitAsync(bound, ct));
+        Assert.Equal("ttl_expired", (string?)rig.Recorder.Response()["end_reason"]);
+    }
+
+    [Fact]
+    public async Task OpenAIStream_TaskFlushWaitsForConcurrentEndWithinBudget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var bound = TimeSpan.FromSeconds(10);
+        var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000));
+        RudderStackAI.Clock = clock;
+        rig.Script("openai.chat", Sse([Chunk("Hi")], hangAfter: true));
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flushTimeout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (finalizing, release) = BlockStreamFinalization(bound, ct);
+        RudderStackAI.Configure(o =>
+        {
+            o.OnError = (_, info) =>
+            {
+                if (info.Kind == ErrorKind.FlushTimeout && info.Where == "RunTaskAsync") flushTimeout.TrySetResult();
+            };
+        });
+
+        var run = RudderStackAI.RunTaskAsync("job", new() { FlushTimeout = TimeSpan.FromSeconds(1) }, async _ =>
+        {
+            await using var stream = rig.Chat().CompleteChatStreamingAsync([new UserChatMessage("hi")], cancellationToken: ct).GetAsyncEnumerator(ct);
+            Assert.True(await stream.MoveNextAsync());
+            reading.SetResult();
+            await finishTask.Task.WaitAsync(bound, ct);
+        });
+        var owner = Task.CompletedTask;
+        try
+        {
+            await reading.Task.WaitAsync(bound, ct);
+            clock.Now += RudderStackAI.Options.Limits.Ttl + TimeSpan.FromMinutes(1);
+            owner = Task.Run(() => InteractionRegistry.Sweep(force: true), ct);
+            await finalizing.Task.WaitAsync(bound, ct);
+            finishTask.SetResult();
+            await run.WaitAsync(bound, ct);
+            Assert.True(flushTimeout.Task.IsCompleted);
+            Assert.Empty(rig.Recorder.Named("ai_response_received"));
+        }
+        finally
+        {
+            finishTask.TrySetResult();
+            release.TrySetResult();
+            await Task.WhenAll(owner, run).WaitAsync(bound, ct);
+        }
+
+        Assert.Equal("ttl_expired", (string?)rig.Recorder.Response()["end_reason"]);
+    }
+
+    private static (TaskCompletionSource Finalizing, TaskCompletionSource Release) BlockStreamFinalization(TimeSpan bound, CancellationToken ct)
+    {
+        var finalizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        RudderStackAI.Configure(o =>
+        {
+            o.CaptureContent = true;
+            o.RedactHook = text =>
+            {
+                if (text.Contains("Hi", StringComparison.Ordinal))
+                {
+                    finalizing.TrySetResult();
+                    release.Task.WaitAsync(bound, ct).GetAwaiter().GetResult();
+                }
+                return text;
+            };
+        });
+        return (finalizing, release);
     }
 
     private sealed class ManualClock(DateTimeOffset start) : TimeProvider

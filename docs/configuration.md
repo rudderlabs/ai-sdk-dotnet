@@ -195,6 +195,8 @@ lifetime.ApplicationStopped.Register(
 - With `FlushOnExit` (default), the SDK also flushes on `ProcessExit` when events were sent since the last flush, for at most 2 s. This is best effort: the runtime bounds exit handlers, your client may already be disposed, and it ends no interaction and reports nothing.
 - `RunTaskAsync` flushes when a top-level task ends.
 
+Do not call `Flush` or wait for `FlushAsync` or `ShutdownAsync` from an SDK callback (such as `RedactHook`) while an interaction is ending: the flush waits for the interaction to end, which waits for the callback to return, so the flush can time out.
+
 ## Errors and warnings
 
 The SDK never throws into your code after `Configure` validated. It contains each failure and tells `OnError` (an exception and an `ErrorInfo` with `Kind`, `Where` and `Reason`), at most once per `ErrorKind` per minute; an exception thrown by the hook is ignored. Without a hook it writes one warning per kind to stderr, naming the exception type only, never a message or payload. `ErrorKind` values: `Internal`, `UserCallback`, `PauseRefused`, `CreditsUnstable`, `LimitReached`, `RedactionTimeout`, `FlushTimeout`, `FlushFailed`, `ClientOutdated`.

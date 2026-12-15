@@ -959,6 +959,7 @@ public sealed partial class Interaction
         var closed = false;
         string? warning = null;
         TurnSnapshot? text = null;
+        TaskCompletionSource? finalization = null;
         try
         {
             string? status;
@@ -967,13 +968,15 @@ public sealed partial class Interaction
             bool pausedBefore;
             lock (gate)
             {
-                if (ended || ending || pausing || (o.EndReason is not null && pausedAt is not null)) return;
+                if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
                 if (Untracked)
                 {
                     ended = true;
                     closed = true;
                     return;
                 }
+                if (o.ClientDisconnected == true || gone) clientDisconnected = true;
+                if (ending) return;
                 status = o.Status;
                 if (status is not null && !InteractionState.ResponseStatuses.Contains(status))
                 {
@@ -981,12 +984,17 @@ public sealed partial class Interaction
                     warning = "End: invalid status; using the status derived from the calls";
                     status = null;
                 }
-                if (o.ClientDisconnected == true || gone) clientDisconnected = true;
                 var pauseHint = hint is { } h && h.Calls == calls.Reports ? h : (OutcomeHint?)null;
                 pauseNow = o.EndReason is null && (status == "paused" || (status is null && pauseHint?.Status == "paused"));
                 pauseReason = o.PauseReason ?? pauseHint?.PauseReason;
                 pausedBefore = pausedAt is not null;
-                if (!pauseNow) ending = true;
+                if (!pauseNow)
+                {
+                    finalization = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    FlushCoordinator.TrackPending(finalization.Task);
+                    Volatile.Write(ref finalizationWork, finalization.Task);
+                    ending = true;
+                }
             }
             if (pauseNow)
             {
@@ -1048,10 +1056,17 @@ public sealed partial class Interaction
         }
         finally
         {
-            if (warning is not null) Warnings.Once("invalid-status", warning);
-            if (closed) InteractionRegistry.Remove(this, pauseToken);
-            Drain();
-            if (text is not null) ScheduleText(text);
+            try
+            {
+                if (warning is not null) Warnings.Once("invalid-status", warning);
+                if (closed) InteractionRegistry.Remove(this, pauseToken);
+                Drain();
+                if (text is not null) ScheduleText(text);
+            }
+            finally
+            {
+                finalization?.TrySetResult();
+            }
         }
     }
 

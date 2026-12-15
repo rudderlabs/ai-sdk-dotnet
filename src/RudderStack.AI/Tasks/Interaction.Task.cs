@@ -6,13 +6,17 @@ namespace RudderStack.AI;
 
 public sealed partial class Interaction
 {
+    private Task finalizationWork = Task.CompletedTask;
     private Task background = Task.CompletedTask;
 
     // The interaction's own resolved values: what a join carries (identity, conversation, account, client, message context, session).
     internal AIContextValues GetOwnScope() => scope;
 
-    /// <summary>Settles when this interaction's own classification and evaluation are done (already settled when none were queued).</summary>
-    internal Task BackgroundWork => Volatile.Read(ref background);
+    internal async Task WaitForFlushWorkAsync()
+    {
+        await Volatile.Read(ref finalizationWork).ConfigureAwait(false);
+        await Volatile.Read(ref background).ConfigureAwait(false);
+    }
 
     // The client this interaction's events go through (what a task's flush drains).
     internal IRudderAnalyticsClient? ResolveClient() => ClientResolver.Resolve(new EmitSource(Interaction: analytics, Integration: adapterAnalytics));
