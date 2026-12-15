@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.20.0...v0.21.0) (2026-12-15)
+
+
+### Features
+
+* **pricing:** let registered prices win over a reported cost [SDK-7695] ([#51](https://github.com/rudderlabs/ai-sdk-dotnet/issues/51)) ([4ee4b89](https://github.com/rudderlabs/ai-sdk-dotnet/commit/4ee4b89bafe9cd219c87fccdc86937ecb485c8f0))
+
+
+### Miscellaneous
+
+* align publish jobs and verify each release [SDK-7637, SDK-7638] ([#42](https://github.com/rudderlabs/ai-sdk-dotnet/issues/42)) ([8523838](https://github.com/rudderlabs/ai-sdk-dotnet/commit/8523838e9d246c9b93d474ccfbd7431c57ee80d5))
+
 ## [0.20.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.19.4...v0.20.0) (2026-12-15)
 
 
