@@ -62,6 +62,6 @@ if (triageEvent is not null && draftEvent is not null)
     host.Check(draftEvent.Str("parent_interaction_id") == triageEvent.Str("interaction_id"), "the sub-agent chains to the triage interaction");
     host.Check(draftEvent.Str("conversation_id") == triageEvent.Str("conversation_id"), "the sub-agent shares the conversation");
     host.Check(draftEvent.Str("trigger_source") == "agent", "the sub-agent's trigger_source is agent");
-    host.Check(triageEvent.Num("total_cost_usd") is > 0, "the registered price gives a cost");
+    host.Check(triageEvent.Num("total_cost_usd") is > 0 && triageEvent.Str("total_cost_source") == "registered", "the registered price overrides defaults");
 }
 return host.Finish(exitCode, "Sent ai_response_received for alert-triage and draft-status-update");

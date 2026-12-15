@@ -145,7 +145,11 @@ internal static partial class ClassifierRunner
         labels["classifier"] = result.ModelBacked ? "model" : "custom";
         if (!string.IsNullOrEmpty(result.ClassifierModel)) labels["classifier_model"] = result.ClassifierModel;
         labels["classifier_duration_ms"] = (long)Math.Round(RudderStackAI.Clock.GetElapsedTime(started).TotalMilliseconds, MidpointRounding.AwayFromZero);
-        if (result.ClassifierCostUsd is { } cost && double.IsFinite(cost) && cost >= 0) labels["classifier_cost_usd"] = cost;
+        if (result.ClassifierCost is { } cost)
+        {
+            labels["classifier_cost_usd"] = (double)cost.CostUsd;
+            labels["classifier_cost_source"] = cost.Source.Wire();
+        }
         interaction.SendEvent("ai_interaction_classified", labels);
     }
 

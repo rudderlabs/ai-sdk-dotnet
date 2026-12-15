@@ -180,6 +180,9 @@ public static partial class CoreOps
                     case "identity_from_cookies":
                         o.IdentityFromCookies = p.Value.GetBoolean();
                         break;
+                    case "default_prices":
+                        o.DefaultPrices = p.Value.GetBoolean();
+                        break;
                     case "clock":
                         UseClock(ctx, p.Value);
                         break;

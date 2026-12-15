@@ -37,6 +37,7 @@ internal sealed class RecordedCall
     internal decimal? ServerToolCostUsd { get; set; }
 
     internal decimal? CostUsd { get; set; }
+    internal CostSource? CostSource { get; set; }
 
     internal bool CostExplicit { get; set; }
 
@@ -104,11 +105,13 @@ internal sealed class RecordedCall
     // Evidence of a span-sourced report, for the nested-span rule.
     internal SpanSource? Span { get; set; }
 
-    // Bumped by every merge or enrichment, so a credits hook result for an older basis is retried.
+    // Only the hook for this revision can publish credits.
     internal long Revision { get; set; }
 
-    // The credits hook is running for this call: a nested report enriches it without pricing it again.
+    // The current pricing basis has an outstanding hook.
     internal bool PricingActive { get; set; }
+
+    internal int PricingAttempts { get; set; }
 
     // Set on a folded group: what its folded reports had.
     internal FoldFlags? Overflow { get; set; }
@@ -155,6 +158,8 @@ internal sealed class CallAccounting
     // Folded calls whose call event is pending, aggregated per group.
     internal Dictionary<string, RecordedCall> PendingOverflow { get; } = new(StringComparer.Ordinal);
 
+    internal HashSet<RecordedCall> PendingTwinFolds { get; } = [];
+
     // Reports in this segment (folded ones included).
     internal int Reports { get; set; }
 
@@ -186,7 +191,7 @@ internal sealed class CallAccounting
     internal (RecordedCall? Call, bool Counted) Match(string? responseKey, RecordedCall report, string? agentName) =>
         responseKey is not null && seen.TryGetValue(responseKey, out var earlier)
             ? (earlier, true)
-            : (Twin(report.Provider, report.RawModel, agentName, report.ResponseId, report.FromSpan, report.StartedAt, report.EndedAt), false);
+            : (Twin(Calls, report.Provider, report.RawModel, agentName, report.ResponseId, report.FromSpan, report.StartedAt, report.EndedAt), false);
 
     /// <summary>The remembered response keys as (provider, response ID) pairs, in snapshot order (UTF-16 ordinal).</summary>
     internal List<(string Provider, string Id)> SeenPairs()
@@ -240,34 +245,7 @@ internal sealed class CallAccounting
         (report.FallbackUsed is { } f && f != earlier.FallbackUsed) ||
         (report.Byok is { } b && b != earlier.Byok);
 
-    /// <summary>
-    /// Joins a report with the call it matched (Node <c>#recordCall</c>): fills the report's metadata from it (a twin
-    /// keeps its own flags, a repeat takes the new ones) and decides the credits basis and whether the hook prices it.
-    /// </summary>
-    internal static CallJoin Join(RecordedCall? retained, RecordedCall report, decimal? credits)
-    {
-        var twin = retained is not null && IsTwin(retained, report.FromSpan);
-        report.AgentName = retained?.AgentName ?? report.AgentName;
-        report.CallPurpose = retained?.CallPurpose ?? report.CallPurpose;
-        report.FallbackUsed = twin ? retained!.FallbackUsed ?? report.FallbackUsed : report.FallbackUsed ?? retained?.FallbackUsed;
-        report.Byok = twin ? retained!.Byok ?? report.Byok : report.Byok ?? retained?.Byok;
-        var replacesTwin = twin && report.UsageKnown && report.ErrorType is null &&
-            (!report.FromSpan || (!retained!.UsageKnown && retained.ErrorType is null));
-        var repeat = retained is not null && !twin;
-        var basis = replacesTwin ? report : retained ?? report;
-        if (repeat && basis.ErrorType == "cancelled") credits = null;
-        var creditsExplicit = credits is not null;
-        if (credits is null && basis.ErrorType is not null && retained?.CreditsExplicit == true)
-        {
-            credits = retained.Credits;
-            if (repeat) creditsExplicit = true;
-        }
-        var runHook = credits is null && (replacesTwin || retained?.CreditsExplicit != true) && basis.ErrorType is null && basis.UsageKnown &&
-            (repeat || report.ErrorType is null);
-        return new CallJoin(repeat, replacesTwin, credits, creditsExplicit, runHook);
-    }
-
-    /// <summary>A repeat (or a report counted meanwhile) fills what <paramref name="earlier"/> lacks; <paramref name="priced"/> when the hook ran.</summary>
+    /// <summary>A repeat fills in missing metadata and updates the flags.</summary>
     internal static void Enrich(RecordedCall earlier, RecordedCall report, bool repeat, bool priced)
     {
         earlier.AgentName ??= report.AgentName;
@@ -284,13 +262,25 @@ internal sealed class CallAccounting
         }
     }
 
+    internal static RecordedCall? PendingTwin(IEnumerable<RecordedCall> pending, RecordedCall report)
+    {
+        if (report.ResponseId is not null)
+        {
+            var exact = pending.FirstOrDefault(call => IsTwin(call, report.FromSpan) &&
+                call.Provider == report.Provider && call.ResponseId == report.ResponseId);
+            if (exact is not null) return exact;
+        }
+        return Twin(pending, report.Provider, report.RawModel, report.AgentName, report.ResponseId,
+            report.FromSpan, report.StartedAt, report.EndedAt);
+    }
+
     /// <summary>The other source's unmatched report of the same call: same provider, compatible model and agent, overlapping window.</summary>
-    private RecordedCall? Twin(string? provider, string? model, string? agentName, string? responseId, bool fromSpan, DateTimeOffset startedAt, DateTimeOffset endedAt)
+    private static RecordedCall? Twin(IEnumerable<RecordedCall> candidates, string? provider, string? model, string? agentName, string? responseId, bool fromSpan, DateTimeOffset startedAt, DateTimeOffset endedAt)
     {
         RecordedCall? best = null;
         var bestDistance = double.MaxValue;
         var slack = TimeSpan.FromMilliseconds(1);
-        foreach (var c in Calls)
+        foreach (var c in candidates)
         {
             if (c.FromSpan == fromSpan || c.Matched || (c.Provider ?? "") != (provider ?? "")) continue;
             if (c.AgentName is { Length: > 0 } a && agentName is { Length: > 0 } b && a != b) continue;
@@ -319,6 +309,20 @@ internal sealed class CallAccounting
             Calls.Add(call);
             return true;
         }
+        if (call.PricingActive) PendingTwinFolds.Add(call);
+        else Fold(call);
+        return false;
+    }
+
+    internal bool FoldPendingTwin(RecordedCall call)
+    {
+        if (!PendingTwinFolds.Remove(call)) return false;
+        Fold(call);
+        return true;
+    }
+
+    private void Fold(RecordedCall call)
+    {
         // Past the cap only totals are kept.
         call.Content = null;
         call.SpanId = null;
@@ -331,10 +335,11 @@ internal sealed class CallAccounting
         {
             var first = call.Clone();
             first.Matched = true;
+            first.CallEventPending = false;
+            first.CaptureReport = null;
             first.Overflow = FoldFlags.Of(call);
             Overflow[key] = first;
         }
-        return false;
     }
 
     /// <summary>Adds a folded call's pending call event to its group's aggregate.</summary>
@@ -357,7 +362,6 @@ internal sealed class CallAccounting
     internal void MergeTwin(RecordedCall kept, RecordedCall later)
     {
         CallSequence = Totals.Add(CallSequence, Math.Max(0, later.CallCount - kept.CallCount));
-        kept.Revision++;
         MergeInto(kept, later);
         var seq = Calls.IndexOf(kept);
         if (seq >= 0) NoteOutcome(kept, seq);
@@ -454,7 +458,11 @@ internal sealed class CallAccounting
                 }
             }
             entry["error_count"] = errors;
-            if (Totals.Priced(calls) is { } cost) entry["cost_usd"] = (double)cost;
+            if (Totals.Priced(calls) is { } cost)
+            {
+                entry["cost_usd"] = (double)cost.CostUsd;
+                entry["cost_source"] = cost.Source.Wire();
+            }
             if (Totals.Credited(calls) is { } credits) entry["credits"] = (double)credits;
             breakdown.Add(entry);
         }
@@ -513,17 +521,18 @@ internal sealed class CallAccounting
     }
 
     /// <summary>Folds a second report of one call into the first (Node <c>mergeTwin</c>): the adapter's numbers win when it knew the usage.</summary>
-    private static void MergeInto(RecordedCall kept, RecordedCall later)
+    internal static void MergeInto(RecordedCall kept, RecordedCall later)
     {
         var reportedCost = later.CostExplicit ? later.CostUsd : kept.CostExplicit ? kept.CostUsd : null;
-        var reportedCredits = later.CreditsExplicit ? later.Credits : kept.CreditsExplicit ? kept.Credits : null;
+        var earlierCredits = kept.CreditsExplicit ? kept.Credits : null;
+        var laterCredits = later.CreditsExplicit ? later.Credits : null;
         kept.Matched = true;
         kept.SpanId ??= later.SpanId;
         kept.Content = later.FromSpan ? kept.Content ?? later.Content : later.Content ?? kept.Content;
-        if (later.CallCount > kept.CallCount && !kept.CreditsExplicit) kept.Credits = later.Credits;
         kept.CallCount = Math.Max(kept.CallCount, later.CallCount);
         var adapterIsLater = !later.FromSpan;
-        if ((adapterIsLater && later.UsageKnown && later.ErrorType is null) || (!kept.UsageKnown && later.UsageKnown))
+        var useLaterUsage = (adapterIsLater && later.UsageKnown && later.ErrorType is null) || (!kept.UsageKnown && later.UsageKnown);
+        if (useLaterUsage)
         {
             kept.RawModel = later.RawModel ?? later.Model;
             kept.InputTokens = later.InputTokens;
@@ -536,11 +545,14 @@ internal sealed class CallAccounting
             kept.ServerToolCostUsd = later.ServerToolCostUsd;
             kept.CostUsd = later.CostUsd;
             kept.CostExplicit = later.CostExplicit;
-            kept.Credits = later.Credits;
-            kept.CreditsExplicit = later.CreditsExplicit;
+            kept.CostSource = later.CostSource;
             kept.UsageKnown = true;
         }
-        if (kept.CostUsd is null && kept.ErrorType is null && !kept.UsageKnown) kept.CostUsd = later.CostUsd;
+        if (kept.CostUsd is null && kept.ErrorType is null && !kept.UsageKnown)
+        {
+            kept.CostUsd = later.CostUsd;
+            kept.CostSource = later.CostSource;
+        }
         // The latest provider classification wins; a known finish failure stays more specific.
         if (later.ErrorType is not null || !later.FromSpan)
         {
@@ -559,20 +571,23 @@ internal sealed class CallAccounting
         {
             kept.CostUsd = reportedCost;
             kept.CostExplicit = reportedCost is not null;
-            kept.Credits = reportedCredits;
-            kept.CreditsExplicit = reportedCredits is not null;
+            kept.CostSource = reportedCost is not null ? CostSource.Reported : null;
             kept.ServerToolCostUsd = null;
         }
+        else if (!kept.CostExplicit && reportedCost is not null)
+        {
+            kept.CostUsd = reportedCost;
+            kept.CostExplicit = true;
+            kept.CostSource = CostSource.Reported;
+            kept.ServerToolCostUsd = null;
+        }
+        kept.Credits = useLaterUsage || kept.ErrorType is not null ? laterCredits ?? earlierCredits : earlierCredits ?? laterCredits;
+        kept.CreditsExplicit = kept.Credits is not null;
         kept.Model ??= later.Model;
         kept.RequestedModel ??= later.RequestedModel;
         kept.AgentName ??= later.AgentName;
         kept.ResponseId ??= later.ResponseId;
         kept.ServiceTier ??= later.ServiceTier;
-        if (kept.Credits is null && kept.ErrorType is null && !kept.UsageKnown)
-        {
-            kept.Credits = later.Credits;
-            kept.CreditsExplicit = later.CreditsExplicit;
-        }
         kept.CallPurpose ??= later.CallPurpose;
         kept.FallbackUsed ??= later.FallbackUsed;
         kept.Byok ??= later.Byok;
@@ -600,6 +615,7 @@ internal sealed class CallAccounting
         into.ServerToolCallCount = Totals.Add(into.ServerToolCallCount, call.ServerToolCallCount);
         into.ServerToolCostUsd = o.UnpricedServerTools ? null : Totals.Sum([into.ServerToolCostUsd ?? 0, call.ServerToolCostUsd ?? 0]);
         into.CostUsd = o.UnpricedOk || (into.CostUsd is null && call.CostUsd is null) ? null : Totals.Sum([into.CostUsd ?? 0, call.CostUsd ?? 0]);
+        into.CostSource = into.CostUsd is null ? null : CostSources.LeastCertain(into.CostSource, call.CostUsd is null ? null : call.CostSource);
         into.Credits = o.UncreditedOk || (into.Credits is null && call.Credits is null) ? null : Totals.Sum([into.Credits ?? 0, call.Credits ?? 0]);
         // Read as one call by the totals: successful when any was.
         into.ErrorType = o.Ok ? null : into.ErrorType ?? call.ErrorType;
@@ -608,9 +624,6 @@ internal sealed class CallAccounting
         into.Order = call.Order;
     }
 }
-
-/// <summary>How a report joins the call it matched: a repeat or a twin that replaces it, and its credits.</summary>
-internal readonly record struct CallJoin(bool Repeat, bool ReplacesTwin, decimal? Credits, bool CreditsExplicit, bool RunHook);
 
 /// <summary>A status hint (Node <c>#outcome</c>): what <c>End</c> reports unless a call is recorded after it.</summary>
 internal readonly record struct OutcomeHint(string Status, string? ErrorType, string? PauseReason, int Calls);
@@ -638,10 +651,30 @@ internal static class Totals
     /// Sum of the known costs, or null when no call was priced or a successful one was not (a partial total would
     /// understate spend). Failed calls add only a cost their framework reported (Node <c>pricedTotal</c>).
     /// </summary>
-    internal static decimal? Priced(IReadOnlyCollection<RecordedCall> calls)
+    internal static (decimal CostUsd, CostSource Source)? Priced(IReadOnlyCollection<RecordedCall> calls)
     {
-        if (!calls.Any(c => c.CostUsd is not null) || calls.Any(c => c.ErrorType is null && c.CostUsd is null)) return null;
-        return Sum(calls.Select(c => c.CostUsd));
+        CostSource? source = null;
+        decimal total = 0;
+        try
+        {
+            foreach (var call in calls)
+            {
+                if (call.CostUsd is { } cost)
+                {
+                    total += cost;
+                    source = CostSources.LeastCertain(source, call.CostSource ?? CostSource.Registered);
+                }
+                else if (call.ErrorType is null)
+                {
+                    return null;
+                }
+            }
+            return source is { } known ? (CostCalculator.Round8(total), known) : null;
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Sum of the calls' credits, under the same rule as <see cref="Priced"/>.</summary>

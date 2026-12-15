@@ -79,5 +79,5 @@ public sealed record ClassifyResult
 
     internal string? ClassifierModel { get; init; }
 
-    internal double? ClassifierCostUsd { get; init; }
+    internal CallCost? ClassifierCost { get; init; }
 }

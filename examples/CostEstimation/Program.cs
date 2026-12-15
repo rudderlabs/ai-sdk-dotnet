@@ -1,4 +1,4 @@
-// Cost: register your model prices once, and every ai_response_received carries total_cost_usd. EstimateCost prices the
+// Cost: override the model's default list price to control total_cost_usd. EstimateCost prices the
 // same usage yourself, for budgets or a what-if on another model. `--check` replays a fixed reply; `--live` calls OpenAI.
 using System.Globalization;
 using System.Text.Json.Nodes;
@@ -8,7 +8,7 @@ using RudderStack.AI.Examples;
 using var host = ExampleHost.Create(args);
 RudderStackAI.Configure(o => o.Analytics = host.Client);
 
-// No prices ship with the package: use your own (USD per million tokens). A name also prices its dated versions
+// Use your own rates (USD per million tokens) to override defaults. A name also prices its dated versions
 // (gpt-4.1-mini prices gpt-4.1-mini-2025-04-14), never a longer model name.
 RudderStackAI.RegisterPrices(new Dictionary<string, ModelPrice>
 {

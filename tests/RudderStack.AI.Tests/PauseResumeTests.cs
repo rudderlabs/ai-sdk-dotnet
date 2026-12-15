@@ -159,6 +159,7 @@ public sealed class PauseResumeTests : IDisposable
         {
             snapshot["pending_calls"]![0]!["unpriced"] = true;
             expected.Remove("total_cost_usd");
+            expected.Remove("total_cost_source");
         }
         var ruleRuns = 0;
         var recorder = Configure(o =>
@@ -197,6 +198,43 @@ public sealed class PauseResumeTests : IDisposable
         Assert.Equal(0, ruleRuns);
         if (unpriced) Assert.False(Last(recorder).ContainsKey("total_cost_usd"));
         Assert.Empty(recorder.Named("ai_llm_response_received"));
+    }
+
+    [Theory]
+    [InlineData(false, "default", "default")]
+    [InlineData(true, "reported", "reported")]
+    [InlineData(true, "default", "default")]
+    [InlineData(false, null, "registered")]
+    [InlineData(false, "unknown", "registered")]
+    [InlineData(true, null, "reported")]
+    [InlineData(true, "unknown", "reported")]
+    public void Pause_PendingCostSource_RoundTripsOrUsesLegacyFallback(bool reported, string? stored, string expected)
+    {
+        using var defaults = JsonDocument.Parse("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":3}]""");
+        PriceRegistry.SetDefaultPrices(defaults.RootElement);
+        var recorder = Configure(o => o.EmitLlmCalls = true);
+        var original = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        recorder.OnNext("ai_response_received", () => original.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            InputTokens = 1000,
+            CostUsd = reported ? 0.5 : null,
+        }));
+        var snapshot = Portable(original.Pause());
+        var pending = snapshot["pending_calls"]![0]!.AsObject();
+        Assert.Equal(reported ? "reported" : "default", (string?)pending["cost_source"]);
+        Assert.Equal(reported, (bool?)pending["cost_explicit"]);
+        if (stored is null) pending.Remove("cost_source");
+        else pending["cost_source"] = stored;
+
+        PriceRegistry.SetDefaultPrices(default(JsonElement));
+        Restore(snapshot).End();
+
+        var response = Last(recorder);
+        Assert.Equal(expected, (string?)response["total_cost_source"]);
+        Assert.Equal(expected, (string?)response["usage_breakdown"]![0]!["cost_source"]);
+        Assert.Equal(reported ? 0.5 : 0.002, (double?)response["total_cost_usd"]);
     }
 
     private void ExplicitCredits(JsonObject fixture)
@@ -551,6 +589,70 @@ public sealed class PauseResumeTests : IDisposable
         await worker;
         Assert.Equal(5, (double)Assert.Single(recorder.Named("ai_response_received"))["total_credits"]!);
         Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task Pause_DuringTwinPricing_DoesNotSplitTheCall()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var timeout = TimeSpan.FromSeconds(5);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var hookCosts = new List<double>();
+        var recorder = Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                var cost = input.CostUsd ?? 0;
+                hookCosts.Add(cost);
+                if (hookCosts.Count == 2)
+                {
+                    entered.SetResult();
+                    release.Wait(timeout + timeout, cancellation);
+                }
+                return 100 * (decimal)cost;
+            };
+        });
+        RudderStackAI.RegisterPrice("twin-model", new ModelPrice(1, 0));
+        InteractionRegistry.PricingWait = TimeSpan.FromMilliseconds(100);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = "twin-model",
+            ResponseId = "twin",
+            InputTokens = 1_000_000,
+            Integration = "tracing",
+            CostUsd = 0.50,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        Assert.True(interaction.RecordCall(span));
+        var wrapper = Task.Run(() => interaction.RecordCall(span with { Integration = "openai", CostUsd = null }), cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(timeout, cancellation);
+            Assert.Null(await Task.Run(() => interaction.Pause(), cancellation).WaitAsync(timeout, cancellation));
+            Assert.False(interaction.IsPaused);
+            Assert.Empty(recorder.Named("ai_response_received"));
+            Assert.Equal(new ErrorInfo(ErrorKind.PauseRefused, "pause", "pricing_in_flight"), Assert.Single(errors));
+        }
+        finally
+        {
+            release.Set();
+            await wrapper.WaitAsync(timeout, cancellation);
+        }
+
+        Assert.True(await wrapper);
+        Assert.NotNull(await Task.Run(() => interaction.Pause(), cancellation).WaitAsync(timeout, cancellation));
+        var response = Assert.Single(recorder.Named("ai_response_received"));
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(1, (long?)response["llm_call_count"]);
+        Assert.Equal((double?)call["cost_usd"], (double?)response["total_cost_usd"]);
+        Assert.Equal(100 * hookCosts[1], (double?)call["credits"]);
+        Assert.Equal((double?)call["credits"], (double?)response["total_credits"]);
     }
 
     [Fact]

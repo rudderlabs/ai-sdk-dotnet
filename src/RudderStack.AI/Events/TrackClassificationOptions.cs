@@ -34,7 +34,7 @@ public sealed record TrackClassificationOptions
     /// <summary>Classifier duration in milliseconds, non-negative; rounded.</summary>
     public double? ClassifierDurationMs { get; init; }
 
-    /// <summary>Classifier cost in USD, finite and non-negative. Never added to the interaction's cost.</summary>
+    /// <summary>Classifier cost in USD, finite and non-negative. Marked as reported and never added to the interaction's cost.</summary>
     public double? ClassifierCostUsd { get; init; }
 
     /// <summary>The user (<c>userId</c>); from the context, then the cookies of the enclosing context.</summary>

@@ -1,5 +1,5 @@
 // Manual instrumentation for a provider the SDK does not wrap: a plain HttpClient call reported with
-// interaction.RecordCall() and priced with RegisterPrice(). `--check` replays a fixed reply; `--live` calls OpenAI.
+// interaction.RecordCall() and priced with a RegisterPrice() override. `--check` replays a fixed reply; `--live` calls OpenAI.
 using RudderStack.AI;
 using RudderStack.AI.Examples;
 using System.Text.Json.Nodes;
@@ -13,7 +13,7 @@ RudderStackAI.Configure(o =>
 });
 
 const string provider = "openai"; // the name the SDKs use (spec/fixtures/providers-v0.1.json)
-// No prices ship with the library: register your own (USD per million tokens).
+// Override the default list price (USD per million tokens).
 RudderStackAI.RegisterPrice(host.Chat.Model, new ModelPrice(0.4m, 1.6m) { Provider = provider });
 
 host.Script(Replies.Text("chatcmpl-1", "Standard shipping usually takes 3 to 5 business days.", 40, 12));

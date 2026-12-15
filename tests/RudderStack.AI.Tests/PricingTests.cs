@@ -17,6 +17,532 @@ public sealed class PricingTests : IDisposable
     public void Dispose() => RudderStackAI.ResetForTests();
 
     [Fact]
+    public void DefaultPricing_UsesDefaultPricesOnlyWhenEnabled()
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        RudderStackAI.Configure(o => o.DefaultPrices = false);
+        Assert.Null(Cost("openai", "m", 1_000_000));
+        RudderStackAI.RegisterPrice("m", new ModelPrice(3, 8));
+        Assert.Equal(3, Cost("openai", "m", 1_000_000));
+        RudderStackAI.ClearPrices();
+        RudderStackAI.Configure(o => o.DefaultPrices = true);
+        Assert.Equal(2, Cost("openai", "m", 1_000_000));
+    }
+
+    [Fact]
+    public void DefaultPricing_MatchesServiceCandidatesTagsAndRegisteredOverrides()
+    {
+        SetDefaults("""
+            [
+              {"provider":"google","model":"m","input_per_mtok":1,"output_per_mtok":0},
+              {"provider":"gcp.gemini","model":"m","input_per_mtok":2,"output_per_mtok":0},
+              {"provider":"gcp.gemini","model":"m-20251201","input_per_mtok":3,"output_per_mtok":0},
+              {"provider":"gcp.gemini","model":"m:free","input_per_mtok":0,"output_per_mtok":0},
+              {"provider":"aws.bedrock","model":"m","input_per_mtok":4,"output_per_mtok":0},
+              {"provider":"aws.bedrock","model":"anthropic.m","input_per_mtok":5,"output_per_mtok":0},
+              {"provider":"azure.ai.openai","model":"m","input_per_mtok":6,"output_per_mtok":0},
+              {"provider":"openrouter","model":"m","input_per_mtok":7,"output_per_mtok":0},
+              {"provider":"openai","model":"bad","input_per_mtok":0,"output_per_mtok":-1},
+              {"provider":"openai","model":"incomplete","input_per_mtok":0},
+              {"model":"m","input_per_mtok":0,"output_per_mtok":0},
+              null
+            ]
+            """);
+        RudderStackAI.Configure(o => o.AzureDeploymentModels = new Dictionary<string, string> { ["prod"] = "m" });
+
+        Assert.Equal(1, Cost("google", "m-20251101", 1_000_000));
+        Assert.Equal(2, Cost("GCP.GEMINI", "M", 1_000_000));
+        Assert.Equal(3, Cost("google", "m-20251201", 1_000_000));
+        Assert.Equal(0, Cost("google", "m:FREE", 1_000_000));
+        Assert.Null(Cost("google", "m-20251201:free", 1_000_000));
+        Assert.Null(Cost("google", "m-mini", 1_000_000));
+        Assert.Null(Cost("google.vertex", "m", 1_000_000));
+        Assert.Null(Cost(null, "m", 1_000_000));
+        Assert.Null(Cost("openai", "bad", 1_000_000));
+        Assert.Null(Cost("openai", "incomplete", 1_000_000));
+        Assert.Equal(5, Cost("aws.bedrock", "us.anthropic.m-20251201-v1:0", 1_000_000));
+        Assert.Equal(6, Cost("azure.ai.openai", "PROD", 1_000_000));
+        Assert.Equal(7, Cost("openrouter", "vendor/m", 1_000_000));
+
+        RudderStackAI.RegisterPrice("m", new ModelPrice(9, 0));
+        Assert.Equal(9, Cost("google", "m-20251201", 1_000_000));
+        Assert.Equal(9, Cost("google", "m-20251201:free", 1_000_000));
+        RudderStackAI.ClearPrices();
+        Assert.Equal(3, Cost("google", "m-20251201", 1_000_000));
+        SetDefaults("[]");
+        Assert.Null(Cost("google", "m", 1_000_000));
+    }
+
+    [Fact]
+    public void DefaultPricing_ParsesAllRateDimensions()
+    {
+        SetDefaults("""
+            [{"provider":"openai","model":"m","input_per_mtok":1,"output_per_mtok":2,
+              "tier_multipliers":{"batch":0.5},"server_tool_per_call":{"web_search":0.01},
+              "long_context":{"threshold_tokens":100,"input_per_mtok":10,"output_per_mtok":20,
+                "cached_input_per_mtok":1,"cache_write_per_mtok":15,"cache_write_1h_per_mtok":25}}]
+            """);
+        var input = new CostInput
+        {
+            Provider = "openai",
+            Model = "m",
+            InputTokens = 1_000_000,
+            CachedInputTokens = 200_000,
+            CacheWriteTokens = 200_000,
+            CacheWrite1hTokens = 100_000,
+            OutputTokens = 100_000,
+            ServiceTier = "batch",
+            ServerToolCalls = new Dictionary<string, int> { ["web_search"] = 2 },
+        };
+        var priced = Assert.IsType<CallCost>(CostCalculator.Price(input));
+        Assert.Equal(CostSource.Default, priced.Source);
+        Assert.Equal(6.12m, priced.CostUsd);
+        Assert.Equal(0.02m, priced.ServerToolCostUsd);
+        Assert.Equal(0.0001, Cost("openai", "m", 100));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DefaultPricing_TwinCreditsUseReportedCostWithWrapperUsage(bool spanFirst)
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.Credits = input =>
+            {
+                inputs.Add(input);
+                return (decimal?)input.CostUsd * input.InputTokens;
+            };
+        });
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "tracing",
+            CostUsd = 0.5,
+            UsageUnknown = true,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "openai",
+            InputTokens = 1000,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        Assert.Equal("reported", inputs[^1].CostSource);
+        Assert.Equal(0.5, inputs[^1].CostUsd);
+        Assert.Equal(1000, inputs[^1].InputTokens);
+        if (!spanFirst) Assert.Equal("default", inputs[0].CostSource);
+        var response = recorder.Response();
+        Assert.Equal(0.5, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)response["total_cost_source"]);
+        Assert.Equal("reported", (string?)response["usage_breakdown"]![0]!["cost_source"]);
+        Assert.Equal(500, (double?)response["total_credits"]);
+        var emitted = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(spanFirst ? "reported" : "default", (string?)emitted["cost_source"]);
+    }
+
+    [Theory]
+    [InlineData(null, 100)]
+    [InlineData(5.0, 5)]
+    public void DefaultPricing_TwinArrivingDuringWrapperHookRepricesMergedInput(double? explicitCredits, int expectedCredits)
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            Integration = "openai",
+            InputTokens = 100,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        Interaction? interaction = null;
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                inputs.Add(input);
+                if (inputs.Count == 1)
+                {
+                    interaction!.RecordCall(wrapper with
+                    {
+                        Integration = "tracing",
+                        InputTokens = 10,
+                        CostUsd = 0.5,
+                        Credits = explicitCredits,
+                        CallPurpose = "answer",
+                    });
+                }
+                return input.InputTokens;
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        Assert.True(interaction.RecordCall(wrapper));
+        interaction.End();
+
+        if (explicitCredits is null)
+        {
+            Assert.Equal(2, inputs.Count);
+            Assert.Equal(100, inputs[^1].InputTokens);
+            Assert.Equal(0.5, inputs[^1].CostUsd);
+            Assert.Equal("reported", inputs[^1].CostSource);
+            Assert.Equal("answer", inputs[^1].CallPurpose);
+        }
+        else
+        {
+            Assert.Single(inputs);
+        }
+        var response = recorder.Response();
+        Assert.Equal(expectedCredits, (double?)response["total_credits"]);
+        Assert.Equal(0.5, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)response["total_cost_source"]);
+        var breakdown = Assert.Single(response["usage_breakdown"]!.AsArray());
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        foreach (var entry in new[] { breakdown!, call })
+        {
+            Assert.Equal(expectedCredits, (double?)entry["credits"]);
+            Assert.Equal(0.5, (double?)entry["cost_usd"]);
+            Assert.Equal("reported", (string?)entry["cost_source"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, null, 50.0)]
+    [InlineData(0.0, null, 0.0)]
+    [InlineData(null, "throw", null)]
+    [InlineData(null, "negative", null)]
+    public void DefaultPricing_TwinArrivingDuringSpanHookRepricesMergedInput(double? explicitCredits, string? failure, double? expectedCredits)
+    {
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            Integration = "openai",
+            InputTokens = 100,
+            OutputTokens = 20,
+            ReasoningTokens = 5,
+            CachedInputTokens = 2,
+            CacheWriteTokens = 3,
+            ServiceTier = "priority",
+            Credits = explicitCredits,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var span = wrapper with
+        {
+            Model = "m-2025-01-01",
+            Integration = "tracing",
+            InputTokens = 10,
+            ServiceTier = "flex",
+            CostUsd = 0.5,
+            Credits = null,
+            CallPurpose = "answer",
+        };
+        Interaction? interaction = null;
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                inputs.Add(input);
+                if (inputs.Count == 1) interaction!.RecordCall(wrapper);
+                if (input.InputTokens == 100 && failure == "throw") throw new InvalidOperationException("credits failed");
+                if (input.InputTokens == 100 && failure == "negative") return -1;
+                return input.InputTokens * (decimal)(input.CostUsd ?? 0);
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(span);
+        interaction.End();
+
+        if (explicitCredits is null)
+        {
+            Assert.Equal(2, inputs.Count);
+            Assert.Equal(new CreditsInput
+            {
+                Provider = "openai",
+                Model = "m",
+                InputTokens = 100,
+                OutputTokens = 20,
+                ReasoningTokens = 5,
+                CachedInputTokens = 2,
+                CacheWriteTokens = 3,
+                ServiceTier = "flex",
+                CostUsd = 0.5,
+                CostSource = "reported",
+                CallPurpose = "answer",
+            }, inputs[^1]);
+        }
+        else
+        {
+            Assert.Single(inputs);
+        }
+        var response = recorder.Response();
+        var breakdown = Assert.Single(response["usage_breakdown"]!.AsArray());
+        Assert.Equal(expectedCredits, (double?)response["total_credits"]);
+        Assert.Equal(expectedCredits, (double?)breakdown!["credits"]);
+        Assert.Equal(0.5, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)breakdown["cost_source"]);
+    }
+
+    [Fact]
+    public void DefaultPricing_ThrowingOnWrapperUsageDropsSpanCredits()
+    {
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            Integration = "openai",
+            InputTokens = 100,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.OnError = (error, info) => reported.Add((error, info));
+            options.Credits = input =>
+            {
+                inputs.Add(input);
+                if (input.InputTokens == 100) throw new InvalidOperationException("credits failed");
+                return input.InputTokens;
+            };
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(wrapper with { Integration = "tracing", InputTokens = 10, CostUsd = 3 });
+        interaction.RecordCall(wrapper);
+        interaction.End();
+
+        Assert.Equal([10L, 100L], inputs.Select(input => input.InputTokens));
+        Assert.Equal(3, inputs[^1].CostUsd);
+        Assert.Equal(ErrorKind.UserCallback, Assert.Single(reported).Info.Kind);
+        var response = recorder.Response();
+        Assert.Null(response["total_credits"]);
+        Assert.Equal(3, (double?)response["total_cost_usd"]);
+        var breakdown = Assert.Single(response["usage_breakdown"]!.AsArray());
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        foreach (var entry in new[] { breakdown!, call })
+        {
+            Assert.Null(entry["credits"]);
+            Assert.Equal(3, (double?)entry["cost_usd"]);
+            Assert.Equal("reported", (string?)entry["cost_source"]);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, 7.0, 0)]
+    [InlineData(false, false, 7.0, 0)]
+    [InlineData(true, true, 7.0, 0)]
+    [InlineData(false, true, 7.0, 7)]
+    [InlineData(true, true, null, 0)]
+    [InlineData(false, true, null, 0)]
+    public void TwinPricing_ExplicitPrecedenceIncludesZeroAndFailedCalls(bool spanFirst, bool failed, double? spanCredits, double expected)
+    {
+        var recorder = Captured.Configure(options => options.EmitLlmCalls = true);
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall
+        {
+            Model = "m",
+            ResponseId = "explicit",
+            Integration = "tracing",
+            InputTokens = 10,
+            CostUsd = 0.50,
+            Credits = spanCredits,
+            ErrorType = failed ? "provider_error" : null,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var wrapper = span with { Integration = "openai", InputTokens = 100, CostUsd = null, Credits = 0 };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(expected, (double?)response["total_credits"]);
+        Assert.Equal(0.50, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)response["total_cost_source"]);
+    }
+
+    [Fact]
+    public async Task TwinPricing_EndDoesNotWaitForAStreamReportsMergedHook()
+    {
+        var timeout = TimeSpan.FromSeconds(3);
+        var cancellation = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var recorder = Captured.Configure(options => options.Credits = input =>
+        {
+            if (input.InputTokens == 100)
+            {
+                entered.SetResult();
+                release.Wait(timeout + timeout, cancellation);
+            }
+            return input.InputTokens;
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var span = new LlmCall { Model = "m", ResponseId = "stream", Integration = "tracing", InputTokens = 10, CostUsd = 0.50 };
+        interaction.RecordCall(span);
+        var streamReport = Task.Run(() =>
+        {
+            using var report = interaction.BeginReport();
+            interaction.RecordCall(span with { Integration = "openai", InputTokens = 100, CostUsd = null });
+        }, cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(timeout, cancellation);
+            await Task.Run(() => interaction.End(), cancellation).WaitAsync(timeout, cancellation);
+        }
+        finally
+        {
+            release.Set();
+            await streamReport.WaitAsync(timeout, cancellation);
+        }
+        var response = recorder.Response();
+        Assert.Equal(1, (long?)response["llm_call_count"]);
+        Assert.Equal(0.50, (double?)response["total_cost_usd"]);
+        Assert.Null(response["total_credits"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DefaultPricing_TwinRetryAndByokEnrichmentShareAttemptLimit(bool spanUsageUnknown)
+    {
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            Integration = "openai",
+            InputTokens = 100,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var span = wrapper with { Integration = "tracing", InputTokens = 10, CostUsd = 3, UsageUnknown = spanUsageUnknown };
+        Interaction? interaction = null;
+        var inputs = new List<CreditsInput>();
+        var wrapperAttempts = 0;
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.OnError = (error, info) => reported.Add((error, info));
+            options.Credits = input =>
+            {
+                inputs.Add(input);
+                if (input.InputTokens == 100)
+                {
+                    switch (++wrapperAttempts)
+                    {
+                        case 1: interaction!.RecordCall(span); break;
+                        case 2: interaction!.RecordCall(span with { Byok = true }); break;
+                        case 3: interaction!.RecordCall(span with { Byok = false }); break;
+                    }
+                }
+                return input.InputTokens;
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(wrapper);
+        interaction.End();
+
+        Assert.Equal(3, wrapperAttempts);
+        Assert.Equal(3, inputs.Count);
+        Assert.Equal(100, inputs[^1].InputTokens);
+        Assert.Equal(3, inputs[^1].CostUsd);
+        Assert.True(inputs[^1].Byok);
+        Assert.Equal(ErrorKind.CreditsUnstable, Assert.Single(reported).Info.Kind);
+        var response = recorder.Response();
+        Assert.Null(response["total_credits"]);
+        Assert.Equal(3, (double?)response["total_cost_usd"]);
+        Assert.Null(Assert.Single(response["usage_breakdown"]!.AsArray())!["credits"]);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.False((bool?)call["byok"]);
+        Assert.Null(call["credits"]);
+    }
+
+    [Fact]
+    public void DefaultPricing_FailedAndFoldedCallsKeepTheRightSource()
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var recorder = Captured.Configure(o =>
+        {
+            o.EmitLlmCalls = true;
+            o.Limits = new Limits { MaxCallsPerInteraction = 1 };
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new() { Provider = "openai", Model = "failed", ErrorType = "api_error" });
+        interaction.RecordCall(new() { Provider = "openai", Model = "m", ErrorType = "api_error", InputTokens = 1000, CostUsd = 0.5 });
+        interaction.RecordCall(new() { Provider = "openai", Model = "m", ErrorType = "api_error", InputTokens = 1000 });
+        interaction.RecordCall(new() { Provider = "openai", Model = "m", InputTokens = 1000 });
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(0.502, (double?)response["total_cost_usd"]);
+        Assert.Equal("default", (string?)response["total_cost_source"]);
+        var entries = response["usage_breakdown"]!.AsArray();
+        Assert.Null(entries.Single(entry => (string?)entry!["model"] == "failed")!["cost_source"]);
+        Assert.Equal("default", (string?)entries.Single(entry => (string?)entry!["model"] == "m")!["cost_source"]);
+    }
+
+    [Fact]
+    public void DefaultPricing_EmbedsTableAndCanRestoreItAfterAnOverride()
+    {
+        using var stream = typeof(PriceRegistry).Assembly.GetManifestResourceStream("model-prices-v1.json");
+        Assert.NotNull(stream);
+        using var document = JsonDocument.Parse(stream);
+        var entry = document.RootElement.GetProperty("prices")[0];
+        var provider = entry.GetProperty("provider").GetString();
+        var model = entry.GetProperty("model").GetString();
+        SetDefaults("[]");
+        Assert.Null(PriceRegistry.Lookup(provider, model));
+        PriceRegistry.SetDefaultPrices();
+        Assert.Equal(CostSource.Default, PriceRegistry.Lookup(provider, model)?.Source);
+    }
+
+    [Fact]
+    public void DefaultPricing_TotalsHandleManyPricedGroups()
+    {
+        var calls = new RecordedCall[150_000];
+        Array.Fill(calls, new RecordedCall { CostUsd = 1, CostSource = CostSource.Reported });
+        calls[^2] = new RecordedCall { CostUsd = 1, CostSource = CostSource.Registered };
+        Assert.Equal((150_000m, CostSource.Registered), Totals.Priced(calls));
+        calls[^1] = new RecordedCall { CostUsd = 1, CostSource = CostSource.Default };
+        Assert.Equal((150_000m, CostSource.Default), Totals.Priced(calls));
+    }
+
+    private static void SetDefaults(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        PriceRegistry.SetDefaultPrices(document.RootElement);
+    }
+
+    [Fact]
     public void Pricing_VersionSuffixAndBedrockProfile()
     {
         RudderStackAI.RegisterPrice("claude-x", new ModelPrice(3, 15));
@@ -385,37 +911,45 @@ public sealed class PricingTests : IDisposable
     public void Credits_StableHook_PricedOnce()
     {
         var calls = 0;
-        var credits = CreditsRunner.Price(
-            input =>
+        var recorder = Captured.Configure(options =>
+            options.Credits = input =>
             {
                 calls++;
                 return input.InputTokens / 100m;
-            },
-            () => (new CreditsInput { Model = "m", InputTokens = 250 }, 7),
-            () => 7);
+            });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new LlmCall { Model = "m", InputTokens = 250 });
+        interaction.End();
 
-        Assert.Equal(2.5m, credits);
+        Assert.Equal(2.5, (double?)recorder.Response()["total_credits"]);
         Assert.Equal(1, calls);
     }
 
     [Fact]
     public void Credits_ThreeAttemptsThenUnstable()
     {
-        RudderStackAI.Configure(o => o.OnError = (e, info) => reported.Add((e, info)));
-        var revision = 0;
+        var call = new LlmCall { Model = "m", InputTokens = 10, ResponseId = "unstable" };
+        Interaction? interaction = null;
         var calls = 0;
-        // Each attempt, a re-entrant enrichment changes the pricing basis while the hook runs.
-        var credits = CreditsRunner.Price(
-            _ =>
+        var enrich = false;
+        var recorder = Captured.Configure(options =>
+        {
+            options.OnError = (error, info) => reported.Add((error, info));
+            options.Credits = _ =>
             {
+                if (!enrich) return 10;
                 calls++;
-                revision++;
+                interaction!.RecordCall(call with { Byok = calls % 2 == 0 });
                 return 1m;
-            },
-            () => (new CreditsInput { Model = "m" }, revision),
-            () => revision);
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(call);
+        enrich = true;
+        interaction.RecordCall(call with { Byok = true });
+        interaction.End();
 
-        Assert.Null(credits);
+        Assert.Null(recorder.Response()["total_credits"]);
         Assert.Equal(CreditsRunner.MaxAttempts, calls);
         var (error, info) = Assert.Single(reported);
         Assert.Equal(ErrorKind.CreditsUnstable, info.Kind);
@@ -426,20 +960,27 @@ public sealed class PricingTests : IDisposable
     [Fact]
     public void Credits_BasisSettlesOnSecondAttempt()
     {
-        var revision = 0;
-        var seen = new List<long>();
-        var credits = CreditsRunner.Price(
-            input =>
+        var call = new LlmCall { Model = "m", InputTokens = 10, ResponseId = "settled" };
+        Interaction? interaction = null;
+        var seen = new List<bool?>();
+        var enrich = false;
+        var recorder = Captured.Configure(options =>
+            options.Credits = input =>
             {
-                seen.Add(input.InputTokens);
-                if (revision == 0) revision = 1;
-                return input.InputTokens;
-            },
-            () => (new CreditsInput { Model = "m", InputTokens = revision == 0 ? 10 : 20 }, revision),
-            () => revision);
+                if (!enrich) return 10;
+                seen.Add(input.Byok);
+                if (input.Byok is true) return 20;
+                interaction!.RecordCall(call with { Byok = true });
+                return 10;
+            });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(call);
+        enrich = true;
+        interaction.RecordCall(call with { CallPurpose = "answer" });
+        interaction.End();
 
-        Assert.Equal(20m, credits);
-        Assert.Equal([10L, 20L], seen);
+        Assert.Equal(20, (double?)recorder.Response()["total_credits"]);
+        Assert.Equal([null, true], seen);
     }
 
     [Fact]
@@ -448,16 +989,39 @@ public sealed class PricingTests : IDisposable
         RudderStackAI.Configure(o => o.OnError = (e, info) => reported.Add((e, info)));
         var boom = new InvalidOperationException("boom");
 
-        Assert.Null(CreditsRunner.Price(_ => throw boom, () => (new CreditsInput(), 0), () => 0));
+        Assert.Equal((null, true), CreditsRunner.Invoke(_ => throw boom, new CreditsInput()));
         Assert.Same(boom, reported[0].Error);
         Assert.Equal(ErrorKind.UserCallback, reported[0].Info.Kind);
 
         ErrorReporter.Rearm();
-        Assert.Null(CreditsRunner.Price(_ => -1m, () => (new CreditsInput(), 0), () => 0));
+        Assert.Equal((null, true), CreditsRunner.Invoke(_ => -1m, new CreditsInput()));
         Assert.Equal(ErrorKind.UserCallback, reported[1].Info.Kind);
 
-        Assert.Null(CreditsRunner.Price(_ => null, () => (new CreditsInput(), 0), () => 0));
+        Assert.Equal((null, false), CreditsRunner.Invoke(_ => null, new CreditsInput()));
         Assert.Equal(2, reported.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Credits_FailingHookDoesNotRetryAfterAnEnrichment(bool throws)
+    {
+        var call = new LlmCall { Model = "m", ResponseId = "repeat", InputTokens = 10 };
+        Interaction? interaction = null;
+        var attempts = 0;
+        var recorder = Captured.Configure(options => options.Credits = _ =>
+        {
+            if (++attempts == 1) return 10;
+            interaction!.RecordCall(call with { Byok = true });
+            return throws ? throw new InvalidOperationException("credits") : -1;
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(call);
+        interaction.RecordCall(call with { CallPurpose = "answer" });
+        interaction.End();
+
+        Assert.Equal(2, attempts);
+        Assert.Null(recorder.Response()["total_credits"]);
     }
 
     private static double? Cost(string? provider, string? model, long input, long output = 0) =>

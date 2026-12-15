@@ -91,7 +91,11 @@ internal static class TrackEvents
         }
         Put(labels, "classifier_model", Pick(o.ClassifierModel, null));
         if (NonNegative(o.ClassifierDurationMs, "classifier_duration_ms") is { } duration) labels["classifier_duration_ms"] = (long)Math.Round(duration, MidpointRounding.AwayFromZero);
-        if (NonNegative(o.ClassifierCostUsd, "classifier_cost_usd") is { } cost) labels["classifier_cost_usd"] = cost;
+        if (NonNegative(o.ClassifierCostUsd, "classifier_cost_usd") is { } cost)
+        {
+            labels["classifier_cost_usd"] = cost;
+            labels["classifier_cost_source"] = CostSource.Reported.Wire();
+        }
         var p = Envelope(o.InteractionId, conversationId, o.Feature, o.Surface, o.AccountId, o.OnBehalfOf, o.AgentVersion, o.Variant, o.Trigger, ctx);
         Merge(p, labels);
         Send("ai_interaction_classified", p, o.UserId, o.AnonymousId, o.Analytics, o.Context, ctx);

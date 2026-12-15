@@ -4,9 +4,9 @@ using System.Text.Json;
 namespace RudderStack.AI;
 
 /// <summary>The cost of a call in USD and, separately, its server-tool fees (null when none or one kind had no fee).</summary>
-internal readonly record struct CallCost(decimal CostUsd, decimal? ServerToolCostUsd);
+internal readonly record struct CallCost(decimal CostUsd, decimal? ServerToolCostUsd, CostSource Source);
 
-/// <summary>Prices calls from the registered prices (Node <c>pricing.ts</c> <c>priceCall</c>), in <see langword="decimal"/>.</summary>
+/// <summary>Prices calls from the registered or default prices (Node <c>pricing.ts</c> <c>priceCall</c>), in <see langword="decimal"/>.</summary>
 internal static class CostCalculator
 {
     private const decimal TokensPerUnit = 1_000_000m;
@@ -27,7 +27,8 @@ internal static class CostCalculator
         string? serviceTier,
         IReadOnlyDictionary<string, int>? serverToolCalls)
     {
-        if (PriceRegistry.Lookup(provider, model) is not { } price) return null;
+        if (PriceRegistry.Lookup(provider, model) is not { } match) return null;
+        var (price, source) = match;
         try
         {
             var rates = price.LongContext is { } longContext && inputTokens > price.LongContextThreshold ? longContext : price.Rates;
@@ -47,7 +48,7 @@ internal static class CostCalculator
             {
                 fees = used.Sum(c => c.Value * serverTools[c.Key]);
             }
-            return new CallCost(Round8((tokens * multiplier) + (fees ?? 0)), fees is { } f ? Round8(f) : null);
+            return new CallCost(Round8((tokens * multiplier) + (fees ?? 0)), fees is { } f ? Round8(f) : null, source);
         }
         catch (OverflowException)
         {
@@ -60,10 +61,12 @@ internal static class CostCalculator
     /// <see cref="RudderStackAI.EstimateCost(CostInput)"/>: negative counts are 0, 1-hour writes at most the cache
     /// writes, and the service tier is normalised for the call's provider.
     /// </summary>
-    internal static double? Estimate(CostInput input)
+    internal static double? Estimate(CostInput input) => Price(input) is { } cost ? (double)cost.CostUsd : null;
+
+    internal static CallCost? Price(CostInput input)
     {
         var cacheWrite = Math.Max(input.CacheWriteTokens, 0);
-        var cost = Price(
+        return Price(
             input.Provider,
             input.Model,
             Math.Max(input.InputTokens, 0),
@@ -73,11 +76,10 @@ internal static class CostCalculator
             Math.Min(Math.Max(input.CacheWrite1hTokens, 0), cacheWrite),
             ProviderNormalization.NormalizeServiceTier(input.ServiceTier, input.Provider),
             input.ServerToolCalls);
-        return cost is { } c ? (double)c.CostUsd : null;
     }
 
     /// <summary>
-    /// A cost a provider or gateway reported, which wins over registered prices: a number or a decimal string
+    /// A cost a provider or gateway reported, which wins over any estimate: a number or a decimal string
     /// (<c>"0.0012"</c>, <c>"1.2e-05"</c>). Anything else (null, blank, negative, not finite) is no cost.
     /// </summary>
     internal static double? ReportedCost(object? value)

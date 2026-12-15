@@ -42,6 +42,7 @@ public sealed partial class Interaction
     // Guards the state below. Events are built under it; Emitter and every user callback run after it is released.
     private readonly object gate = new();
     private readonly CallAccounting calls = new();
+    private readonly Dictionary<RecordedCall, (LlmCall Input, ReportScope? Report)> pendingCallPricing = [];
     private readonly ToolEventRules tools = new();
     private readonly Queue<Draft> outbox = new();
     private readonly InteractionInfo info;
@@ -380,10 +381,7 @@ public sealed partial class Interaction
         if (call is null) return false;
         try
         {
-            var admitted = RecordCallCore(call);
-            // A rejected duplicate must not replace the turn the classifier and evaluator will see.
-            if (admitted) KeepText(call);
-            return admitted;
+            return RecordCallCore(call);
         }
         catch (Exception ex)
         {
@@ -458,7 +456,8 @@ public sealed partial class Interaction
 
     /// <summary>
     /// Ends the answer and sends its <c>ai_response_received</c>. A <c>paused</c> end sends this segment and keeps the
-    /// interaction open; a final end is idempotent. Waits at most 5 s for a stream report in flight on another thread.
+    /// interaction open; a final end is idempotent. Waits at most 5 s for a stream report in flight on another thread,
+    /// but does not wait for pricing.
     /// If another thread is sending this interaction's events, that thread sends these too and runs their callbacks
     /// (<see cref="ToolEventRule"/> <c>When</c>/<c>Properties</c>, the redact hook); <see cref="RudderStackAI.FlushAsync"/> waits for it.
     /// </summary>
@@ -556,18 +555,20 @@ public sealed partial class Interaction
         var usageKnown = !input.UsageUnknown;
         var reported = CostCalculator.ReportedCost(input.CostUsd);
         var cost = reported is { } rc ? InteractionState.Money(rc) : null;
+        CostSource? costSource = cost is not null ? CostSource.Reported : null;
         decimal? serverFee = null;
         // Failed calls keep reported amounts, but never estimates from usage.
         if (input.ErrorType is null && cost is null && usageKnown)
         {
             var priced = CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens, serviceTier, serverTools);
             cost = priced?.CostUsd;
+            costSource = priced?.Source;
             serverFee = priced?.ServerToolCostUsd;
         }
         var callCount = Math.Max(input.CallCount, 1);
         var agentName = InteractionState.NonEmpty(input.AgentName);
         var timed = input.StartedAt is not null;
-        // Credits, the merged metadata and the content are filled in below.
+        var explicitCredits = CreditsOf(input.Credits);
         var recorded = new RecordedCall
         {
             Provider = provider,
@@ -587,7 +588,10 @@ public sealed partial class Interaction
             ServerToolCallCount = serverTools.Values.Aggregate(0L, (a, n) => Totals.Add(a, n)),
             ServerToolCostUsd = serverFee,
             CostUsd = cost,
+            CostSource = costSource,
             CostExplicit = reported is not null,
+            Credits = explicitCredits,
+            CreditsExplicit = explicitCredits is not null,
             AgentName = agentName,
             CallPurpose = InteractionState.NonEmpty(input.CallPurpose),
             FallbackUsed = input.FallbackUsed,
@@ -607,195 +611,171 @@ public sealed partial class Interaction
             SpanId = input.SpanId,
             Span = input.Span,
         };
-        RecordedCall? retained;
-        CallJoin join;
-        bool suppressed;
+        var hook = options.Credits;
+        RecordedCall? repeat = null;
+        var repeatMatched = false;
+        var price = false;
+        var waitForPricing = false;
+        var capped = false;
+        var provisionalPricing = false;
+        var report = Ambient.Report.Value;
         lock (gate)
         {
-            if (Untracked) return false;
-            if (ended)
-            {
-                DebugLog.Write("call reported after the interaction ended");
-                return false;
-            }
+            if (Untracked || ended) return false;
             settled = true;
-            var (match, counted) = calls.Match(responseKey, recorded, agentName);
-            // Counted by an earlier segment, or a repeat that adds nothing.
+            var (match, counted) = MatchReport(responseKey, recorded, agentName);
             if (counted && (match is null || (!CallAccounting.IsTwin(match, fromSpan) && !CallAccounting.Enriches(match, recorded))))
             {
                 match?.AgentName ??= agentName;
                 return false;
             }
-            retained = match;
-            join = CallAccounting.Join(retained, recorded, CreditsOf(input.Credits));
-            suppressed = retained?.PricingActive == true;
-            if (join.Repeat)
+            if (match is not null && CallAccounting.IsTwin(match, fromSpan))
             {
-                // Published before user code runs, so a nested repeat prices all the metadata.
-                retained!.AgentName ??= recorded.AgentName;
-                retained.CallPurpose ??= recorded.CallPurpose;
-                retained.FallbackUsed = recorded.FallbackUsed;
-                retained.Byok = recorded.Byok;
-                retained.Revision++;
+                if (hook is not null && (!counted || calls.Calls.Contains(match)))
+                {
+                    var merged = match.Clone();
+                    CallAccounting.MergeInto(merged, recorded);
+                    waitForPricing = CanPrice(merged);
+                }
             }
+            else if (match is not null)
+            {
+                repeat = match;
+                repeatMatched = match.Matched;
+                match.AgentName ??= recorded.AgentName;
+                match.CallPurpose ??= recorded.CallPurpose;
+                match.FallbackUsed = recorded.FallbackUsed ?? match.FallbackUsed;
+                match.Byok = recorded.Byok ?? match.Byok;
+                match.Revision++;
+                if (match.ErrorType == "cancelled") recorded.Credits = null;
+                if (match.ErrorType is not null && match.CreditsExplicit) recorded.Credits ??= match.Credits;
+                recorded.CreditsExplicit = recorded.Credits is not null;
+                price = hook is not null && !match.PricingActive && !recorded.CreditsExplicit && CanPrice(match);
+                if (price)
+                {
+                    match.PricingActive = true;
+                    match.Credits = null;
+                }
+            }
+            else if (hook is not null && CanPrice(recorded))
+            {
+                price = true;
+                provisionalPricing = true;
+                pendingCallPricing.Add(recorded, (input, report));
+            }
+            waitForPricing |= price;
+            if (waitForPricing) pricingInFlight++;
         }
 
-        var credits = join.Credits;
-        var hook = join.RunHook && !suppressed ? options.Credits : null;
-
-        // Pricing is in flight until the call is admitted: a pause from another thread waits for it (and the call joins its segment).
-        var pricing = hook is not null;
-        if (pricing)
-        {
-            lock (gate) pricingInFlight++;
-        }
         try
         {
-            if (hook is not null)
-            {
-                var pricedCalls = join.Repeat ? retained!.CallCount : Math.Max(callCount, retained?.CallCount ?? 1);
-                var snapshot = retained;
-                var attempt = 0;
-                // What an attempt prices: a retry moves past the merged basis once a nested report changed the call.
-                var useOwn = join.ReplacesTwin || snapshot is null;
-                using (CallbackGuard.Enter(this))
-                {
-                    try
-                    {
-                        credits = CreditsRunner.Price(
-                            hook,
-                            () =>
-                            {
-                                lock (gate)
-                                {
-                                    var meta = recorded;
-                                    if (attempt++ > 0 && snapshot is not null)
-                                    {
-                                        useOwn = join.ReplacesTwin && !snapshot.Matched;
-                                        var earlier = useOwn ? recorded : snapshot;
-                                        pricedCalls = join.Repeat ? earlier.CallCount : Math.Max(Math.Max(earlier.CallCount, callCount), snapshot.CallCount);
-                                        meta = new RecordedCall
-                                        {
-                                            AgentName = snapshot.AgentName ?? recorded.AgentName,
-                                            CallPurpose = snapshot.CallPurpose ?? recorded.CallPurpose,
-                                            FallbackUsed = snapshot.FallbackUsed ?? recorded.FallbackUsed,
-                                            Byok = snapshot.Byok ?? recorded.Byok,
-                                        };
-                                    }
-                                    if (snapshot is not null)
-                                    {
-                                        snapshot.PricingActive = true;
-                                        if (join.Repeat) snapshot.Credits = null;
-                                    }
-                                    return (CreditsInputOf(useOwn ? recorded : snapshot!, pricedCalls, meta), snapshot?.Revision ?? 0);
-                                }
-                            },
-                            () =>
-                            {
-                                lock (gate)
-                                {
-                                    snapshot?.PricingActive = false;
-                                    return snapshot?.Revision ?? 0;
-                                }
-                            });
-                    }
-                    finally
-                    {
-                        if (snapshot is not null)
-                        {
-                            lock (gate) snapshot.PricingActive = false;
-                        }
-                    }
-                }
-            }
-            recorded.Credits = credits;
-            recorded.CreditsExplicit = join.CreditsExplicit;
+            var credits = price ? PriceCall(hook!, repeat ?? recorded, repeatMatched, publish: false) : recorded.Credits;
+            var (content, captureReport) = CaptureCall(input);
 
-            // Captured and masked outside the lock: app serializers and the redact hook are user code.
-            CaptureReport? report = null;
-            if (options.EmitLlmCalls && Capture.LlmCalls && (input.InputMessages is not null || input.OutputText is not null || input.OutputToolCalls is not null))
-            {
-                report = new CaptureReport();
-                try
-                {
-                    using (CallbackGuard.Enter(this)) recorded.Content = EventBuilder.MaskContent(CallContent.Capture(input.InputMessages, input.OutputText, input.OutputToolCalls, report));
-                }
-                catch (Exception ex)
-                {
-                    ErrorReporter.Report(ErrorKind.Internal, "call content", ex);
-                }
-            }
-
-            var capped = false;
+            RecordedCall? mergedPricing = null;
+            bool accepted;
             lock (gate)
             {
+                if (pendingCallPricing.Remove(recorded)) provisionalPricing = false;
                 if (ended) return false;
+                if (recorded.Matched) return !fromSpan;
+                recorded.Credits = credits;
+                recorded.Content = content;
+                recorded.CaptureReport = captureReport;
+                var (match, counted) = MatchReport(responseKey, recorded, agentName);
+                if (counted && match is null) return false;
+                var twin = match is not null && CallAccounting.IsTwin(match, fromSpan);
                 integration ??= input.Integration;
                 var recordedWhilePaused = pausedAt is not null;
                 Resume();
-                // The last successful span call is the answer when end gets no text; not while a pause is delivering.
                 if (pausedAt is null && string.IsNullOrEmpty(input.ErrorType) && fromSpan && Capture.AnswerText)
                 {
                     spanResponseText = input.OutputText;
                     spanResponseSource = recorded;
                 }
-                // Matched again: the credits hook may have recorded (or matched) a twin meanwhile.
-                var (match, counted) = calls.Match(responseKey, recorded, agentName);
-                if (counted && match is null) return false;
-                // Only new calls and twins contribute timing; repeats can enrich metadata only.
-                // A call recorded while paused belongs to the delivered segment, not the resumed one.
-                // The token stays with the call until the answer is built: a twin can still change the call's outcome.
-                // One before the segment start is not the answer's, and kept it would hide a twin's valid one.
-                // Nor is one before the call's own start, which is clamped when the call ends first.
-                if (!recordedWhilePaused && (match is null || CallAccounting.IsTwin(match, fromSpan)) &&
-                    recorded.TimeToFirstTokenMs is not null && input.ErrorType is null && input.FirstTokenAt >= segmentStart &&
-                    input.FirstTokenAt >= input.StartedAt)
+                if (!recordedWhilePaused && (match is null || twin)) SetCallFirstToken(recorded, input);
+
+                accepted = match is null || (twin && !fromSpan);
+                if (twin)
                 {
-                    recorded.AnswerFirstTokenAt = input.FirstTokenAt;
+                    var kept = match!;
+                    var provisional = pendingCallPricing.Remove(kept, out var earlier);
+                    if (provisional)
+                    {
+                        earlier.Report?.ChangePricing(this, 1);
+                        if (!recordedWhilePaused) SetCallFirstToken(kept, earlier.Input);
+                        CallAccounting.MergeInto(kept, recorded);
+                    }
+                    else
+                    {
+                        var named = string.IsNullOrEmpty(kept.AgentName);
+                        calls.MergeTwin(kept, recorded);
+                        if (named && !string.IsNullOrEmpty(kept.AgentName)) tools.RestampCall(kept, calls.Calls, calls.AllCalls);
+                    }
+                    kept.Revision++;
+                    if (ReferenceEquals(spanResponseSource, recorded)) spanResponseSource = kept;
+                    kept.AnswerText = recorded.AnswerText ?? kept.AnswerText;
+                    kept.CaptureReport ??= recorded.CaptureReport;
+                    var retained = provisional ? calls.Calls.Count < options.Limits.MaxCallsPerInteraction : calls.Calls.Contains(kept);
+                    kept.PricingActive = hook is not null && (provisional || retained) && CanPrice(kept);
+                    if (kept.PricingActive)
+                    {
+                        if (!waitForPricing) pricingInFlight++;
+                        waitForPricing = true;
+                        mergedPricing = kept;
+                        report?.ChangePricing(this, 1);
+                    }
+                    if (provisional)
+                    {
+                        AdmitCall(kept, ResponseKeyOf(kept), options, out capped);
+                        if (pausedAt is null && kept.FromSpan && string.IsNullOrEmpty(earlier.Input.ErrorType) && Capture.AnswerText)
+                        {
+                            spanResponseText = earlier.Input.OutputText;
+                            spanResponseSource = kept;
+                        }
+                        KeepText(earlier.Input);
+                    }
+                    else if (!retained && kept.ErrorType is null && kept.AnswerFirstTokenAt is { } late)
+                    {
+                        MarkFirstToken(late);
+                    }
                 }
-                if (match is not null && CallAccounting.IsTwin(match, fromSpan))
-                {
-                    MergeTwin(match, recorded);
-                    // A folded call is not read again: its first token marks the answer now.
-                    if (match.ErrorType is null && match.AnswerFirstTokenAt is { } late && !calls.Calls.Contains(match)) MarkFirstToken(late);
-                    EmitReadyCalls();
-                    return !fromSpan;
-                }
-                if (match is not null)
+                else if (match is not null)
                 {
                     var named = string.IsNullOrEmpty(match.AgentName);
-                    CallAccounting.Enrich(match, recorded, join.Repeat, hook is not null);
+                    if (!match.PricingActive || recorded.CreditsExplicit)
+                        CallAccounting.Enrich(match, recorded, repeat == match, price);
                     if (named && !string.IsNullOrEmpty(match.AgentName)) tools.RestampCall(match, calls.Calls, calls.AllCalls);
-                    if (pausedAt is null) EmitReadyCalls();
-                    return false;
                 }
-                recorded.ReportSequence = calls.Reports + 1;
-                tools.Writes++;
-                tools.StampCall(recorded);
-                var admitted = calls.Admit(recorded, responseKey, options.Limits.MaxCallsPerInteraction);
-                // A folded call is not read again: its first token marks the answer now.
-                if (!admitted && recorded.AnswerFirstTokenAt is { } folded) MarkFirstToken(folded);
-                if (!admitted && !calls.CapReported)
+                else
                 {
-                    calls.CapReported = true;
-                    capped = true;
+                    AdmitCall(recorded, responseKey, options, out capped);
                 }
-                if (options.EmitLlmCalls)
+                if (accepted) KeepText(input);
+                if (pausedAt is null) EmitReadyCalls();
+            }
+
+            if (mergedPricing is not null)
+            {
+                try
                 {
-                    recorded.CallEventPending = true;
-                    if (!admitted) calls.PendOverflowEvent(recorded);
-                    recorded.CaptureReport = report;
-                    EmitReadyCalls();
+                    PriceCall(hook!, mergedPricing, matched: true, publish: true);
+                }
+                finally
+                {
+                    lock (gate) report?.ChangePricing(this, -1);
                 }
             }
             if (capped) ReportCap();
-            return true;
+            return accepted;
         }
         finally
         {
-            if (pricing)
+            lock (gate)
             {
-                lock (gate)
+                pendingCallPricing.Remove(recorded);
+                if (provisionalPricing && recorded.Matched) report?.ChangePricing(this, -1);
+                if (waitForPricing)
                 {
                     pricingInFlight--;
                     Monitor.PulseAll(gate);
@@ -804,33 +784,125 @@ public sealed partial class Interaction
         }
     }
 
-    // Folds a twin report in; one that names the agent of an agentless call moves that call's place in the wait order.
-    private void MergeTwin(RecordedCall kept, RecordedCall later)
+    private static string? ResponseKeyOf(RecordedCall call) =>
+        call.ResponseId is { } id ? CallAccounting.ResponseKey(call.Provider, id) : null;
+
+    private (RecordedCall? Call, bool Counted) MatchReport(string? key, RecordedCall report, string? agent)
     {
-        var named = string.IsNullOrEmpty(kept.AgentName);
-        calls.MergeTwin(kept, later);
-        if (ReferenceEquals(spanResponseSource, later)) spanResponseSource = kept;
-        kept.AnswerText = later.AnswerText ?? kept.AnswerText;
-        if (named && !string.IsNullOrEmpty(kept.AgentName)) tools.RestampCall(kept, calls.Calls, calls.AllCalls);
+        var (match, counted) = calls.Match(key, report, agent);
+        return counted || match is not null ? (match, counted) : (CallAccounting.PendingTwin(pendingCallPricing.Keys, report), false);
     }
 
-    // The credits hook's input: the basis call's usage with the report's merged metadata.
-    private static CreditsInput CreditsInputOf(RecordedCall b, int callCount, RecordedCall meta) => new()
+    private static bool CanPrice(RecordedCall call) => !call.CreditsExplicit && call.ErrorType is null && call.UsageKnown;
+
+    private decimal? PriceCall(CreditsFunc hook, RecordedCall call, bool matched, bool publish)
     {
-        Provider = b.Provider,
-        Model = b.RawModel ?? b.Model,
-        InputTokens = b.InputTokens,
-        OutputTokens = b.OutputTokens,
-        ReasoningTokens = b.ReasoningTokens,
-        CachedInputTokens = b.CachedInputTokens,
-        CacheWriteTokens = b.CacheWriteTokens,
-        ServiceTier = b.ServiceTier,
-        CostUsd = b.CostUsd is { } c ? (double)c : null,
-        CallCount = callCount,
-        AgentName = meta.AgentName,
-        CallPurpose = meta.CallPurpose,
-        FallbackUsed = meta.FallbackUsed,
-        Byok = meta.Byok,
+        var max = CreditsRunner.MaxAttempts;
+        for (var attempt = 0; ; attempt++)
+        {
+            CreditsInput basis;
+            long revision;
+            lock (gate)
+            {
+                if (ended || call.Matched != matched) return null;
+                if (call.CreditsExplicit)
+                {
+                    FinishPricing(call, null, publish);
+                    return null;
+                }
+                if ((matched ? call.PricingAttempts : attempt) >= max)
+                {
+                    FinishPricing(call, null, publish);
+                    break;
+                }
+                call.PricingAttempts++;
+                basis = CreditsInputOf(call);
+                revision = call.Revision;
+            }
+            (decimal? Credits, bool Failed) result;
+            using (CallbackGuard.Enter(this)) result = CreditsRunner.Invoke(hook, basis);
+            lock (gate)
+            {
+                if (ended || call.Matched != matched) return null;
+                if (!result.Failed && call.Revision != revision && !call.CreditsExplicit) continue;
+                FinishPricing(call, result.Credits, publish);
+                return result.Credits;
+            }
+        }
+        CreditsRunner.ReportUnstable();
+        return null;
+    }
+
+    private void FinishPricing(RecordedCall call, decimal? credits, bool publish)
+    {
+        call.PricingActive = false;
+        if (!publish) return;
+        if (!call.CreditsExplicit) call.Credits = credits;
+        FoldPricedTwin(call);
+        if (pausedAt is null) EmitReadyCalls();
+    }
+
+    private (CallContentFields? Content, CaptureReport? Report) CaptureCall(LlmCall input)
+    {
+        if (!RudderStackAI.Options.EmitLlmCalls || !Capture.LlmCalls || (input.InputMessages is null && input.OutputText is null && input.OutputToolCalls is null)) return default;
+        var report = new CaptureReport();
+        try
+        {
+            using (CallbackGuard.Enter(this)) return (EventBuilder.MaskContent(CallContent.Capture(input.InputMessages, input.OutputText, input.OutputToolCalls, report)), report);
+        }
+        catch (Exception ex)
+        {
+            ErrorReporter.Report(ErrorKind.Internal, "call content", ex);
+            return (null, report);
+        }
+    }
+
+    private void SetCallFirstToken(RecordedCall call, LlmCall input)
+    {
+        if (call.TimeToFirstTokenMs is not null && input.ErrorType is null && input.FirstTokenAt >= segmentStart && input.FirstTokenAt >= input.StartedAt)
+            call.AnswerFirstTokenAt = input.FirstTokenAt;
+    }
+
+    private void AdmitCall(RecordedCall call, string? responseKey, AIOptions options, out bool capped)
+    {
+        call.ReportSequence = calls.Reports + 1;
+        tools.Writes++;
+        tools.StampCall(call);
+        var admitted = calls.Admit(call, responseKey, options.Limits.MaxCallsPerInteraction);
+        capped = !admitted && !calls.CapReported;
+        if (capped) calls.CapReported = true;
+        call.CallEventPending = options.EmitLlmCalls;
+        if (!admitted && !call.PricingActive) FinishFold(call);
+    }
+
+    private void FoldPricedTwin(RecordedCall call)
+    {
+        if (calls.FoldPendingTwin(call)) FinishFold(call);
+    }
+
+    private void FinishFold(RecordedCall call)
+    {
+        if (call.AnswerFirstTokenAt is { } first) MarkFirstToken(first);
+        if (call.CallEventPending) calls.PendOverflowEvent(call);
+    }
+
+    private static CreditsInput CreditsInputOf(RecordedCall call) => new()
+    {
+        Provider = call.Provider,
+        Model = call.RawModel ?? call.Model,
+        InputTokens = call.InputTokens,
+        OutputTokens = call.OutputTokens,
+        ReasoningTokens = call.ReasoningTokens,
+        CachedInputTokens = call.CachedInputTokens,
+        CacheWriteTokens = call.CacheWriteTokens,
+        ServiceTier = call.ServiceTier,
+        CostUsd = (double?)call.CostUsd,
+        CostSource = call.CostSource?.Wire(),
+        CallCount = call.CallCount,
+        AgentName = call.AgentName,
+        CallPurpose = call.CallPurpose,
+        FallbackUsed = call.FallbackUsed,
+        Byok = call.Byok,
     };
 
     private static decimal? CreditsOf(double? value) =>
@@ -923,9 +995,17 @@ public sealed partial class Interaction
     // Under the lock: call events whose numbers are final, in order; a span's report waits for its wrapper twin.
     private void EmitReadyCalls(bool all = false)
     {
+        if (all)
+        {
+            foreach (var call in calls.PendingTwinFolds.ToArray()) FoldPricedTwin(call);
+        }
         foreach (var call in calls.Calls)
         {
-            if (!all && call.CallEventPending && !call.Matched && (call.FromSpan || !call.UsageKnown) && call.LatencyMs is not null) return;
+            if (!all && call.CallEventPending && ((call.Matched && call.PricingActive) ||
+                (!call.Matched && (call.FromSpan || !call.UsageKnown) && call.LatencyMs is not null)))
+            {
+                return;
+            }
             EmitCallEvent(call);
         }
         foreach (var call in calls.PendingOverflow.Values) EmitCallEvent(call);
@@ -1183,7 +1263,11 @@ public sealed partial class Interaction
             p["total_cached_input_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CachedInputTokens));
             p["total_cache_write_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CacheWriteTokens));
         }
-        if (Totals.Priced(all) is { } cost) p["total_cost_usd"] = (double)cost;
+        if (Totals.Priced(all) is { } cost)
+        {
+            p["total_cost_usd"] = (double)cost.CostUsd;
+            p["total_cost_source"] = cost.Source.Wire();
+        }
         if (Totals.Credited(all) is { } credits) p["total_credits"] = (double)credits;
         if (calls.Compactions > 0) p["compaction_count"] = calls.Compactions;
         if (lastOk?.FinishReason is { } finish) p["finish_reason"] = finish;

@@ -9,6 +9,7 @@ public sealed partial class Interaction
     private int bindings;
     private int openStreams;
     private int reports;
+    private int pricingReports;
     private bool endAfterStreams;
 
     // Whether the interaction stays open until a bound stream finishes.
@@ -100,19 +101,19 @@ public sealed partial class Interaction
     internal IDisposable BeginReport()
     {
         lock (gate) reports++;
-        var previous = Ambient.Report.Value;
-        Ambient.Report.Value = this;
-        return new ReportScope(this, previous);
+        var scope = new ReportScope(this, Ambient.Report.Value);
+        Ambient.Report.Value = scope;
+        return scope;
     }
 
     private void WaitForReports()
     {
         // Never on the report's own flow: it would wait for itself.
-        if (Ambient.Report.Value == this) return;
+        if (Ambient.Report.Value?.Owner == this) return;
         var waited = Stopwatch.StartNew();
         lock (gate)
         {
-            while (reports > 0 && !ended)
+            while (reports > pricingReports && !ended)
             {
                 var left = ReportWait - waited.Elapsed;
                 if (left <= TimeSpan.Zero) return;
@@ -215,9 +216,22 @@ public sealed partial class Interaction
         }
     }
 
-    private sealed class ReportScope(Interaction owner, Interaction? previous) : IDisposable
+    internal sealed class ReportScope(Interaction owner, ReportScope? previous) : IDisposable
     {
         private int disposed;
+        private int pricing;
+
+        internal Interaction Owner => owner;
+
+        internal void ChangePricing(Interaction interaction, int delta)
+        {
+            if (owner != interaction || disposed != 0) return;
+            var wasPricing = pricing > 0;
+            pricing += delta;
+            if (wasPricing == (pricing > 0)) return;
+            owner.pricingReports += wasPricing ? -1 : 1;
+            Monitor.PulseAll(owner.gate);
+        }
 
         public void Dispose()
         {
@@ -226,6 +240,7 @@ public sealed partial class Interaction
             lock (owner.gate)
             {
                 owner.reports--;
+                if (pricing > 0) owner.pricingReports--;
                 Monitor.PulseAll(owner.gate);
             }
         }

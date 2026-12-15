@@ -153,7 +153,25 @@ public sealed class TrackEventsTests : IDisposable
         Assert.Equal("judge", (string?)p["classifier_model"]);
         Assert.Equal(640, (long)p["classifier_duration_ms"]!);
         Assert.False(p.ContainsKey("classifier_cost_usd"));
+        Assert.False(p.ContainsKey("classifier_cost_source"));
         Assert.Contains(warnings, w => w.Contains("invalid classifier_cost_usd", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TrackClassification_MarksAppCostReported()
+    {
+        var recorder = Captured.Configure();
+        RudderStackAI.TrackClassification(new()
+        {
+            InteractionId = "i",
+            ConversationId = "c",
+            Intent = "refund",
+            Outcome = "resolved",
+            ClassifierCostUsd = 0,
+        });
+        var properties = Assert.Single(recorder.Named("ai_interaction_classified"));
+        Assert.Equal(0, (double?)properties["classifier_cost_usd"]);
+        Assert.Equal("reported", (string?)properties["classifier_cost_source"]);
     }
 
     [Fact]

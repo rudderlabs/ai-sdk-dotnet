@@ -47,6 +47,9 @@ public sealed class AIOptions
     /// </summary>
     public bool IdentityFromCookies { get; set; } = true;
 
+    /// <summary>Use the SDK's default list prices when no cost was reported and no registered price matches. On by default.</summary>
+    public bool DefaultPrices { get; set; } = true;
+
     /// <summary>
     /// Mask emails, phone numbers, payment cards, IP addresses, API keys and tokens, US Social Security numbers and IBANs
     /// in the opt-in text fields. On by default; <see langword="false"/> sends text unmasked. Names and addresses are not caught.
@@ -110,7 +113,7 @@ public sealed class AIOptions
 
     /// <summary>
     /// Model prices by model name, each for its <see cref="ModelPrice.Provider"/> or any provider, merged into the
-    /// registered prices on configure.
+    /// registered prices on configure. A matching registered price overrides the SDK's default list price.
     /// </summary>
     public IReadOnlyDictionary<string, ModelPrice>? Prices { get; set; }
 

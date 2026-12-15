@@ -138,7 +138,9 @@ if (PausedInteraction.TryParse(json, out var restored, out _))
 
 ## Pricing
 
-No prices ship with the SDK: list prices change and contracts differ. A cost the provider or gateway reports (OpenRouter, LiteLLM) is kept without any registered price; an estimated cost needs a price for the model.
+The SDK ships default list prices from [genai-prices](https://github.com/pydantic/genai-prices) (MIT; see `THIRD-PARTY-NOTICES`). They refresh about monthly and ship in regular releases, so models released after your SDK version have no default price. Use `RegisterPrice` at run time to override an estimate, for example with a negotiated rate.
+
+Default prices are on unless you set `RudderStackAI.Configure(o => o.DefaultPrices = false)`. With them off, only reported costs and registered prices are used; `EstimateCost` returns `null` if no registered price matches.
 
 ```csharp
 RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
@@ -147,9 +149,18 @@ RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 });
 ```
 
-`RegisterPrice`, `RegisterPrices` and `ClearPrices` change the same table at run time; `Prices` merges into it each time `Configure` sets it. A `ModelPrice` can restrict itself to a `Provider`, and add cache-write, long-context and per-tier rates and provider-hosted tool fees. `EstimateCost` prices a `CostInput` with the table. Cost rules are in [events](events.md#cost).
+1. **Reported cost** wins: for example, OpenRouter `usage.cost`, LiteLLM `x-litellm-response-cost`, or a provider or framework's cost passed in `LlmCall.CostUsd`.
+2. **Registered prices** come next. `RegisterPrice`, `RegisterPrices` and `Configure(o => o.Prices = ...)` add to the same table; `ClearPrices` clears only that table. A name matches exactly, with a version suffix, or as the bare name in a router ID (`gpt-4o` matches `openai/gpt-4o-2024-08-06`, not `gpt-4o-mini`). The longest match wins; on a tie the exact provider beats its alias, which beats a provider-independent price. Cache rates fall back to the input rate; 1-hour writes fall back to the cache-write rate. `TierMultipliers` apply to token rates (default 1×); `LongContext` rates apply to every token above the input threshold, and `ServerToolFees` are added only when every tool kind used has a fee. Costs round half-up to eight decimals.
+3. **Default prices** use the same matching rules, but only for their provider or its same-service alias. Tags such as `:free` are not version suffixes, so they need an exact default key. Any matching registered price beats a default, regardless of name length.
+4. **Tokens only** when none matches. `EstimateCost` uses registered prices, then defaults if enabled, and returns `null` for an unpriced `CostInput`.
 
-`Credits` prices each successful call in your own units. It is called with the call's tokens and cost, must return the same value for the same input, and is retried up to three times when pricing changes underneath it. Past that, the credits are omitted and `ErrorKind.CreditsUnstable` is reported.
+`cost_source` identifies `reported`, `registered` or `default` cost on calls and usage breakdowns. Totals use `total_cost_source` and take the least certain source in the sum (`default`, then `registered`, then `reported`). `classifier_cost_source` accompanies `classifier_cost_usd`, which is not included in the totals. Server-tool fees are part of the cost and have no source of their own. See [events](events.md#cost) for when costs are omitted.
+
+Defaults use global Vertex AI rates and exclude regional and multi-region surcharges, Azure data-zone and regional premiums, and time-of-day discounts. Audio, image and other modality tokens are priced at text rates; fine-tuned IDs (`ft:...`) and mainly audio, image and realtime models have no default price. Batch pricing requires a reported batch tier. A tier multiplier applies to every token rate, so estimates are off when rates are discounted differently (for example, OpenAI batch cache reads and some long-context tiers). Register your own price for these cases or for negotiated rates. Aggregate usage is priced as one call, so it can cross a long-context threshold no individual call crossed.
+
+`Credits` prices each successful call in your own units. `CreditsInput` includes the call's tokens and, when known, `CostUsd` and `CostSource`. The hook must return the same value for the same input. When wrapper and tracing reports merge, explicit credits (including zero) take precedence; otherwise only the hook result for the merged input counts. Each call has at most three hook attempts, including attempts before the merge. If the input keeps changing after that, calculated credits are omitted and `ErrorKind.CreditsUnstable` is reported.
+
+A wrapper can still emit its call event before its tracing twin arrives. Ending with merged pricing in flight does not wait for the hook; the merged call counts once without the pending calculated credits.
 
 ## Classifier and evaluator
 
