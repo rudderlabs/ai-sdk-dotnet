@@ -32,8 +32,6 @@ internal sealed class RecordedCall
 
     internal string? ServiceTier { get; set; }
 
-    internal string? UsageServiceTier { get; set; }
-
     internal long ServerToolCallCount { get; set; }
 
     internal decimal? ServerToolCostUsd { get; set; }
@@ -537,13 +535,13 @@ internal sealed class CallAccounting
         if (useLaterUsage)
         {
             kept.RawModel = later.RawModel ?? later.Model;
+            kept.ServiceTier = later.ServiceTier;
             kept.InputTokens = later.InputTokens;
             kept.OutputTokens = later.OutputTokens;
             kept.ReasoningTokens = later.ReasoningTokens;
             kept.CachedInputTokens = later.CachedInputTokens;
             kept.CacheWriteTokens = later.CacheWriteTokens;
             kept.CacheWrite1hTokens = later.CacheWrite1hTokens;
-            kept.UsageServiceTier = later.UsageServiceTier;
             kept.ServerToolCallCount = later.ServerToolCallCount;
             kept.ServerToolCostUsd = later.ServerToolCostUsd;
             kept.CostUsd = later.CostUsd;
@@ -590,7 +588,6 @@ internal sealed class CallAccounting
         kept.RequestedModel ??= later.RequestedModel;
         kept.AgentName ??= later.AgentName;
         kept.ResponseId ??= later.ResponseId;
-        kept.ServiceTier ??= later.ServiceTier;
         kept.CallPurpose ??= later.CallPurpose;
         kept.FallbackUsed ??= later.FallbackUsed;
         kept.Byok ??= later.Byok;

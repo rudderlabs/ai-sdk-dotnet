@@ -893,7 +893,6 @@ public sealed partial class Interaction
         var errorType = Str("error_type");
         var cost = Money("cost_usd");
         var credits = Money("credits");
-        var serviceTier = Str("service_tier");
         var count = Clamp(Math.Max(1, Whole("call_count", 1)));
         var now = RudderStackAI.Clock.GetUtcNow();
         var c = new RecordedCall
@@ -928,8 +927,7 @@ public sealed partial class Interaction
             FinishReason = Str("finish_reason"),
             ErrorType = errorType,
             ResponseId = Str("response_id"),
-            ServiceTier = serviceTier,
-            UsageServiceTier = serviceTier,
+            ServiceTier = Str("service_tier"),
             ServerToolCallCount = Whole("server_tool_call_count"),
             ServerToolCostUsd = Money("server_tool_cost_usd"),
             UsageKnown = Flag("usage_known") ?? true,

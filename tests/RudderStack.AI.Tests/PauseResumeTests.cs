@@ -237,6 +237,45 @@ public sealed class PauseResumeTests : IDisposable
         Assert.Equal(reported ? 0.5 : 0.002, (double?)response["total_cost_usd"]);
     }
 
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("json")]
+    public void Pause_PendingTwinRetainsUsageTierWhenByokRepeatReprices(string mode)
+    {
+        var priced = new List<CreditsInput>();
+        var recorder = Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                priced.Add(input);
+                return input.InputTokens * (input.ServiceTier == "fast" ? 2 : 1);
+            };
+        });
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall { Provider = "openai", Model = "m", ResponseId = "twin", Integration = "tracing", ServiceTier = "priority", InputTokens = 10, StartedAt = now, EndedAt = now };
+        var wrapper = span with { Integration = "openai", ServiceTier = "default", InputTokens = 100 };
+        var resumed = ReviewPending(recorder, mode, interaction =>
+        {
+            interaction.RecordCall(span);
+            interaction.RecordCall(wrapper);
+        });
+
+        resumed.RecordCall(wrapper with { Byok = true });
+        resumed.End();
+
+        var response = Last(recorder);
+        Assert.Equal(1, (long?)response["llm_call_count"]);
+        Assert.Equal(100, (double?)response["total_credits"]);
+        Assert.Equal(100, priced[^1].InputTokens);
+        Assert.Equal("standard", priced[^1].ServiceTier);
+        Assert.True(priced[^1].Byok);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(100, (double?)call["credits"]);
+        Assert.Equal("standard", (string?)call["service_tier"]);
+        Assert.Equal("standard", (string?)Assert.Single(response["usage_breakdown"]!.AsArray())!["service_tier"]);
+    }
+
     private void ExplicitCredits(JsonObject fixture)
     {
         var hook = fixture["hook_credits"]!.GetValue<decimal>();

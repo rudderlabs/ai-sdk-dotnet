@@ -120,18 +120,20 @@ public sealed class TwinPricingRegressionTests : IDisposable
         }
     }
 
-    [Fact]
-    public void TwinWithoutCreditsHookKeepsTheSpanTier()
+    [Theory]
+    [InlineData("priority", "fast")]
+    [InlineData(null, null)]
+    public void TwinWithoutCreditsHookUsesTheTierOfTheRetainedUsage(string? wrapperTier, string? expectedTier)
     {
         var recorder = Captured.Configure(options => options.EmitLlmCalls = true);
         var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
         var now = RudderStackAI.Clock.GetUtcNow();
         var span = new LlmCall { Provider = "openai", Model = "m", ResponseId = "twin", Integration = "tracing", ServiceTier = "flex", StartedAt = now };
         interaction.RecordCall(span);
-        interaction.RecordCall(span with { Integration = "openai", ServiceTier = "priority", InputTokens = 100 });
+        interaction.RecordCall(span with { Integration = "openai", ServiceTier = wrapperTier, InputTokens = 100 });
         interaction.End();
-        Assert.Equal("flex", (string?)Assert.Single(recorder.Named("ai_llm_response_received"))["service_tier"]);
-        Assert.Equal("flex", (string?)recorder.Response()["usage_breakdown"]![0]!["service_tier"]);
+        Assert.Equal(expectedTier, (string?)Assert.Single(recorder.Named("ai_llm_response_received"))["service_tier"]);
+        Assert.Equal(expectedTier, (string?)recorder.Response()["usage_breakdown"]![0]!["service_tier"]);
     }
 
     [Theory]
@@ -164,10 +166,12 @@ public sealed class TwinPricingRegressionTests : IDisposable
         interaction.End();
 
         Assert.Equal([(first.InputTokens, spanFirst ? "fast" : "standard"), (100L, "standard")], priced);
-        Assert.Equal(100, (double?)recorder.Response()["total_credits"]);
+        var response = recorder.Response();
+        Assert.Equal(100, (double?)response["total_credits"]);
         var call = Assert.Single(recorder.Named("ai_llm_response_received"));
         Assert.Equal(100, (double?)call["credits"]);
-        Assert.Equal(spanFirst ? "fast" : "standard", (string?)call["service_tier"]);
+        Assert.Equal("standard", (string?)call["service_tier"]);
+        Assert.Equal("standard", (string?)Assert.Single(response["usage_breakdown"]!.AsArray())!["service_tier"]);
     }
 
     [Fact]
