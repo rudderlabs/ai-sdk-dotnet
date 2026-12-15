@@ -765,11 +765,14 @@ public sealed partial class Interaction
                 // Matched again: the credits hook may have recorded (or matched) a twin meanwhile.
                 var (match, counted) = calls.Match(responseKey, recorded, agentName);
                 var twin = match is not null && CallAccounting.IsTwin(match, fromSpan);
-                if (twin && !fromSpan && !ReferenceEquals(match, retained) && !recorded.CostExplicit &&
-                    match is { CostExplicit: true, CreditsExplicit: false } && (pricedInput is not null || retryInput is not null))
+                if (twin && !ReferenceEquals(match, retained) && match is { CreditsExplicit: false } &&
+                    (fromSpan
+                        ? recorded.CostExplicit && match is { CostExplicit: false, UsageKnown: true, ErrorType: null }
+                        : !recorded.CostExplicit && match.CostExplicit) &&
+                    (pricedInput is not null || retryInput is not null))
                 {
                     var merged = CallAccounting.PreviewTwin(match, recorded);
-                    var mergedInput = CreditsInputOf(merged, merged.CallCount, merged, merged);
+                    var mergedInput = CreditsInputOf(fromSpan ? match : merged, merged.CallCount, merged, merged);
                     if (pricedInput is not null && pricedInput != mergedInput)
                     {
                         retryInput = mergedInput;

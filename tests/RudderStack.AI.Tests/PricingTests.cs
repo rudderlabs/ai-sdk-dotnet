@@ -224,6 +224,88 @@ public sealed class PricingTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(null, null, 50.0)]
+    [InlineData(0.0, null, 0.0)]
+    [InlineData(null, "throw", null)]
+    [InlineData(null, "negative", null)]
+    public void DefaultPricing_TwinArrivingDuringSpanHookRepricesMergedInput(double? explicitCredits, string? failure, double? expectedCredits)
+    {
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            ResponseId = "r1",
+            Integration = "openai",
+            InputTokens = 100,
+            OutputTokens = 20,
+            ReasoningTokens = 5,
+            CachedInputTokens = 2,
+            CacheWriteTokens = 3,
+            ServiceTier = "priority",
+            Credits = explicitCredits,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var span = wrapper with
+        {
+            Model = "m-2025-01-01",
+            Integration = "tracing",
+            InputTokens = 10,
+            ServiceTier = "flex",
+            CostUsd = 0.5,
+            Credits = null,
+            CallPurpose = "answer",
+        };
+        Interaction? interaction = null;
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                inputs.Add(input);
+                if (inputs.Count == 1) interaction!.RecordCall(wrapper);
+                if (inputs.Count == 3 && failure == "throw") throw new InvalidOperationException("credits failed");
+                if (inputs.Count == 3 && failure == "negative") return -1;
+                return input.InputTokens * (decimal)(input.CostUsd ?? 0);
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(span);
+        interaction.End();
+
+        if (explicitCredits is null)
+        {
+            Assert.Equal(3, inputs.Count);
+            Assert.Equal(new CreditsInput
+            {
+                Provider = "openai",
+                Model = "m",
+                InputTokens = 100,
+                OutputTokens = 20,
+                ReasoningTokens = 5,
+                CachedInputTokens = 2,
+                CacheWriteTokens = 3,
+                ServiceTier = "fast",
+                CostUsd = 0.5,
+                CostSource = "reported",
+                CallPurpose = "answer",
+            }, inputs[^1]);
+        }
+        else
+        {
+            Assert.Single(inputs);
+        }
+        var response = recorder.Response();
+        var breakdown = Assert.Single(response["usage_breakdown"]!.AsArray());
+        Assert.Equal(expectedCredits, (double?)response["total_credits"]);
+        Assert.Equal(expectedCredits, (double?)breakdown!["credits"]);
+        Assert.Equal(0.5, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)breakdown["cost_source"]);
+    }
+
     [Fact]
     public void DefaultPricing_FailedAndFoldedCallsKeepTheRightSource()
     {
