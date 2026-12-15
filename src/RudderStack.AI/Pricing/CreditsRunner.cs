@@ -15,9 +15,9 @@ internal static class CreditsRunner
         Price(hook, basis, (_, seen, _) => revision() == seen);
 
     internal static decimal? Price(CreditsFunc hook, Func<(CreditsInput Input, long Revision)> basis,
-        Func<CreditsInput, long, decimal?, bool> accept)
+        Func<CreditsInput, long, decimal?, bool> accept, Func<int>? overlapAttempts = null)
     {
-        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        for (var attempt = 0; attempt + (overlapAttempts?.Invoke() ?? 0) < MaxAttempts; attempt++)
         {
             var (input, seen) = basis();
             decimal? credits;

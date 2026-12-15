@@ -111,6 +111,8 @@ internal sealed class RecordedCall
     // The credits hook is running for this call: a nested report enriches it without pricing it again.
     internal bool PricingActive { get; set; }
 
+    internal int PricingAttempts { get; set; }
+
     // Set on a folded group: what its folded reports had.
     internal FoldFlags? Overflow { get; set; }
 

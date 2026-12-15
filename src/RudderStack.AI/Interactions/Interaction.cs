@@ -647,6 +647,8 @@ public sealed partial class Interaction
         decimal? pricedReportedCost = null;
         var hook = join.RunHook && !suppressed ? options.Credits : null;
         CreditsInput? retryInput = null;
+        var overlapAttempts = 0;
+        var snapshot = retained;
         CaptureReport? report = null;
         var capped = false;
 
@@ -662,8 +664,6 @@ public sealed partial class Interaction
             if (hook is not null)
             {
                 var pricedCalls = join.Repeat ? retained!.CallCount : Math.Max(callCount, retained?.CallCount ?? 1);
-                var snapshot = retained;
-                var attempt = 0;
                 // What an attempt prices: a retry moves past the merged basis once a nested report changed the call.
                 var useOwn = join.ReplacesTwin || snapshot is null;
                 using (CallbackGuard.Enter(this))
@@ -676,9 +676,11 @@ public sealed partial class Interaction
                             {
                                 lock (gate)
                                 {
+                                    var attempt = recorded.PricingAttempts++;
+                                    snapshot?.PricingActive = true;
                                     if (retryInput is not null) return (retryInput, 0);
                                     var meta = recorded;
-                                    if (attempt++ > 0 && snapshot is not null)
+                                    if (attempt > 0 && snapshot is not null)
                                     {
                                         useOwn = join.ReplacesTwin && !snapshot.Matched;
                                         var earlier = useOwn ? recorded : snapshot;
@@ -691,11 +693,7 @@ public sealed partial class Interaction
                                             Byok = snapshot.Byok ?? recorded.Byok,
                                         };
                                     }
-                                    if (snapshot is not null)
-                                    {
-                                        snapshot.PricingActive = true;
-                                        if (join.Repeat) snapshot.Credits = null;
-                                    }
+                                    if (join.Repeat) snapshot!.Credits = null;
                                     var basis = useOwn ? recorded : snapshot!;
                                     var other = useOwn ? snapshot : recorded;
                                     var costBasis = snapshot is not null && CallAccounting.IsTwin(snapshot, fromSpan) &&
@@ -713,7 +711,8 @@ public sealed partial class Interaction
                                 }
                                 result = Admit(pricedInput, pricedCredits);
                                 return result is not null;
-                            });
+                            },
+                            () => overlapAttempts);
                     }
                     finally
                     {
@@ -775,6 +774,8 @@ public sealed partial class Interaction
                     var mergedInput = CreditsInputOf(fromSpan ? match : merged, merged.CallCount, merged, merged);
                     if (pricedInput is not null && pricedInput != mergedInput)
                     {
+                        if (retryInput is null) overlapAttempts = match.PricingAttempts;
+                        snapshot = match;
                         retryInput = mergedInput;
                         return null;
                     }
