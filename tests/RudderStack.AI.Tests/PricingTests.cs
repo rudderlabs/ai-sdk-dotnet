@@ -87,15 +87,17 @@ public sealed class PricingTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true, true, null, 0.5, 0.007, "registered")]
-    [InlineData(true, false, null, 0.5, 0.007, "registered")]
-    [InlineData(false, true, null, 0.5, 0.5, "reported")]
-    [InlineData(true, true, "api_error", 0.5, 0.007, "registered")]
-    [InlineData(true, false, "api_error", 0.5, 0.007, "registered")]
-    [InlineData(false, true, "api_error", 0.5, 0.5, "reported")]
-    [InlineData(true, true, "api_error", null, null, null)]
+    [InlineData(true, true, 1000, null, 0.5, 0.007, "registered")]
+    [InlineData(true, false, 1000, null, 0.5, 0.007, "registered")]
+    [InlineData(false, true, 1000, null, 0.5, 0.5, "reported")]
+    [InlineData(true, true, 0, null, 0.5, 0.5, "reported")]
+    [InlineData(true, false, 0, null, 0.5, 0.5, "reported")]
+    [InlineData(true, true, 1000, "api_error", 0.5, 0.007, "registered")]
+    [InlineData(true, false, 1000, "api_error", 0.5, 0.007, "registered")]
+    [InlineData(false, true, 1000, "api_error", 0.5, 0.5, "reported")]
+    [InlineData(true, true, 1000, "api_error", null, null, null)]
     public void PreferRegisteredPrices_TwinCosts(
-        bool preferRegistered, bool spanFirst, string? errorType, double? reportedCost,
+        bool preferRegistered, bool spanFirst, long tokens, string? errorType, double? reportedCost,
         double? expectedCost, string? expectedSource)
     {
         var inputs = new List<CreditsInput>();
@@ -116,7 +118,7 @@ public sealed class PricingTests : IDisposable
             Integration = "tracing",
             ResponseId = "twin",
             UsageUnknown = reportedCost is not null,
-            InputTokens = 1000,
+            InputTokens = tokens,
             CostUsd = errorType is null ? reportedCost : null,
         };
         var wrapper = new LlmCall
@@ -125,7 +127,7 @@ public sealed class PricingTests : IDisposable
             Model = "m",
             Integration = "openai",
             ResponseId = "twin",
-            InputTokens = 1000,
+            InputTokens = tokens,
             ErrorType = errorType,
             CostUsd = errorType is not null ? reportedCost : null,
         };

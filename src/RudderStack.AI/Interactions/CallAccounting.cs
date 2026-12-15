@@ -583,7 +583,8 @@ internal sealed class CallAccounting
             kept.ServerToolCostUsd = keepReplaced ? replacedServerToolCost : null;
         }
         else if (!kept.CostExplicit && reportedCost is not null &&
-            !(RudderStackAI.Options.PreferRegisteredPrices && kept.CostSource == CostSource.Registered))
+            !(RudderStackAI.Options.PreferRegisteredPrices && kept.CostSource == CostSource.Registered &&
+                (kept.InputTokens > 0 || kept.OutputTokens > 0)))
         {
             kept.CostUsd = reportedCost;
             kept.CostExplicit = true;
