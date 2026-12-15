@@ -535,6 +535,7 @@ internal sealed class CallAccounting
         if (useLaterUsage)
         {
             kept.RawModel = later.RawModel ?? later.Model;
+            kept.ServiceTier = later.ServiceTier;
             kept.InputTokens = later.InputTokens;
             kept.OutputTokens = later.OutputTokens;
             kept.ReasoningTokens = later.ReasoningTokens;
@@ -587,7 +588,6 @@ internal sealed class CallAccounting
         kept.RequestedModel ??= later.RequestedModel;
         kept.AgentName ??= later.AgentName;
         kept.ResponseId ??= later.ResponseId;
-        kept.ServiceTier ??= later.ServiceTier;
         kept.CallPurpose ??= later.CallPurpose;
         kept.FallbackUsed ??= later.FallbackUsed;
         kept.Byok ??= later.Byok;

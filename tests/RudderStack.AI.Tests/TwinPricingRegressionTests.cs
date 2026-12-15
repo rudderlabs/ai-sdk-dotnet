@@ -120,18 +120,58 @@ public sealed class TwinPricingRegressionTests : IDisposable
         }
     }
 
-    [Fact]
-    public void TwinWithoutCreditsHookKeepsTheSpanTier()
+    [Theory]
+    [InlineData("priority", "fast")]
+    [InlineData(null, null)]
+    public void TwinWithoutCreditsHookUsesTheTierOfTheRetainedUsage(string? wrapperTier, string? expectedTier)
     {
         var recorder = Captured.Configure(options => options.EmitLlmCalls = true);
         var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
         var now = RudderStackAI.Clock.GetUtcNow();
         var span = new LlmCall { Provider = "openai", Model = "m", ResponseId = "twin", Integration = "tracing", ServiceTier = "flex", StartedAt = now };
         interaction.RecordCall(span);
-        interaction.RecordCall(span with { Integration = "openai", ServiceTier = "priority", InputTokens = 100 });
+        interaction.RecordCall(span with { Integration = "openai", ServiceTier = wrapperTier, InputTokens = 100 });
         interaction.End();
-        Assert.Equal("flex", (string?)Assert.Single(recorder.Named("ai_llm_response_received"))["service_tier"]);
-        Assert.Equal("flex", (string?)recorder.Response()["usage_breakdown"]![0]!["service_tier"]);
+        Assert.Equal(expectedTier, (string?)Assert.Single(recorder.Named("ai_llm_response_received"))["service_tier"]);
+        Assert.Equal(expectedTier, (string?)recorder.Response()["usage_breakdown"]![0]!["service_tier"]);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void TwinCreditsHookUsesTheTierOfTheRetainedUsage(bool spanFirst, bool reentrant)
+    {
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall { Provider = "openai", Model = "m", ResponseId = "twin", Integration = "tracing", ServiceTier = "priority", InputTokens = 10, StartedAt = now, EndedAt = now };
+        var wrapper = span with { Integration = "openai", ServiceTier = "default", InputTokens = 100 };
+        var first = spanFirst ? span : wrapper;
+        var second = spanFirst ? wrapper : span;
+        var priced = new List<(long InputTokens, string? Tier)>();
+        Interaction interaction = null!;
+        var recorder = Captured.Configure(options =>
+        {
+            options.EmitLlmCalls = true;
+            options.Credits = input =>
+            {
+                priced.Add((input.InputTokens, input.ServiceTier));
+                if (reentrant && priced.Count == 1) interaction.RecordCall(second);
+                return input.InputTokens * (input.ServiceTier == "fast" ? 2 : 1);
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(first);
+        if (!reentrant) interaction.RecordCall(second);
+        interaction.End();
+
+        Assert.Equal([(first.InputTokens, spanFirst ? "fast" : "standard"), (100L, "standard")], priced);
+        var response = recorder.Response();
+        Assert.Equal(100, (double?)response["total_credits"]);
+        var call = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(100, (double?)call["credits"]);
+        Assert.Equal("standard", (string?)call["service_tier"]);
+        Assert.Equal("standard", (string?)Assert.Single(response["usage_breakdown"]!.AsArray())!["service_tier"]);
     }
 
     [Fact]

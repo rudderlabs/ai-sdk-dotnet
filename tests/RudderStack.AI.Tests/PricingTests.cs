@@ -288,7 +288,7 @@ public sealed class PricingTests : IDisposable
                 ReasoningTokens = 5,
                 CachedInputTokens = 2,
                 CacheWriteTokens = 3,
-                ServiceTier = "flex",
+                ServiceTier = "fast",
                 CostUsd = 0.5,
                 CostSource = "reported",
                 CallPurpose = "answer",
