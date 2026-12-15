@@ -199,6 +199,7 @@ lifetime.ApplicationStopped.Register(
 ```
 
 - `FlushAsync` and `Flush` do the flush part only, for scripts and serverless handlers that exit after each run. The default timeout is 10 s. They return false on a timeout (reported as `ErrorKind.FlushTimeout`) or when a client's `Flush` throws (`ErrorKind.FlushFailed`).
+  Do not wait for `Flush` or `FlushAsync` from an SDK callback such as `Disconnected` while an interaction is ending: the flush can wait for that end until its timeout.
 - With `FlushOnExit` (default), the SDK also flushes on `ProcessExit` when events were sent since the last flush, for at most 2 s. This is best effort: the runtime bounds exit handlers, your client may already be disposed, and it ends no interaction and reports nothing.
 - `RunTaskAsync` flushes when a top-level task ends.
 

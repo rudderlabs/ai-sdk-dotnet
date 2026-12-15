@@ -43,6 +43,37 @@ public sealed class InteractionTests : IDisposable
     public void Dispose() => RudderStackAI.ResetForTests();
 
     [Fact]
+    public async Task End_DuringSdkBeforeEndHook_KeepsUserStatusAndResponseText()
+    {
+        var recorder = Captured.Configure(options => options.CaptureContent = true);
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var ct = TestContext.Current.CancellationToken;
+        var bound = TimeSpan.FromSeconds(10);
+        var inHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        interaction.OnBeforeEnd(() =>
+        {
+            inHook.SetResult();
+            releaseHook.Task.WaitAsync(bound, ct).GetAwaiter().GetResult();
+        });
+
+        var sdkEnd = Task.Run(() => interaction.End(new() { Status = "incomplete", EndReason = "shutdown" }), ct);
+        try
+        {
+            await inHook.Task.WaitAsync(bound, ct);
+            await Task.Run(() => interaction.End(new() { Status = "blocked", ResponseText = "User response" }), ct).WaitAsync(bound, ct);
+            var response = recorder.Response();
+            Assert.Equal("blocked", (string?)response["response_status"]);
+            Assert.Equal("User response", (string?)response["response_text"]);
+        }
+        finally
+        {
+            releaseHook.TrySetResult();
+            await sdkEnd.WaitAsync(bound, ct);
+        }
+    }
+
+    [Fact]
     public async Task Interaction_ParallelRecordCall_CountsEveryCall()
     {
         var recorder = Captured.Configure();

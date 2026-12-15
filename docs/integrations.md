@@ -91,6 +91,8 @@ app.MapMcp("/mcp");
 
 Configure the analytics client with `RudderStackAI.Configure`. Call `ShutdownAsync` after requests drain. A second `WithRudderStack` replaces options and preserves one tracking pipeline. Application handlers and filters keep their order.
 
+If `IdentifyAsync` leaves `OAuthClientId` null, the SDK uses the request principal's `client_id` claim. If it returns an empty or whitespace-only ID, the SDK omits `oauth_client_id` from events and treats the ID as absent for inactivity sessions, without falling back to the claim.
+
 Successful initialization emits `mcp_client_seen`, deduplicated for 24 hours by default. Calls emit `mcp_tool_called`, `mcp_resource_read` and `mcp_prompt_used`; elicitation emits `mcp_elicitation_completed`. Identity is resolved once per request from its verified claims. Client details prefer initialize and request metadata, then session state, `ResolveClient`, remembered initialization, `ClientInfoFallback` and the HTTP User-Agent allowlist. Raw User-Agent headers are never emitted. Request `_meta` supplies interaction and trace joins. `mcp_session_id` comes from the first of these that applies, and `mcp_session_id_source` names it:
 
 1. `transport`: the ID the transport issued.
@@ -176,6 +178,7 @@ Every difference from the Node.js, Python and Go SDKs, with its reason.
 | Malformed JSON-RPC IDs are not tracked. | The C# SDK deserializer accepts strings and Int64 IDs; fractional, overflowing and other-shaped IDs are rejected before filters. |
 | The `inactivity` session map holds 10,000 entries per process; the oldest go first. | It sits beside the `mcp_client_seen` window map; an evicted key starts a new ID on its next request. |
 | A 2026-07-28 request that waits for input and is answered 30 minutes or more later starts a new `inactivity` session. | The retry carries the new `mcp_session_id` and takes the next `call_index` in it, with no `retry_count`. |
+| An `inactivity` session can split at the 30-minute edge when `IdentifyAsync` calls finish out of order. Each request gets its session when its `IdentifyAsync` completes, by its arrival time: one that arrives 30 minutes or more after the latest arrival already assigned for the same client and identity starts a new session, even if an earlier request whose `IdentifyAsync` is still running would have closed the gap. That earlier request then joins the current session for that client and identity. | Assigning sessions in arrival order would hold later requests' events behind a slow `IdentifyAsync`. |
 | Stdio has no HTTP headers or HTTP claims. | Supply identity and client resolvers for stdio. User-Agent and client session-header fallback apply only to HTTP requests. |
 | `IChatClient` limits. | See the [table above](#limits-of-the-ichatclient-path). |
 | Three OpenAI-ecosystem exception types are not classified: Agents turn-limit, parse-helper length and content-filter errors. | .NET has no equivalent exceptions. Go skips them too. |

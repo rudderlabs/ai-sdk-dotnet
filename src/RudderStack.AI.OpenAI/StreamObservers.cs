@@ -78,6 +78,7 @@ internal abstract class StreamObserver : ISseObserver
         lock (gate)
         {
             if (finished) return;
+            if (Call.Ephemeral) Call.Interaction.TrackDeferredOwnEnd();
             finished = true;
             // An error event handled first wins over a concurrent end.
             if (pendingError is not null) (end, errorType) = (StreamEnd.Errored, pendingError);

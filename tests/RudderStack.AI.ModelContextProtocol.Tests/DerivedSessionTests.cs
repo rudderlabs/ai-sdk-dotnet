@@ -1,6 +1,7 @@
 extern alias Rudder;
 
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,13 +16,23 @@ namespace RudderStack.AI.ModelContextProtocol.Tests;
 public sealed class DerivedSessionTests
 {
     private const string Conversation = "6f1c2a8e-3b4d-4c5e-9f60-718293a4b5c6";
+    private const string TokenClientId = "token-client";
 
-    private static async Task<List<JsonObject>> Stateless(Action<RudderStackMcpOptions> extra, string? clientName, params JsonObject[] metas)
+    private static async Task<List<JsonObject>> Stateless(Action<RudderStackMcpOptions> extra, string? clientName, JsonObject[] metas, string? tokenClientId = null)
     {
         var recorder = ServerTests.Recorder();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory }); builder.Logging.ClearProviders();
         ServerTests.Configure(builder.Services.AddMcpServer(o => o.ServerInfo = new() { Name = "derived", Version = "1.0.0" }).WithHttpTransport(o => o.Stateless = true), recorder, extra);
-        await using var app = builder.Build(); app.MapMcp("/mcp"); app.Urls.Add("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        if (tokenClientId is not null)
+        {
+            app.Use((context, next) =>
+            {
+                context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("client_id", tokenClientId)], "test"));
+                return next(context);
+            });
+        }
+        app.MapMcp("/mcp"); app.Urls.Add("http://127.0.0.1:0");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken); stop.CancelAfter(TimeSpan.FromSeconds(15));
         await app.StartAsync(stop.Token);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
@@ -65,7 +76,7 @@ public sealed class DerivedSessionTests
     [Fact]
     public async Task StatelessCallWithAClientConversationGetsAHashedId()
     {
-        var tracks = await Stateless(_ => { }, "codex-mcp-client", new JsonObject { ["sessionId"] = Conversation.ToUpperInvariant() });
+        var tracks = await Stateless(_ => { }, "codex-mcp-client", [new JsonObject { ["sessionId"] = Conversation.ToUpperInvariant() }]);
         var expected = "sha256:" + McpValues.Hash("sessionId:" + Conversation)[..16];
         foreach (var name in new[] { "mcp_tool_called", "mcp_client_seen", "record_created" })
         {
@@ -77,7 +88,7 @@ public sealed class DerivedSessionTests
     [Fact]
     public async Task StatelessCallsWithAnIdentityShareAnInactivitySession()
     {
-        var tracks = await Stateless(_ => { }, "claude-code", [], []);
+        var tracks = await Stateless(_ => { }, "claude-code", [[], []]);
         var called = Events(tracks, "mcp_tool_called");
         Assert.Equal(2, called.Count);
         var id = McpValues.Text(called[0]["mcp_session_id"]);
@@ -90,9 +101,48 @@ public sealed class DerivedSessionTests
         Assert.Equal(id, McpValues.Text(seen["mcp_session_id"])); Assert.Equal("inactivity", McpValues.Text(seen["mcp_session_id_source"]));
     }
     [Fact]
+    public Task AsyncIdentityUsesArrivalForTheInactivitySession() => BoundaryTests.Stream(async (server, client, recorder, ct) =>
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        var tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        var identity = new McpIdentity { UserId = "inactivity-user" };
+        var deferred = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RudderStackAI.Clock = clock;
+        try
+        {
+            tracker.Options.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(identity);
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var first = Props(Assert.Single(recorder.Tracks, track => McpValues.Text(track["event"]) == "mcp_tool_called"));
+            var session = McpValues.Text(first["mcp_session_id"]);
+            Assert.NotNull(session);
+
+            clock.Advance(TimeSpan.FromMinutes(29));
+            tracker.Options.IdentifyAsync = (_, _) => new(deferred.Task);
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            clock.Advance(TimeSpan.FromMinutes(2));
+            deferred.SetResult(identity);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+
+            var tracks = recorder.Tracks.ToList();
+            string[] eventNames = ["mcp_tool_called", "record_created"];
+            foreach (var name in eventNames)
+            {
+                var events = Events(tracks, name);
+                Assert.Equal(2, events.Count);
+                Assert.All(events, properties =>
+                {
+                    Assert.Equal(session, McpValues.Text(properties["mcp_session_id"]));
+                    Assert.Equal("inactivity", McpValues.Text(properties["mcp_session_id_source"]));
+                });
+            }
+        }
+        finally { deferred.TrySetResult(identity); RudderStackAI.Clock = TimeProvider.System; }
+    });
+    [Fact]
     public async Task InactivitySessionIsKeyedByTheRememberedClientName()
     {
-        var tracks = await Stateless(_ => { }, null, new JsonObject { ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1.0.0" } }, []);
+        var tracks = await Stateless(_ => { }, null, [new JsonObject { ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1.0.0" } }, []]);
         var called = Events(tracks, "mcp_tool_called");
         Assert.Equal(2, called.Count);
         Assert.All(called, p => Assert.Equal("claude-code", McpValues.Text(p["client_name"])));
@@ -102,8 +152,30 @@ public sealed class DerivedSessionTests
     [Fact]
     public async Task StatelessCallWithoutAnIdentityHasNoSession()
     {
-        var tracks = await Stateless(o => o.IdentifyAsync = null, "claude-code", new JsonObject());
+        var tracks = await Stateless(o => o.IdentifyAsync = null, "claude-code", [[]]);
         foreach (var track in tracks) { Assert.Null(Props(track)["mcp_session_id"]); Assert.Null(Props(track)["mcp_session_id_source"]); }
+    }
+    [Theory]
+    [InlineData("")]
+    [InlineData(" \t ")]
+    [InlineData("\u00a0\u2003")]
+    public async Task StatelessCallWithBlankIdentifiedOAuthClientIdHasNoOAuthClientIdOrSession(string oauthClientId)
+    {
+        var tracks = await Stateless(o => o.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(new() { OAuthClientId = oauthClientId }),
+            "claude-code", [[]], TokenClientId);
+        var called = Assert.Single(Events(tracks, "mcp_tool_called"));
+        Assert.All(tracks, track => Assert.False(Props(track).ContainsKey("oauth_client_id")));
+        Assert.False(called.ContainsKey("mcp_session_id"));
+    }
+    [Fact]
+    public async Task StatelessCallWithOmittedIdentifiedOAuthClientIdUsesTokenClientIdForInactivitySession()
+    {
+        var tracks = await Stateless(o => o.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(new()),
+            "claude-code", [[]], TokenClientId);
+        var called = Assert.Single(Events(tracks, "mcp_tool_called"));
+        Assert.Equal(TokenClientId, McpValues.Text(called["oauth_client_id"]));
+        Assert.NotNull(called["mcp_session_id"]);
+        Assert.Equal("inactivity", McpValues.Text(called["mcp_session_id_source"]));
     }
     [Fact]
     public Task StdioCallWithAnIdentityGetsAnInactivitySession() => BoundaryTests.Stream(async (_, client, recorder, ct) =>
