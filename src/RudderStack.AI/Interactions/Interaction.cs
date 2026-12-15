@@ -55,7 +55,7 @@ public sealed partial class Interaction
     private string? integration;
     private bool draining;
     private bool settled;
-    private bool ending;
+    private bool sdkEnding;
     private bool ended;
     private bool clientDisconnected;
     private DateTimeOffset segmentStart;
@@ -465,6 +465,9 @@ public sealed partial class Interaction
     /// </summary>
     /// <param name="options">How it ended; unset fields are derived from the calls.</param>
     public void End(EndOptions? options = null) => EndCore(options ?? new EndOptions(), wait: options?.EndReason is null);
+
+    // A call's own finalizer must not overwrite the SDK's end reason.
+    internal void EndOwnInteraction(EndOptions? options = null) => EndCore(options ?? new EndOptions(), wait: true, ownInteraction: true);
 
     // A status hint: what End reports unless a call is recorded after it.
     internal void HintOutcome(string status, string? errorType = null, string? pauseReason = null)
@@ -941,7 +944,7 @@ public sealed partial class Interaction
         call.CaptureReport = null;
     }
 
-    private void EndCore(EndOptions o, bool wait)
+    private void EndCore(EndOptions o, bool wait, bool ownInteraction = false)
     {
         if (wait) WaitForReports();
         var gone = false;
@@ -959,7 +962,7 @@ public sealed partial class Interaction
         var closed = false;
         string? warning = null;
         TurnSnapshot? text = null;
-        TaskCompletionSource? finalization = null;
+        var sdkEnd = o.EndReason is not null;
         try
         {
             string? status;
@@ -975,8 +978,6 @@ public sealed partial class Interaction
                     closed = true;
                     return;
                 }
-                if (o.ClientDisconnected == true || gone) clientDisconnected = true;
-                if (ending) return;
                 status = o.Status;
                 if (status is not null && !InteractionState.ResponseStatuses.Contains(status))
                 {
@@ -984,17 +985,13 @@ public sealed partial class Interaction
                     warning = "End: invalid status; using the status derived from the calls";
                     status = null;
                 }
+                if (o.ClientDisconnected == true || gone) clientDisconnected = true;
+                if (ownInteraction && sdkEnding) return;
                 var pauseHint = hint is { } h && h.Calls == calls.Reports ? h : (OutcomeHint?)null;
                 pauseNow = o.EndReason is null && (status == "paused" || (status is null && pauseHint?.Status == "paused"));
                 pauseReason = o.PauseReason ?? pauseHint?.PauseReason;
                 pausedBefore = pausedAt is not null;
-                if (!pauseNow)
-                {
-                    finalization = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    FlushCoordinator.TrackPending(finalization.Task);
-                    Volatile.Write(ref finalizationWork, finalization.Task);
-                    ending = true;
-                }
+                if (sdkEnd) sdkEnding = true;
             }
             if (pauseNow)
             {
@@ -1004,7 +1001,7 @@ public sealed partial class Interaction
             RunBeforeEnd("end");
             lock (gate)
             {
-                ending = false;
+                if (sdkEnd) sdkEnding = false;
                 if (ended || pausing || (o.EndReason is not null && pausedAt is not null)) return;
                 // A pause a finalizer requested stands unless the caller named a final status.
                 if (!pausedBefore && o.EndReason is null && status is null && pausedAt is not null) return;
@@ -1049,24 +1046,17 @@ public sealed partial class Interaction
             ErrorReporter.Report(ErrorKind.Internal, "end", ex);
             lock (gate)
             {
-                ending = false;
+                if (sdkEnd) sdkEnding = false;
                 ended = true;
                 closed = true;
             }
         }
         finally
         {
-            try
-            {
-                if (warning is not null) Warnings.Once("invalid-status", warning);
-                if (closed) InteractionRegistry.Remove(this, pauseToken);
-                Drain();
-                if (text is not null) ScheduleText(text);
-            }
-            finally
-            {
-                finalization?.TrySetResult();
-            }
+            if (warning is not null) Warnings.Once("invalid-status", warning);
+            if (closed) InteractionRegistry.Remove(this, pauseToken);
+            Drain();
+            if (text is not null) ScheduleText(text);
         }
     }
 

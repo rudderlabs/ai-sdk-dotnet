@@ -89,7 +89,7 @@ public static partial class RudderStackAI
                 await FlushCoordinator.FlushScopedAsync(
                     options.FlushTimeout ?? TaskFlushTimeout,
                     "RunTaskAsync",
-                    task?.WaitForFlushWorkAsync() ?? Task.CompletedTask,
+                    task?.BackgroundWork ?? Task.CompletedTask,
                     task?.ResolveClient()).ConfigureAwait(false);
             }
         }
