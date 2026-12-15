@@ -104,9 +104,10 @@ One per answer, sent when the interaction ends or pauses.
     "total_cached_input_tokens": 1024,
     "total_cache_write_tokens": 0,
     "total_cost_usd": 0.0008792,
+    "total_cost_source": "registered",
     "finish_reason": "stop",
     "usage_breakdown": [
-      { "provider": "openai", "model": "gpt-4.1-mini-2025-04-14", "call_count": 2, "input_tokens": 2310, "output_tokens": 164, "total_tokens": 2474, "cached_input_tokens": 1024, "cache_write_tokens": 0, "service_tier": "standard", "error_count": 0, "cost_usd": 0.0008792 }
+      { "provider": "openai", "model": "gpt-4.1-mini-2025-04-14", "call_count": 2, "input_tokens": 2310, "output_tokens": 164, "total_tokens": 2474, "cached_input_tokens": 1024, "cache_write_tokens": 0, "service_tier": "standard", "error_count": 0, "cost_usd": 0.0008792, "cost_source": "registered" }
     ]
   }
 }
