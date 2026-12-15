@@ -26,7 +26,7 @@ public sealed class McpConformanceTests
     {
         var paths = Directory.GetFiles(Path.Combine(SpecPaths.Spec, "fixtures"), "mcp-*-v0.1.json").Select(Path.GetFileName).Order().ToArray();
         Assert.Equal(Fixtures.Select(f => "mcp-" + f + "-v0.1.json").Order(), paths);
-        Assert.Equal(363, Fixtures.Sum(f => Load(f).Count));
+        Assert.Equal(369, Fixtures.Sum(f => Load(f).Count));
         foreach (var f in Fixtures) Assert.Equal(Load(f).Count, Cases(f).Count());
     }
     [Theory, MemberData(nameof(ClientInfoCases))]
