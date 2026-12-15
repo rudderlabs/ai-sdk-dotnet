@@ -101,6 +101,45 @@ public sealed class DerivedSessionTests
         Assert.Equal(id, McpValues.Text(seen["mcp_session_id"])); Assert.Equal("inactivity", McpValues.Text(seen["mcp_session_id_source"]));
     }
     [Fact]
+    public Task AsyncIdentityUsesArrivalForTheInactivitySession() => BoundaryTests.Stream(async (server, client, recorder, ct) =>
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        var tracker = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException());
+        var identity = new McpIdentity { UserId = "inactivity-user" };
+        var deferred = new TaskCompletionSource<McpIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RudderStackAI.Clock = clock;
+        try
+        {
+            tracker.Options.IdentifyAsync = (_, _) => ValueTask.FromResult<McpIdentity?>(identity);
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+            var first = Props(Assert.Single(recorder.Tracks, track => McpValues.Text(track["event"]) == "mcp_tool_called"));
+            var session = McpValues.Text(first["mcp_session_id"]);
+            Assert.NotNull(session);
+
+            clock.Advance(TimeSpan.FromMinutes(29));
+            tracker.Options.IdentifyAsync = (_, _) => new(deferred.Task);
+            await client.CallToolAsync("echo", cancellationToken: ct);
+            clock.Advance(TimeSpan.FromMinutes(2));
+            deferred.SetResult(identity);
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
+
+            var tracks = recorder.Tracks.ToList();
+            string[] eventNames = ["mcp_tool_called", "record_created"];
+            foreach (var name in eventNames)
+            {
+                var events = Events(tracks, name);
+                Assert.Equal(2, events.Count);
+                Assert.All(events, properties =>
+                {
+                    Assert.Equal(session, McpValues.Text(properties["mcp_session_id"]));
+                    Assert.Equal("inactivity", McpValues.Text(properties["mcp_session_id_source"]));
+                });
+            }
+        }
+        finally { deferred.TrySetResult(identity); RudderStackAI.Clock = TimeProvider.System; }
+    });
+    [Fact]
     public async Task InactivitySessionIsKeyedByTheRememberedClientName()
     {
         var tracks = await Stateless(_ => { }, null, [new JsonObject { ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "claude-code", ["version"] = "1.0.0" } }, []]);
