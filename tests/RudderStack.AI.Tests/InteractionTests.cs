@@ -166,6 +166,23 @@ public sealed class InteractionTests : IDisposable
     }
 
     [Fact]
+    public void UnpricedInteraction_DropsReservedTotalCostSource()
+    {
+        var recorder = Captured.Configure();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "m", InputTokens = 10, UsageUnknown = true });
+        interaction.End(new EndOptions
+        {
+            ExtraProperties = new Dictionary<string, object?> { ["total_cost_source"] = "reported", ["custom"] = "kept" },
+        });
+
+        var response = recorder.Response();
+        Assert.False(response.ContainsKey("total_cost_usd"));
+        Assert.False(response.ContainsKey("total_cost_source"));
+        Assert.Equal("kept", (string?)response["custom"]);
+    }
+
+    [Fact]
     public void Overflow_FoldedGroup_CostOnlyWhenEveryReportHadOne()
     {
         var recorder = Captured.Configure(o => o.Limits = new Limits(MaxCallsPerInteraction: 1));

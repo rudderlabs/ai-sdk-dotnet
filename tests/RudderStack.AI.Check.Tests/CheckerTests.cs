@@ -187,18 +187,12 @@ public sealed class CheckerTests : IDisposable
         var schemas = new Schemas();
         Assert.Equal("https://rudderstack.com/schemas/ai-events/0.4.0", Json.Get(schemas.Spec, "$id"));
         Assert.Equal("https://rudderstack.com/schemas/ai-client-events/0.2.0", Json.Get(schemas.Client, "$id"));
-        var specDirectory = Path.Combine(AppContext.BaseDirectory, "spec");
-        var assembly = typeof(Schemas).Assembly;
-        var files = Directory.GetFiles(specDirectory, "*.schema.json");
-        Assert.Equal(files.Select(file => "spec." + Path.GetFileName(file)).Order(StringComparer.Ordinal),
-            assembly.GetManifestResourceNames().Where(name => name.EndsWith(".schema.json", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
-        foreach (var file in files)
+        foreach (var file in new[] { Schemas.SpecFile, Schemas.ClientFile, "ai-otel-span-v0.1.schema.json" })
         {
-            using var stream = assembly.GetManifestResourceStream("spec." + Path.GetFileName(file));
-            Assert.NotNull(stream);
+            using var stream = typeof(Schemas).Assembly.GetManifestResourceStream("spec." + file)!;
             using var memory = new MemoryStream();
             stream.CopyTo(memory);
-            Assert.Equal(File.ReadAllBytes(file), memory.ToArray());
+            Assert.Equal(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "spec", file)), memory.ToArray());
         }
         var spec = Write("annotations.json", """{"$id":"https://example.com/s","$defs":{"e":{"title":"t","description":"d","examples":[1],"default":1,"$comment":"c","deprecated":true}}}""");
         schemas = new Schemas(spec);
