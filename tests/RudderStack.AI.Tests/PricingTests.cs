@@ -17,6 +17,19 @@ public sealed class PricingTests : IDisposable
     public void Dispose() => RudderStackAI.ResetForTests();
 
     [Fact]
+    public void DefaultPricing_UsesDefaultPricesOnlyWhenEnabled()
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        RudderStackAI.Configure(o => o.DefaultPrices = false);
+        Assert.Null(Cost("openai", "m", 1_000_000));
+        RudderStackAI.RegisterPrice("m", new ModelPrice(3, 8));
+        Assert.Equal(3, Cost("openai", "m", 1_000_000));
+        RudderStackAI.ClearPrices();
+        RudderStackAI.Configure(o => o.DefaultPrices = true);
+        Assert.Equal(2, Cost("openai", "m", 1_000_000));
+    }
+
+    [Fact]
     public void DefaultPricing_MatchesServiceCandidatesTagsAndRegisteredOverrides()
     {
         SetDefaults("""

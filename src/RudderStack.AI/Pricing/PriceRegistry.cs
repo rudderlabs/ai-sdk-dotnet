@@ -158,6 +158,7 @@ internal static class PriceRegistry
 
         if (Best(Volatile.Read(ref prices), p, candidates, shipped: false) is { } registered)
             return (registered, CostSource.Registered);
+        if (!RudderStackAI.Options.DefaultPrices) return null;
         return Volatile.Read(ref defaults).Value.TryGetValue(Service(p), out var bucket) &&
             Best(bucket, p, candidates, shipped: true) is { } fallback ? (fallback, CostSource.Default) : null;
     }

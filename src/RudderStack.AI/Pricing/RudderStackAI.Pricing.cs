@@ -36,8 +36,8 @@ public static partial class RudderStackAI
     public static void ClearPrices() => PriceRegistry.Clear();
 
     /// <summary>
-    /// Estimates the cost of a call in USD from registered prices, then defaults, as a recorded call is priced: long-context rates,
-    /// the service tier's multiplier and server-tool fees apply; rounded to 8 decimal places.
+    /// Estimates the cost of a call in USD from registered prices, then defaults if enabled, as a recorded call is priced:
+    /// long-context rates, the service tier's multiplier and server-tool fees apply; rounded to 8 decimal places.
     /// </summary>
     /// <param name="input">The call's usage.</param>
     /// <returns>The cost, or <see langword="null"/> for an unpriced model, so totals are never silently understated.</returns>

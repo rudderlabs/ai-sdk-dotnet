@@ -140,6 +140,8 @@ if (PausedInteraction.TryParse(json, out var restored, out _))
 
 The SDK ships default list prices from [genai-prices](https://github.com/pydantic/genai-prices) (MIT; see `THIRD-PARTY-NOTICES`). They refresh about monthly and ship in regular releases, so models released after your SDK version have no default price. Use `RegisterPrice` at run time to override an estimate, for example with a negotiated rate.
 
+Default prices are on unless you set `RudderStackAI.Configure(o => o.DefaultPrices = false)`. With them off, only reported costs and registered prices are used; `EstimateCost` returns `null` if no registered price matches.
+
 ```csharp
 RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 {
@@ -150,7 +152,7 @@ RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 1. **Reported cost** wins: for example, OpenRouter `usage.cost`, LiteLLM `x-litellm-response-cost`, or a provider or framework's cost passed in `LlmCall.CostUsd`.
 2. **Registered prices** come next. `RegisterPrice`, `RegisterPrices` and `Configure(o => o.Prices = ...)` add to the same table; `ClearPrices` clears only that table. A name matches exactly, with a version suffix, or as the bare name in a router ID (`gpt-4o` matches `openai/gpt-4o-2024-08-06`, not `gpt-4o-mini`). The longest match wins; on a tie the exact provider beats its alias, which beats a provider-independent price. Cache rates fall back to the input rate; 1-hour writes fall back to the cache-write rate. `TierMultipliers` apply to token rates (default 1×); `LongContext` rates apply to every token above the input threshold, and `ServerToolFees` are added only when every tool kind used has a fee. Costs round half-up to eight decimals.
 3. **Default prices** use the same matching rules, but only for their provider or its same-service alias. Tags such as `:free` are not version suffixes, so they need an exact default key. Any matching registered price beats a default, regardless of name length.
-4. **Tokens only** when none matches. `EstimateCost` uses registered prices, then defaults, and returns `null` for an unpriced `CostInput`.
+4. **Tokens only** when none matches. `EstimateCost` uses registered prices, then defaults if enabled, and returns `null` for an unpriced `CostInput`.
 
 `cost_source` identifies `reported`, `registered` or `default` cost on calls and usage breakdowns. Totals use `total_cost_source` and take the least certain source in the sum (`default`, then `registered`, then `reported`). `classifier_cost_source` accompanies `classifier_cost_usd`, which is not included in the totals. Server-tool fees are part of the cost and have no source of their own. See [events](events.md#cost) for when costs are omitted.
 
