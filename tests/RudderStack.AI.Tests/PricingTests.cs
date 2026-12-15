@@ -200,7 +200,7 @@ public sealed class PricingTests : IDisposable
 
         if (explicitCredits is null)
         {
-            Assert.Equal(3, inputs.Count);
+            Assert.Equal(2, inputs.Count);
             Assert.Equal(100, inputs[^1].InputTokens);
             Assert.Equal(0.5, inputs[^1].CostUsd);
             Assert.Equal("reported", inputs[^1].CostSource);
@@ -267,8 +267,8 @@ public sealed class PricingTests : IDisposable
             {
                 inputs.Add(input);
                 if (inputs.Count == 1) interaction!.RecordCall(wrapper);
-                if (inputs.Count == 3 && failure == "throw") throw new InvalidOperationException("credits failed");
-                if (inputs.Count == 3 && failure == "negative") return -1;
+                if (input.InputTokens == 100 && failure == "throw") throw new InvalidOperationException("credits failed");
+                if (input.InputTokens == 100 && failure == "negative") return -1;
                 return input.InputTokens * (decimal)(input.CostUsd ?? 0);
             };
         });
@@ -278,7 +278,7 @@ public sealed class PricingTests : IDisposable
 
         if (explicitCredits is null)
         {
-            Assert.Equal(3, inputs.Count);
+            Assert.Equal(2, inputs.Count);
             Assert.Equal(new CreditsInput
             {
                 Provider = "openai",
@@ -288,7 +288,7 @@ public sealed class PricingTests : IDisposable
                 ReasoningTokens = 5,
                 CachedInputTokens = 2,
                 CacheWriteTokens = 3,
-                ServiceTier = "fast",
+                ServiceTier = "flex",
                 CostUsd = 0.5,
                 CostSource = "reported",
                 CallPurpose = "answer",
@@ -354,6 +354,81 @@ public sealed class PricingTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true, false, 7.0, 0)]
+    [InlineData(false, false, 7.0, 0)]
+    [InlineData(true, true, 7.0, 0)]
+    [InlineData(false, true, 7.0, 7)]
+    [InlineData(true, true, null, 0)]
+    [InlineData(false, true, null, 0)]
+    public void TwinPricing_ExplicitPrecedenceIncludesZeroAndFailedCalls(bool spanFirst, bool failed, double? spanCredits, double expected)
+    {
+        var recorder = Captured.Configure(options => options.EmitLlmCalls = true);
+        var now = RudderStackAI.Clock.GetUtcNow();
+        var span = new LlmCall
+        {
+            Model = "m",
+            ResponseId = "explicit",
+            Integration = "tracing",
+            InputTokens = 10,
+            CostUsd = 0.50,
+            Credits = spanCredits,
+            ErrorType = failed ? "provider_error" : null,
+            StartedAt = now,
+            EndedAt = now,
+        };
+        var wrapper = span with { Integration = "openai", InputTokens = 100, CostUsd = null, Credits = 0 };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(expected, (double?)response["total_credits"]);
+        Assert.Equal(0.50, (double?)response["total_cost_usd"]);
+        Assert.Equal("reported", (string?)response["total_cost_source"]);
+    }
+
+    [Fact]
+    public async Task TwinPricing_EndDoesNotWaitForAStreamReportsMergedHook()
+    {
+        var timeout = TimeSpan.FromSeconds(3);
+        var cancellation = TestContext.Current.CancellationToken;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var recorder = Captured.Configure(options => options.Credits = input =>
+        {
+            if (input.InputTokens == 100)
+            {
+                entered.SetResult();
+                release.Wait(timeout + timeout, cancellation);
+            }
+            return input.InputTokens;
+        });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        var span = new LlmCall { Model = "m", ResponseId = "stream", Integration = "tracing", InputTokens = 10, CostUsd = 0.50 };
+        interaction.RecordCall(span);
+        var streamReport = Task.Run(() =>
+        {
+            using var report = interaction.BeginReport();
+            interaction.RecordCall(span with { Integration = "openai", InputTokens = 100, CostUsd = null });
+        }, cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(timeout, cancellation);
+            await Task.Run(() => interaction.End(), cancellation).WaitAsync(timeout, cancellation);
+        }
+        finally
+        {
+            release.Set();
+            await streamReport.WaitAsync(timeout, cancellation);
+        }
+        var response = recorder.Response();
+        Assert.Equal(1, (long?)response["llm_call_count"]);
+        Assert.Equal(0.50, (double?)response["total_cost_usd"]);
+        Assert.Null(response["total_credits"]);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void DefaultPricing_TwinRetryAndByokEnrichmentShareAttemptLimit(bool spanUsageUnknown)
@@ -396,18 +471,18 @@ public sealed class PricingTests : IDisposable
         interaction.RecordCall(wrapper);
         interaction.End();
 
-        Assert.Equal(spanUsageUnknown ? 3 : 2, wrapperAttempts);
+        Assert.Equal(3, wrapperAttempts);
         Assert.Equal(3, inputs.Count);
         Assert.Equal(100, inputs[^1].InputTokens);
         Assert.Equal(3, inputs[^1].CostUsd);
-        Assert.Equal(spanUsageUnknown ? true : null, inputs[^1].Byok);
+        Assert.True(inputs[^1].Byok);
         Assert.Equal(ErrorKind.CreditsUnstable, Assert.Single(reported).Info.Kind);
         var response = recorder.Response();
         Assert.Null(response["total_credits"]);
         Assert.Equal(3, (double?)response["total_cost_usd"]);
         Assert.Null(Assert.Single(response["usage_breakdown"]!.AsArray())!["credits"]);
         var call = Assert.Single(recorder.Named("ai_llm_response_received"));
-        Assert.Equal(!spanUsageUnknown, (bool?)call["byok"]);
+        Assert.False((bool?)call["byok"]);
         Assert.Null(call["credits"]);
     }
 
@@ -836,37 +911,45 @@ public sealed class PricingTests : IDisposable
     public void Credits_StableHook_PricedOnce()
     {
         var calls = 0;
-        var credits = CreditsRunner.Price(
-            input =>
+        var recorder = Captured.Configure(options =>
+            options.Credits = input =>
             {
                 calls++;
                 return input.InputTokens / 100m;
-            },
-            () => (new CreditsInput { Model = "m", InputTokens = 250 }, 7),
-            () => 7);
+            });
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new LlmCall { Model = "m", InputTokens = 250 });
+        interaction.End();
 
-        Assert.Equal(2.5m, credits);
+        Assert.Equal(2.5, (double?)recorder.Response()["total_credits"]);
         Assert.Equal(1, calls);
     }
 
     [Fact]
     public void Credits_ThreeAttemptsThenUnstable()
     {
-        RudderStackAI.Configure(o => o.OnError = (e, info) => reported.Add((e, info)));
-        var revision = 0;
+        var call = new LlmCall { Model = "m", InputTokens = 10, ResponseId = "unstable" };
+        Interaction? interaction = null;
         var calls = 0;
-        // Each attempt, a re-entrant enrichment changes the pricing basis while the hook runs.
-        var credits = CreditsRunner.Price(
-            _ =>
+        var enrich = false;
+        var recorder = Captured.Configure(options =>
+        {
+            options.OnError = (error, info) => reported.Add((error, info));
+            options.Credits = _ =>
             {
+                if (!enrich) return 10;
                 calls++;
-                revision++;
+                interaction!.RecordCall(call with { Byok = calls % 2 == 0 });
                 return 1m;
-            },
-            () => (new CreditsInput { Model = "m" }, revision),
-            () => revision);
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(call);
+        enrich = true;
+        interaction.RecordCall(call with { Byok = true });
+        interaction.End();
 
-        Assert.Null(credits);
+        Assert.Null(recorder.Response()["total_credits"]);
         Assert.Equal(CreditsRunner.MaxAttempts, calls);
         var (error, info) = Assert.Single(reported);
         Assert.Equal(ErrorKind.CreditsUnstable, info.Kind);
@@ -877,20 +960,27 @@ public sealed class PricingTests : IDisposable
     [Fact]
     public void Credits_BasisSettlesOnSecondAttempt()
     {
-        var revision = 0;
-        var seen = new List<long>();
-        var credits = CreditsRunner.Price(
-            input =>
+        var call = new LlmCall { Model = "m", InputTokens = 10, ResponseId = "settled" };
+        Interaction? interaction = null;
+        var seen = new List<bool?>();
+        var enrich = false;
+        var recorder = Captured.Configure(options =>
+            options.Credits = input =>
             {
-                seen.Add(input.InputTokens);
-                if (revision == 0) revision = 1;
-                return input.InputTokens;
-            },
-            () => (new CreditsInput { Model = "m", InputTokens = revision == 0 ? 10 : 20 }, revision),
-            () => revision);
+                if (!enrich) return 10;
+                seen.Add(input.Byok);
+                if (input.Byok is true) return 20;
+                interaction!.RecordCall(call with { Byok = true });
+                return 10;
+            });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(call);
+        enrich = true;
+        interaction.RecordCall(call with { CallPurpose = "answer" });
+        interaction.End();
 
-        Assert.Equal(20m, credits);
-        Assert.Equal([10L, 20L], seen);
+        Assert.Equal(20, (double?)recorder.Response()["total_credits"]);
+        Assert.Equal([null, true], seen);
     }
 
     [Fact]
@@ -899,16 +989,39 @@ public sealed class PricingTests : IDisposable
         RudderStackAI.Configure(o => o.OnError = (e, info) => reported.Add((e, info)));
         var boom = new InvalidOperationException("boom");
 
-        Assert.Null(CreditsRunner.Price(_ => throw boom, () => (new CreditsInput(), 0), () => 0));
+        Assert.Equal((null, true), CreditsRunner.Invoke(_ => throw boom, new CreditsInput()));
         Assert.Same(boom, reported[0].Error);
         Assert.Equal(ErrorKind.UserCallback, reported[0].Info.Kind);
 
         ErrorReporter.Rearm();
-        Assert.Null(CreditsRunner.Price(_ => -1m, () => (new CreditsInput(), 0), () => 0));
+        Assert.Equal((null, true), CreditsRunner.Invoke(_ => -1m, new CreditsInput()));
         Assert.Equal(ErrorKind.UserCallback, reported[1].Info.Kind);
 
-        Assert.Null(CreditsRunner.Price(_ => null, () => (new CreditsInput(), 0), () => 0));
+        Assert.Equal((null, false), CreditsRunner.Invoke(_ => null, new CreditsInput()));
         Assert.Equal(2, reported.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Credits_FailingHookDoesNotRetryAfterAnEnrichment(bool throws)
+    {
+        var call = new LlmCall { Model = "m", ResponseId = "repeat", InputTokens = 10 };
+        Interaction? interaction = null;
+        var attempts = 0;
+        var recorder = Captured.Configure(options => options.Credits = _ =>
+        {
+            if (++attempts == 1) return 10;
+            interaction!.RecordCall(call with { Byok = true });
+            return throws ? throw new InvalidOperationException("credits") : -1;
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(call);
+        interaction.RecordCall(call with { CallPurpose = "answer" });
+        interaction.End();
+
+        Assert.Equal(2, attempts);
+        Assert.Null(recorder.Response()["total_credits"]);
     }
 
     private static double? Cost(string? provider, string? model, long input, long output = 0) =>

@@ -2,8 +2,8 @@ namespace RudderStack.AI;
 
 /// <summary>
 /// Prices one successful model call in your own credits; <see langword="null"/> when the call has no credit price. Keep it
-/// free of side effects and idempotent: concurrent or re-entrant enrichment of the same call can run it again, up to three
-/// times; after that the credits are omitted and <see cref="ErrorKind.CreditsUnstable"/> is reported.
+/// free of side effects and idempotent: concurrent or re-entrant enrichment can run it again, with at most three attempts
+/// per call. If the basis still changes, credits are omitted and <see cref="ErrorKind.CreditsUnstable"/> is reported.
 /// </summary>
 /// <param name="input">The call to price.</param>
 /// <returns>Credits, 0 or more, or <see langword="null"/>.</returns>

@@ -13,7 +13,7 @@ internal static class Ambient
     internal static readonly AsyncLocal<Interaction?> Interaction = new();
 
     /// <summary>The interaction whose stream report runs on this flow (its <c>End</c> must not wait for itself).</summary>
-    internal static readonly AsyncLocal<Interaction?> Report = new();
+    internal static readonly AsyncLocal<Interaction.ReportScope?> Report = new();
 
     /// <summary>The current SDK span.</summary>
     internal static readonly AsyncLocal<SdkSpan?> Span = new();

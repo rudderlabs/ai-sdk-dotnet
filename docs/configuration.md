@@ -158,7 +158,9 @@ RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 
 Defaults use global Vertex AI rates and exclude regional and multi-region surcharges, Azure data-zone and regional premiums, and time-of-day discounts. Audio, image and other modality tokens are priced at text rates; fine-tuned IDs (`ft:...`) and mainly audio, image and realtime models have no default price. Batch pricing requires a reported batch tier. A tier multiplier applies to every token rate, so estimates are off when rates are discounted differently (for example, OpenAI batch cache reads and some long-context tiers). Register your own price for these cases or for negotiated rates. Aggregate usage is priced as one call, so it can cross a long-context threshold no individual call crossed.
 
-`Credits` prices each successful call in your own units. `CreditsInput` includes the call's tokens and, when known, `CostUsd` and `CostSource`. The hook must return the same value for the same input; it is retried up to three times if pricing changes underneath it. Past that, the credits are omitted and `ErrorKind.CreditsUnstable` is reported.
+`Credits` prices each successful call in your own units. `CreditsInput` includes the call's tokens and, when known, `CostUsd` and `CostSource`. The hook must return the same value for the same input. When wrapper and tracing reports merge, explicit credits (including zero) take precedence; otherwise only the hook result for the merged input counts. Each call has at most three hook attempts, including attempts before the merge. If the input keeps changing after that, calculated credits are omitted and `ErrorKind.CreditsUnstable` is reported.
+
+A wrapper can still emit its call event before its tracing twin arrives. Ending with merged pricing in flight does not wait for the hook; the merged call counts once without the pending calculated credits.
 
 ## Classifier and evaluator
 
