@@ -40,6 +40,7 @@ internal sealed class RecordedCall
     internal CostSource? CostSource { get; set; }
 
     internal bool CostExplicit { get; set; }
+    internal bool CostReplaced { get; set; }
 
     internal decimal? Credits { get; set; }
 
@@ -524,6 +525,9 @@ internal sealed class CallAccounting
     internal static void MergeInto(RecordedCall kept, RecordedCall later)
     {
         var reportedCost = later.CostExplicit ? later.CostUsd : kept.CostExplicit ? kept.CostUsd : null;
+        var replacedTwin = later.CostReplaced ? later : kept.CostReplaced ? kept : null;
+        var replacedCost = replacedTwin?.CostUsd;
+        var replacedServerToolCost = replacedTwin?.ServerToolCostUsd;
         var earlierCredits = kept.CreditsExplicit ? kept.Credits : null;
         var laterCredits = later.CreditsExplicit ? later.Credits : null;
         kept.Matched = true;
@@ -546,6 +550,7 @@ internal sealed class CallAccounting
             kept.ServerToolCostUsd = later.ServerToolCostUsd;
             kept.CostUsd = later.CostUsd;
             kept.CostExplicit = later.CostExplicit;
+            kept.CostReplaced = later.CostReplaced;
             kept.CostSource = later.CostSource;
             kept.UsageKnown = true;
         }
@@ -570,15 +575,19 @@ internal sealed class CallAccounting
         }
         if (kept.ErrorType is not null)
         {
-            kept.CostUsd = reportedCost;
-            kept.CostExplicit = reportedCost is not null;
-            kept.CostSource = reportedCost is not null ? CostSource.Reported : null;
-            kept.ServerToolCostUsd = null;
+            var keepReplaced = kept.ErrorType != "cancelled" && replacedCost is not null;
+            kept.CostUsd = keepReplaced ? replacedCost : reportedCost;
+            kept.CostExplicit = !keepReplaced && reportedCost is not null;
+            kept.CostReplaced = keepReplaced;
+            kept.CostSource = keepReplaced ? CostSource.Registered : reportedCost is not null ? CostSource.Reported : null;
+            kept.ServerToolCostUsd = keepReplaced ? replacedServerToolCost : null;
         }
-        else if (!kept.CostExplicit && reportedCost is not null)
+        else if (!kept.CostExplicit && reportedCost is not null &&
+            !(RudderStackAI.Options.PreferRegisteredPrices && kept.CostSource == CostSource.Registered))
         {
             kept.CostUsd = reportedCost;
             kept.CostExplicit = true;
+            kept.CostReplaced = false;
             kept.CostSource = CostSource.Reported;
             kept.ServerToolCostUsd = null;
         }
@@ -649,7 +658,7 @@ internal static class Totals
 
     /// <summary>
     /// Sum of the known costs, or null when no call was priced or a successful one was not (a partial total would
-    /// understate spend). Failed calls add only a cost their framework reported (Node <c>pricedTotal</c>).
+    /// understate spend). Failed calls add only a reported cost or the registered price that replaced it (Node <c>pricedTotal</c>).
     /// </summary>
     internal static (decimal CostUsd, CostSource Source)? Priced(IReadOnlyCollection<RecordedCall> calls)
     {

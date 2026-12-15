@@ -133,7 +133,7 @@ internal static class PriceRegistry
     /// prefix and then without its vendor prefix; for <c>azure.ai.openai</c> a mapped deployment is priced as its base
     /// model; a router's vendor-prefixed name (<c>openai/gpt-4o</c>) also matches the bare name's price.
     /// </summary>
-    internal static (PriceEntry Price, CostSource Source)? Lookup(string? provider, string? model)
+    internal static (PriceEntry Price, CostSource Source)? Lookup(string? provider, string? model, bool registeredOnly = false)
     {
         if (string.IsNullOrEmpty(model)) return null;
         var p = (provider ?? "").ToLowerInvariant();
@@ -158,7 +158,7 @@ internal static class PriceRegistry
 
         if (Best(Volatile.Read(ref prices), p, candidates, shipped: false) is { } registered)
             return (registered, CostSource.Registered);
-        if (!RudderStackAI.Options.DefaultPrices) return null;
+        if (registeredOnly || !RudderStackAI.Options.DefaultPrices) return null;
         return Volatile.Read(ref defaults).Value.TryGetValue(Service(p), out var bucket) &&
             Best(bucket, p, candidates, shipped: true) is { } fallback ? (fallback, CostSource.Default) : null;
     }

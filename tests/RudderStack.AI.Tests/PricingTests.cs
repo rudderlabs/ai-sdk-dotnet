@@ -29,6 +29,124 @@ public sealed class PricingTests : IDisposable
         Assert.Equal(2, Cost("openai", "m", 1_000_000));
     }
 
+    [Theory]
+    [InlineData(true, true, false, 1000, null, 0.5, 0.007, "registered")]
+    [InlineData(false, true, false, 1000, null, 0.5, 0.5, "reported")]
+    [InlineData(true, false, false, 1000, null, 0.5, 0.5, "reported")]
+    [InlineData(true, true, true, 1000, null, 0.5, 0.5, "reported")]
+    [InlineData(true, true, false, 0, null, 0.5, 0.5, "reported")]
+    [InlineData(true, true, false, 1000, "api_error", 0.5, 0.007, "registered")]
+    [InlineData(true, true, false, 1000, "api_error", null, null, null)]
+    [InlineData(true, false, false, 1000, "api_error", 0.5, 0.5, "reported")]
+    [InlineData(true, true, false, 1000, "cancelled", null, null, null)]
+    [InlineData(true, true, false, 1000, "cancelled", 0.5, 0.5, "reported")]
+    public void PreferRegisteredPrices_OverridesOnlyApplicableReportedCosts(
+        bool preferRegistered, bool registered, bool usageUnknown, long tokens, string? errorType,
+        double? reportedCost, double? expectedCost, string? expectedSource)
+    {
+        SetDefaults("""[{"provider":"openai","model":"m","input_per_mtok":2,"output_per_mtok":0}]""");
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(o =>
+        {
+            o.PreferRegisteredPrices = preferRegistered;
+            o.EmitLlmCalls = true;
+            o.Credits = input =>
+            {
+                inputs.Add(input);
+                return null;
+            };
+        });
+        if (registered) RudderStackAI.RegisterPrice("m", new ModelPrice(7, 0));
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new()
+        {
+            Provider = "openai",
+            Model = "m",
+            InputTokens = tokens,
+            UsageUnknown = usageUnknown,
+            ErrorType = errorType,
+            CostUsd = reportedCost,
+        });
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(expectedCost, (double?)response["total_cost_usd"]);
+        Assert.Equal(expectedSource, (string?)response["total_cost_source"]);
+        var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        Assert.Equal(expectedCost, (double?)entry["cost_usd"]);
+        Assert.Equal(expectedSource, (string?)entry["cost_source"]);
+        var emitted = Assert.Single(recorder.Named("ai_llm_response_received"));
+        Assert.Equal(expectedCost, (double?)emitted["cost_usd"]);
+        Assert.Equal(expectedSource, (string?)emitted["cost_source"]);
+        if (errorType is null && !usageUnknown)
+        {
+            var input = Assert.Single(inputs);
+            Assert.Equal(expectedCost, input.CostUsd);
+            Assert.Equal(expectedSource, input.CostSource);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true, null, 0.5, 0.007, "registered")]
+    [InlineData(true, false, null, 0.5, 0.007, "registered")]
+    [InlineData(false, true, null, 0.5, 0.5, "reported")]
+    [InlineData(true, true, "api_error", 0.5, 0.007, "registered")]
+    [InlineData(true, false, "api_error", 0.5, 0.007, "registered")]
+    [InlineData(false, true, "api_error", 0.5, 0.5, "reported")]
+    [InlineData(true, true, "api_error", null, null, null)]
+    public void PreferRegisteredPrices_TwinCosts(
+        bool preferRegistered, bool spanFirst, string? errorType, double? reportedCost,
+        double? expectedCost, string? expectedSource)
+    {
+        var inputs = new List<CreditsInput>();
+        var recorder = Captured.Configure(o =>
+        {
+            o.PreferRegisteredPrices = preferRegistered;
+            o.Credits = input =>
+            {
+                inputs.Add(input);
+                return null;
+            };
+        });
+        RudderStackAI.RegisterPrice("m", new ModelPrice(7, 0));
+        var span = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "tracing",
+            ResponseId = "twin",
+            UsageUnknown = reportedCost is not null,
+            InputTokens = 1000,
+            CostUsd = errorType is null ? reportedCost : null,
+        };
+        var wrapper = new LlmCall
+        {
+            Provider = "openai",
+            Model = "m",
+            Integration = "openai",
+            ResponseId = "twin",
+            InputTokens = 1000,
+            ErrorType = errorType,
+            CostUsd = errorType is not null ? reportedCost : null,
+        };
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(spanFirst ? span : wrapper);
+        interaction.RecordCall(spanFirst ? wrapper : span);
+        interaction.End();
+
+        var response = recorder.Response();
+        Assert.Equal(expectedCost, (double?)response["total_cost_usd"]);
+        Assert.Equal(expectedSource, (string?)response["total_cost_source"]);
+        var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        Assert.Equal(expectedCost, (double?)entry["cost_usd"]);
+        Assert.Equal(expectedSource, (string?)entry["cost_source"]);
+        if (errorType is null)
+        {
+            Assert.Equal(expectedCost, inputs[^1].CostUsd);
+            Assert.Equal(expectedSource, inputs[^1].CostSource);
+        }
+    }
+
     [Fact]
     public void DefaultPricing_MatchesServiceCandidatesTagsAndRegisteredOverrides()
     {

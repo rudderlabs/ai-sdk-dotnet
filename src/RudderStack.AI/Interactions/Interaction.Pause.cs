@@ -893,6 +893,7 @@ public sealed partial class Interaction
         var errorType = Str("error_type");
         var cost = Money("cost_usd");
         var credits = Money("credits");
+        var costSource = CostSources.Parse(Str("cost_source"));
         var count = Clamp(Math.Max(1, Whole("call_count", 1)));
         var now = RudderStackAI.Clock.GetUtcNow();
         var c = new RecordedCall
@@ -941,7 +942,9 @@ public sealed partial class Interaction
         };
         if (c.ErrorType is not null)
         {
-            if (!c.CostExplicit) c.CostUsd = null;
+            c.CostReplaced = c.ErrorType != "cancelled" && costSource == CostSource.Registered && c.CostUsd is not null;
+            if (c.CostReplaced) c.CostExplicit = false;
+            if (!c.CostExplicit && !c.CostReplaced) c.CostUsd = null;
             if (!c.CreditsExplicit) c.Credits = null;
         }
         if (Flag("unpriced") == true)
@@ -950,7 +953,7 @@ public sealed partial class Interaction
             c.ErrorType = null;
         }
         if (Flag("fees_unknown") == true) c.ServerToolCostUsd = null;
-        c.CostSource = c.CostUsd is null ? null : CostSources.Parse(Str("cost_source")) ??
+        c.CostSource = c.CostUsd is null ? null : costSource ??
             (c.CostExplicit ? CostSource.Reported : CostSource.Registered);
         // Legacy Go snapshots used this flag for a folded group's partial credits.
         if (Flag("uncredited") == true) c.Credits = null;

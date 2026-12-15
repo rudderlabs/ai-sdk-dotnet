@@ -50,6 +50,9 @@ public sealed class AIOptions
     /// <summary>Use the SDK's default list prices when no cost was reported and no registered price matches. On by default.</summary>
     public bool DefaultPrices { get; set; } = true;
 
+    /// <summary>Use a matching registered price over a reported cost when usage is known. Off by default.</summary>
+    public bool PreferRegisteredPrices { get; set; }
+
     /// <summary>
     /// Mask emails, phone numbers, payment cards, IP addresses, API keys and tokens, US Social Security numbers and IBANs
     /// in the opt-in text fields. On by default; <see langword="false"/> sends text unmasked. Names and addresses are not caught.

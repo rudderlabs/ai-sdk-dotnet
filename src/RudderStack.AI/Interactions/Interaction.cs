@@ -557,13 +557,19 @@ public sealed partial class Interaction
         var cost = reported is { } rc ? InteractionState.Money(rc) : null;
         CostSource? costSource = cost is not null ? CostSource.Reported : null;
         decimal? serverFee = null;
-        // Failed calls keep reported amounts, but never estimates from usage.
-        if (input.ErrorType is null && cost is null && usageKnown)
+        var overrideReported = options.PreferRegisteredPrices && cost is not null && usageKnown &&
+            (inputTokens > 0 || outputTokens > 0) && input.ErrorType != "cancelled";
+        var costReplaced = false;
+        if ((input.ErrorType is null && cost is null && usageKnown) || overrideReported)
         {
-            var priced = CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens, serviceTier, serverTools);
-            cost = priced?.CostUsd;
-            costSource = priced?.Source;
-            serverFee = priced?.ServerToolCostUsd;
+            if (CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens,
+                serviceTier, serverTools, registeredOnly: overrideReported) is { } priced)
+            {
+                cost = priced.CostUsd;
+                costSource = priced.Source;
+                serverFee = priced.ServerToolCostUsd;
+                costReplaced = overrideReported;
+            }
         }
         var callCount = Math.Max(input.CallCount, 1);
         var agentName = InteractionState.NonEmpty(input.AgentName);
@@ -589,7 +595,8 @@ public sealed partial class Interaction
             ServerToolCostUsd = serverFee,
             CostUsd = cost,
             CostSource = costSource,
-            CostExplicit = reported is not null,
+            CostExplicit = reported is not null && !costReplaced,
+            CostReplaced = costReplaced,
             Credits = explicitCredits,
             CreditsExplicit = explicitCredits is not null,
             AgentName = agentName,

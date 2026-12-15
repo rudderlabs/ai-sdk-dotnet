@@ -26,6 +26,32 @@ public sealed class PauseResumeTests : IDisposable
 
     public void Dispose() => RudderStackAI.ResetForTests();
 
+    [Fact]
+    public void Restore_FailedPendingCallKeepsItsReplacedCostWithOptionOff()
+    {
+        var recorder = Configure(o => o.PreferRegisteredPrices = true);
+        RudderStackAI.RegisterPrice("m", new ModelPrice(7, 0));
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        recorder.OnNext("ai_response_received", () => interaction.RecordCall(new()
+        {
+            Provider = "openai",
+            Model = "m",
+            InputTokens = 1000,
+            ErrorType = "api_error",
+            CostUsd = 0.5,
+        }));
+        var snapshot = Portable(interaction.Pause());
+        RudderStackAI.Configure(o => o.PreferRegisteredPrices = false);
+        Restore(snapshot).End();
+
+        var response = Last(recorder);
+        Assert.Equal(0.007, (double?)response["total_cost_usd"]);
+        Assert.Equal("registered", (string?)response["total_cost_source"]);
+        var entry = Assert.Single(response["usage_breakdown"]!.AsArray())!;
+        Assert.Equal(0.007, (double?)entry["cost_usd"]);
+        Assert.Equal("registered", (string?)entry["cost_source"]);
+    }
+
     // Shared fixtures
 
     public static TheoryData<string> SegmentCases() => [.. FixtureLoader.Load(Segments).Cases.Select(c => c.Name)];
