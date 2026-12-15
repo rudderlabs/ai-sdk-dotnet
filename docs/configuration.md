@@ -142,6 +142,8 @@ The SDK ships default list prices from [genai-prices](https://github.com/pydanti
 
 Default prices are on unless you set `RudderStackAI.Configure(o => o.DefaultPrices = false)`. With them off, only reported costs and registered prices are used; `EstimateCost` returns `null` if no registered price matches.
 
+Reported costs can be wrong for you, for example when a provider bills above the list price a framework reports. Set `RudderStackAI.Configure(o => o.PreferRegisteredPrices = true)` and a matching registered price replaces a reported cost, on successful and failed calls, when the call's token usage is known (`cost_source: "registered"`). Default prices never replace a reported cost. Off by default.
+
 ```csharp
 RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 {
@@ -149,12 +151,12 @@ RudderStackAI.Configure(o => o.Prices = new Dictionary<string, ModelPrice>
 });
 ```
 
-1. **Reported cost** wins: for example, OpenRouter `usage.cost`, LiteLLM `x-litellm-response-cost`, or a provider or framework's cost passed in `LlmCall.CostUsd`.
+1. **Reported cost** wins unless the registered-price override applies: for example, OpenRouter `usage.cost`, LiteLLM `x-litellm-response-cost`, or a provider or framework's cost passed in `LlmCall.CostUsd`.
 2. **Registered prices** come next. `RegisterPrice`, `RegisterPrices` and `Configure(o => o.Prices = ...)` add to the same table; `ClearPrices` clears only that table. A name matches exactly, with a version suffix, or as the bare name in a router ID (`gpt-4o` matches `openai/gpt-4o-2024-08-06`, not `gpt-4o-mini`). The longest match wins; on a tie the exact provider beats its alias, which beats a provider-independent price. Cache rates fall back to the input rate; 1-hour writes fall back to the cache-write rate. `TierMultipliers` apply to token rates (default 1×); `LongContext` rates apply to every token above the input threshold, and `ServerToolFees` are added only when every tool kind used has a fee. Costs round half-up to eight decimals.
 3. **Default prices** use the same matching rules, but only for their provider or its same-service alias. Tags such as `:free` are not version suffixes, so they need an exact default key. Any matching registered price beats a default, regardless of name length.
 4. **Tokens only** when none matches. `EstimateCost` uses registered prices, then defaults if enabled, and returns `null` for an unpriced `CostInput`.
 
-`cost_source` identifies `reported`, `registered` or `default` cost on calls and usage breakdowns. Totals use `total_cost_source` and take the least certain source in the sum (`default`, then `registered`, then `reported`). `classifier_cost_source` accompanies `classifier_cost_usd`, which is not included in the totals. Server-tool fees are part of the cost and have no source of their own. See [events](events.md#cost) for when costs are omitted.
+`cost_source` identifies `reported`, `registered` or `default` cost on calls and usage breakdowns. Totals use `total_cost_source` and take the least certain source in the sum (`default`, then `registered`, then `reported`). `classifier_cost_source` accompanies `classifier_cost_usd`, which is not included in the totals. Server-tool fees are part of the cost and have no source of their own. See [events](events.md#cost) for when costs are omitted. With `PreferRegisteredPrices`, a failed call that reported a cost and has known token usage gets the registered price instead, and that cost counts in totals.
 
 Defaults use global Vertex AI rates and exclude regional and multi-region surcharges, Azure data-zone and regional premiums, and time-of-day discounts. Audio, image and other modality tokens are priced at text rates; fine-tuned IDs (`ft:...`) and mainly audio, image and realtime models have no default price. Batch pricing requires a reported batch tier. A tier multiplier applies to every token rate, so estimates are off when rates are discounted differently (for example, OpenAI batch cache reads and some long-context tiers). Register your own price for these cases or for negotiated rates. Aggregate usage is priced as one call, so it can cross a long-context threshold no individual call crossed.
 

@@ -183,6 +183,9 @@ public static partial class CoreOps
                     case "default_prices":
                         o.DefaultPrices = p.Value.GetBoolean();
                         break;
+                    case "prefer_registered_prices":
+                        o.PreferRegisteredPrices = p.Value.GetBoolean();
+                        break;
                     case "clock":
                         UseClock(ctx, p.Value);
                         break;

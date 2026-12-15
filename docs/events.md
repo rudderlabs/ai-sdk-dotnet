@@ -162,9 +162,9 @@ Token counts follow one convention for every provider: input includes cached and
 
 ## Cost
 
-A call's cost is, in order: the `CostUsd` the provider or gateway reported (OpenRouter and LiteLLM `usage.cost`, LiteLLM's `x-litellm-response-cost` header); a matching [registered price](configuration.md#pricing); or a matching default list price. If none is available, the call keeps its tokens without `cost_usd`. Call events and `usage_breakdown` entries pair `cost_usd` with `cost_source` (`reported`, `registered`, or `default`).
+A call's cost is, in order: the `CostUsd` the provider or gateway reported (OpenRouter and LiteLLM `usage.cost`, LiteLLM's `x-litellm-response-cost` header); a matching [registered price](configuration.md#pricing); or a matching default list price. With `PreferRegisteredPrices`, a matching registered price can replace a reported cost. If none is available, the call keeps its tokens without `cost_usd`. Call events and `usage_breakdown` entries pair `cost_usd` with `cost_source` (`reported`, `registered`, or `default`).
 
-A failed call (including a cancelled call) or one with unknown usage is priced only from a reported `CostUsd`. `total_cost_usd` is sent only when at least one call was priced and every successful call was, so a partial total never understates spend. `total_cost_source` is the least certain source among the summed calls: `default`, then `registered`, then `reported`. A priced `0` is sent as `0`. Costs round half-up to 8 decimals. `Credits` follows the same rule: omitted when any successful call has no credit price.
+A failed call (including a cancelled call) or one with unknown usage is priced only from a reported `CostUsd`, unless a registered price replaces it on a non-cancelled call with known usage. `total_cost_usd` is sent only when at least one call was priced and every successful call was, so a partial total never understates spend. `total_cost_source` is the least certain source among the summed calls: `default`, then `registered`, then `reported`. A priced `0` is sent as `0`. Costs round half-up to 8 decimals. `Credits` follows the same rule: omitted when any successful call has no credit price.
 
 ## tool_breakdown
 

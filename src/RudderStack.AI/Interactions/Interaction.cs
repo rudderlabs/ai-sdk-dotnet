@@ -554,17 +554,7 @@ public sealed partial class Interaction
         var serverTools = input.ServerToolCalls?.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) ?? [];
         var usageKnown = !input.UsageUnknown;
         var reported = CostCalculator.ReportedCost(input.CostUsd);
-        var cost = reported is { } rc ? InteractionState.Money(rc) : null;
-        CostSource? costSource = cost is not null ? CostSource.Reported : null;
-        decimal? serverFee = null;
-        // Failed calls keep reported amounts, but never estimates from usage.
-        if (input.ErrorType is null && cost is null && usageKnown)
-        {
-            var priced = CostCalculator.Price(provider, model, inputTokens, outputTokens, cachedTokens, writeTokens, write1hTokens, serviceTier, serverTools);
-            cost = priced?.CostUsd;
-            costSource = priced?.Source;
-            serverFee = priced?.ServerToolCostUsd;
-        }
+        var reportedUsd = reported is { } rc ? InteractionState.Money(rc) : null;
         var callCount = Math.Max(input.CallCount, 1);
         var agentName = InteractionState.NonEmpty(input.AgentName);
         var timed = input.StartedAt is not null;
@@ -586,9 +576,8 @@ public sealed partial class Interaction
             CacheWrite1hTokens = write1hTokens,
             ServiceTier = serviceTier,
             ServerToolCallCount = serverTools.Values.Aggregate(0L, (a, n) => Totals.Add(a, n)),
-            ServerToolCostUsd = serverFee,
-            CostUsd = cost,
-            CostSource = costSource,
+            ServerToolCalls = serverTools.Count > 0 ? serverTools : null,
+            ReportedCost = reportedUsd is { } usd ? (usd, CostSource.Reported) : null,
             CostExplicit = reported is not null,
             Credits = explicitCredits,
             CreditsExplicit = explicitCredits is not null,
@@ -611,6 +600,8 @@ public sealed partial class Interaction
             SpanId = input.SpanId,
             Span = input.Span,
         };
+        if (recorded.ReportedCost is not null) recorded.ApplyReportedCost(options.PreferRegisteredPrices);
+        else if (recorded.ErrorType is null && recorded.UsageKnown) recorded.ApplyEstimatedCost(model);
         var hook = options.Credits;
         RecordedCall? repeat = null;
         var repeatMatched = false;
@@ -889,7 +880,7 @@ public sealed partial class Interaction
     private static CreditsInput CreditsInputOf(RecordedCall call) => new()
     {
         Provider = call.Provider,
-        Model = call.RawModel ?? call.Model,
+        Model = call.UsageModel,
         InputTokens = call.InputTokens,
         OutputTokens = call.OutputTokens,
         ReasoningTokens = call.ReasoningTokens,

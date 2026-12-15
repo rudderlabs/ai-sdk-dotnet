@@ -25,9 +25,10 @@ internal static class CostCalculator
         long cacheWriteTokens,
         long cacheWrite1hTokens,
         string? serviceTier,
-        IReadOnlyDictionary<string, int>? serverToolCalls)
+        IReadOnlyDictionary<string, int>? serverToolCalls,
+        bool registeredOnly = false)
     {
-        if (PriceRegistry.Lookup(provider, model) is not { } match) return null;
+        if (PriceRegistry.Lookup(provider, model, registeredOnly) is not { } match) return null;
         var (price, source) = match;
         try
         {
@@ -79,7 +80,7 @@ internal static class CostCalculator
     }
 
     /// <summary>
-    /// A cost a provider or gateway reported, which wins over any estimate: a number or a decimal string
+    /// A cost a provider or gateway reported: a number or a decimal string
     /// (<c>"0.0012"</c>, <c>"1.2e-05"</c>). Anything else (null, blank, negative, not finite) is no cost.
     /// </summary>
     internal static double? ReportedCost(object? value)
