@@ -6,8 +6,8 @@
 
 AI product events for .NET services, sent through your [RudderAnalytics](https://www.nuget.org/packages/RudderAnalytics) client using the [AI events spec v0.4](spec/ai-events-v0.4.schema.json):
 
-- Each user turn produces track events for the prompt, the answer (models, tokens, cost, latency, status), feedback and scores, across all its model calls.
-- Background agents get the same events through tasks.
+- Each user turn reports the prompt and answer (models, tokens, cost, latency, status), across all its model calls; your app can report feedback with `TrackAction` and scores through an evaluator or `TrackScore`.
+- Background tasks report answers and evaluator scores; your app can report feedback with `TrackAction` and scores with `TrackScore`.
 - MCP servers report clients, tools, resources and prompts independently of LLM calls.
 
 ```
