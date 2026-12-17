@@ -620,6 +620,8 @@ public sealed class EventPrivacyTests
             if (eviction == "pending") await RetryQuestion(tracking, server, 200, "evict-1", ct);
             await RegisterQuestion(tracking, server, 201, "fresh", ct);
             await RetryQuestion(tracking, server, 202, "fresh", ct);
+            // A retry's event is built after the call returns, and masking its names reads the clock; finish before it moves.
+            Assert.True(await RudderStackAI.FlushAsync(ct: ct));
             clock.Advance(TimeSpan.FromHours(1));
             await RegisterQuestion(tracking, server, 203, "fresh", ct);
             await RetryQuestion(tracking, server, 204, "fresh", ct);
