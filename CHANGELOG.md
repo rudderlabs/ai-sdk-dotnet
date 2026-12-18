@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.21.1](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.21.0...v0.21.1) (2026-12-17)
+
+
+### Miscellaneous
+
+* apply security best practices from step security ([#34](https://github.com/rudderlabs/ai-sdk-dotnet/issues/34)) ([35358b2](https://github.com/rudderlabs/ai-sdk-dotnet/commit/35358b2f78215c291bef04d6a106ed098bc07ab5))
+* **mcp:** flush before the eviction test moves the clock [SDK-7698] ([#56](https://github.com/rudderlabs/ai-sdk-dotnet/issues/56)) ([e795cdb](https://github.com/rudderlabs/ai-sdk-dotnet/commit/e795cdb4443784b7132337ecd8e3c49bcc1b1c8f))
+* wait up to an hour for nuget.org in the release check [SDK-7637] ([#53](https://github.com/rudderlabs/ai-sdk-dotnet/issues/53)) ([be7c18e](https://github.com/rudderlabs/ai-sdk-dotnet/commit/be7c18e8e1ad59df40c19a87e5987249c563b56d))
+
+
+### Documentation
+
+* add private vulnerability reporting to SECURITY.md [SDK-7643] ([#55](https://github.com/rudderlabs/ai-sdk-dotnet/issues/55)) ([09a3739](https://github.com/rudderlabs/ai-sdk-dotnet/commit/09a373963272ae08e2718561ec09d3580e4869f0))
+* **readme:** say which AI events the app reports [SDK-7720] ([#54](https://github.com/rudderlabs/ai-sdk-dotnet/issues/54)) ([aa866ed](https://github.com/rudderlabs/ai-sdk-dotnet/commit/aa866edff6ec5b352027e21315a2bfd4cb16a5c4))
+
 ## [0.21.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.20.0...v0.21.0) (2026-12-15)
 
 
