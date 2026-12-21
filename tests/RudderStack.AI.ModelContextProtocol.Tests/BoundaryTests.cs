@@ -235,6 +235,55 @@ public sealed class BoundaryTests
     });
 
     [Fact]
+    public async Task ResolveToolNameDoesNotReorderDynamicAndRegisteredCalls()
+    {
+        static async Task<(int Dynamic, int Registered)> CallIndexes(bool resolveToolName)
+        {
+            var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            (int Dynamic, int Registered) indexes = default;
+            await Stream(async (server, client, recorder, ct) =>
+            {
+                var options = McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException()).Options;
+                if (resolveToolName) options.ResolveToolName = (name, _) => name + "_resolved";
+                Task Call(int id, string name) => client.SendRequestAsync(new JsonRpcRequest
+                {
+                    Id = new(id),
+                    Method = "tools/call",
+                    Params = new JsonObject { ["name"] = name, ["_meta"] = new JsonObject { ["com.rudderstack/interaction_id"] = "ca761232-ed42-11ce-bacd-00aa0057b223" } },
+                }, ct);
+                var dynamicCall = Call(100, "dynamic");
+                try
+                {
+                    await listed.Task.WaitAsync(ct);
+                    await Call(101, "registered");
+                }
+                finally { release.TrySetResult(); }
+                await dynamicCall;
+                await Flush(ct);
+                int Index(string name)
+                {
+                    var p = Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called" && McpValues.Text(t["properties"]?["tool_name"]) == name)["properties"]!;
+                    Assert.Equal(resolveToolName ? name + "_resolved" : null, McpValues.Text(p["resolved_tool_name"]));
+                    return p["call_index"]!.GetValue<int>();
+                }
+                indexes = (Index("dynamic"), Index("registered"));
+            }, configure: b => b.WithTools([McpServerTool.Create(() => "registered", new() { Name = "registered" })])
+                .WithListToolsHandler(async (_, ct) =>
+                {
+                    listed.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                    return new ListToolsResult { Tools = [new Tool { Name = "dynamic", InputSchema = System.Text.Json.JsonSerializer.SerializeToElement(new { type = "object" }) }] };
+                }));
+            return indexes;
+        }
+
+        var withoutResolver = await CallIndexes(false);
+        Assert.Equal((0, 1), withoutResolver);
+        Assert.Equal(withoutResolver, await CallIndexes(true));
+    }
+
+    [Fact]
     public Task ResolveToolNameFailureSendsNothingAndKeepsTheCall() => Stream(async (server, client, recorder, ct) =>
     {
         var errors = new List<ErrorKind>();
