@@ -250,7 +250,7 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                     var ownership = InjectionEnabled(o, toolName);
                     var contextArgument = o.RequestContext?.Enabled == true && r.Arguments.ContainsKey("request_context");
                     catalogReady = LearnTools(context.Server, message, state.Catalog, ownership);
-                    if (ownership || contextArgument)
+                    if (ownership || contextArgument || o.ResolveToolName is not null)
                     {
                         await catalogReady.WaitAsync(ct).ConfigureAwait(false);
                         lock (gate) state.Catalog.Tools.TryGetValue(toolName, out r.Tool);
@@ -267,6 +267,11 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                     if (message.Params is JsonObject original && original["arguments"] is JsonObject args) args.Remove("request_context");
                 }
                 Merge(r.Extra, callerModel);
+                if (r.Tool is not null && !r.Injected && o.ResolveToolName is { } resolve)
+                {
+                    try { McpValues.Put(r.Extra, "resolved_tool_name", McpValues.ResolvedToolName(resolve(r.Name, r.Arguments.DeepClone().AsObject()))); }
+                    catch (Exception e) { CallbackError(e, "resolveToolName"); }
+                }
                 r.Extra["progress_requested"] = meta?.ContainsKey("progressToken") == true;
             }
             else if (message.Method == "resources/read")

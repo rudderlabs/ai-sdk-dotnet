@@ -19,6 +19,8 @@ public sealed class RudderStackMcpOptions
     public Func<McpIdentifyContext, McpClientInfo?>? ClientInfoFallback { get; set; }
     /// <summary>Classifies an isError result using a spec MCP error category.</summary>
     public Func<string, JsonObject, string?>? ClassifyToolError { get; set; }
+    /// <summary>Names the real tool behind a registered run tool from its arguments; sent as resolved_tool_name.</summary>
+    public Func<string, JsonObject, string?>? ResolveToolName { get; set; }
     /// <summary>Customer-named events keyed by registered tool name.</summary>
     public IReadOnlyDictionary<string, ToolEventRule>? EventRules { get; set; }
     /// <summary>Optional schema context injection.</summary>

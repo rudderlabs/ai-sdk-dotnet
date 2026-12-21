@@ -200,6 +200,51 @@ public sealed class BoundaryTests
         Assert.Contains(ErrorKind.UserCallback, errors);
     });
 
+    private static Task ResolveStream(Func<RudderStackMcpOptions, List<(string, JsonObject)>, Task> arrange, Func<McpClient, Recorder, List<(string, JsonObject)>, CancellationToken, Task> act) => Stream(async (server, client, recorder, ct) =>
+    {
+        var seen = new List<(string, JsonObject)>();
+        await arrange(McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException()).Options, seen);
+        await act(client, recorder, seen, ct);
+    });
+
+    [Fact]
+    public Task ResolveToolNameIsSentAndSeesArgumentsWithoutRequestContext() => ResolveStream((o, seen) =>
+    {
+        o.ResolveToolName = (name, args) => { seen.Add((name, args)); return "calibrate_start"; };
+        return Task.CompletedTask;
+    }, async (client, recorder, seen, ct) =>
+    {
+        await client.CallToolAsync("echo", new Dictionary<string, object?> { ["tool"] = "calibrate_start", ["request_context"] = new { intent = "lookup" } }, cancellationToken: ct); await Flush(ct);
+        var p = Properties(recorder, "mcp_tool_called");
+        Assert.Equal("calibrate_start", McpValues.Text(p["resolved_tool_name"])); Assert.Equal("echo", McpValues.Text(p["tool_name"]));
+        var (name, args) = Assert.Single(seen); Assert.Equal("echo", name);
+        Assert.Equal("calibrate_start", McpValues.Text(args["tool"])); Assert.False(args.ContainsKey("request_context"));
+        Assert.Empty(SchemaValidator.Errors(Assert.Single(recorder.Tracks, t => McpValues.Text(t["event"]) == "mcp_tool_called")));
+    });
+
+    [Fact]
+    public Task ResolveToolNameIsNotCalledForUnregisteredTools() => ResolveStream((o, seen) =>
+    {
+        o.ResolveToolName = (name, args) => { seen.Add((name, args)); return "calibrate_start"; };
+        return Task.CompletedTask;
+    }, async (client, recorder, seen, ct) =>
+    {
+        await client.CallToolAsync("missing", cancellationToken: ct); await Flush(ct);
+        Assert.Empty(seen);
+        Assert.Null(Properties(recorder, "mcp_tool_called")["resolved_tool_name"]);
+    });
+
+    [Fact]
+    public Task ResolveToolNameFailureSendsNothingAndKeepsTheCall() => Stream(async (server, client, recorder, ct) =>
+    {
+        var errors = new List<ErrorKind>();
+        RudderStackAI.Configure(o => o.OnError = (_, info) => errors.Add(info.Kind));
+        McpTracking.Owners.GetValue(server.ServerOptions, _ => throw new InvalidOperationException()).Options.ResolveToolName = (_, _) => throw new InvalidOperationException("resolver failed");
+        var result = await client.CallToolAsync("echo", cancellationToken: ct); Assert.NotEqual(true, result.IsError); await Flush(ct);
+        Assert.Null(Properties(recorder, "mcp_tool_called")["resolved_tool_name"]);
+        Assert.Contains(ErrorKind.UserCallback, errors);
+    });
+
     [Fact]
     public Task ModernElicitationContinuationHasOneToolCompletion() => Stream(async (_, client, recorder, ct) =>
     {
