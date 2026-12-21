@@ -20,6 +20,7 @@ internal static partial class McpValues
     internal static string? ClientText(JsonNode? n) => ClientText(Text(n));
     internal static string? ClientText(string? s) => Clean(s) is { Length: > 0 } c ? SafeCut(RudderStackAI.MaskText(c), 64) : null;
     internal static string? ClientVersion(string? s) => Clean(s) is { } c && Match(c, @"\A[0-9][0-9A-Za-z.+-]{0,31}\z") && !Sensitive(c) ? c : null;
+    internal static string? ResolvedToolName(string? s) => string.IsNullOrEmpty(s) ? null : Match(s, @"\A[A-Za-z0-9_./-]{1,128}\z") && !Sensitive(s) ? s : "unknown";
     internal static string? AgentText(string? s, int max, RudderStackMcpOptions? options = null)
     {
         // JavaScript trim excludes NEL and includes BOM; identifier trim uses Unicode White_Space.

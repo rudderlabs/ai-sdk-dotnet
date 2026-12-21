@@ -341,6 +341,11 @@ internal sealed partial class McpTracking(RudderStackMcpOptions options)
                 r.Name = McpValues.Opaque(name) ?? "unknown";
             }
         }
+        if (r.Tool is not null && !r.Injected && r.Options.ResolveToolName is { } resolve)
+        {
+            try { McpValues.Put(r.Extra, "resolved_tool_name", McpValues.ResolvedToolName(resolve(r.Name, r.Arguments!.DeepClone().AsObject()))); }
+            catch (Exception e) { CallbackError(e, "resolveToolName"); }
+        }
         inputResponses?.Invoke();
     }
     private static async Task<Action?> PrepareIdentity(Request r, McpIdentifyContext identify, Task<McpIdentity> identityTask, McpClientInfo? sessionClient)
