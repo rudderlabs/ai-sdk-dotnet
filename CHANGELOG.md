@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.21.1...v0.22.0) (2026-12-21)
+
+
+### Features
+
+* **mcp:** send the tool a run tool dispatched to [SDK-7787] ([#57](https://github.com/rudderlabs/ai-sdk-dotnet/issues/57)) ([2b76043](https://github.com/rudderlabs/ai-sdk-dotnet/commit/2b760432bed0588cb2245df37351f1ece201ebd7))
+
 ## [0.21.1](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.21.0...v0.21.1) (2026-12-17)
 
 
