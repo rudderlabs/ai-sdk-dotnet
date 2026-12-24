@@ -162,6 +162,39 @@ public sealed class InteractionUsageTests : IDisposable
     }
 
     [Fact]
+    public void GetUsage_CountsMergedReportPastTheCapWhileItsCreditsArePending()
+    {
+        Interaction? interaction = null;
+        InteractionUsage? pending = null;
+        var span = new LlmCall { Provider = "openai", Model = "test-usage", ResponseId = "twin", Integration = "tracing", InputTokens = 10, CostUsd = 0.5 };
+        var recorder = Captured.Configure(options =>
+        {
+            options.Limits = new Limits(MaxCallsPerInteraction: 1);
+            options.Credits = input =>
+            {
+                if (input.InputTokens == 10)
+                {
+                    interaction!.RecordCall(span with { Integration = "openai", InputTokens = 100, CostUsd = null });
+                }
+                else
+                {
+                    pending = interaction!.GetUsage();
+                    interaction.End();
+                }
+                return 1;
+            };
+        });
+        interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        interaction.RecordCall(new LlmCall { Provider = "openai", Model = "filler", InputTokens = 1, CostUsd = 0.1, Credits = 1 });
+        interaction.RecordCall(span);
+
+        Assert.Equal(2, pending!.CallCount);
+        Assert.Equal(101, pending.InputTokens);
+        MatchesResponse(pending, recorder.Response());
+        MatchesResponse(interaction.GetUsage(), recorder.Response());
+    }
+
+    [Fact]
     public void GetUsage_AfterEnd_KeepsEntriesTheEventDroppedToFit()
     {
         var recorder = Captured.Configure();

@@ -28,6 +28,8 @@ public sealed partial class Interaction
                     records.RemoveAll(skipped.Contains);
                 }
                 records.AddRange(current.calls.Overflow.Values);
+                // Merged reports past the cap wait for their credits; End counts them as they are.
+                records.AddRange(current.calls.PendingTwinFolds);
                 var properties = new JsonObject();
                 CallAccounting.WriteUsage(properties, records);
                 return ReadUsage(properties);
