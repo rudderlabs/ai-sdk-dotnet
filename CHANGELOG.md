@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.22.0...v0.23.0) (2026-12-24)
+
+
+### Features
+
+* **core:** read an open interaction's usage and cost [SDK-7854] ([#59](https://github.com/rudderlabs/ai-sdk-dotnet/issues/59)) ([ce2ce96](https://github.com/rudderlabs/ai-sdk-dotnet/commit/ce2ce961441610f1ae517f91ffbca7f54d5ba834))
+
 ## [0.22.0](https://github.com/rudderlabs/ai-sdk-dotnet/compare/v0.21.1...v0.22.0) (2026-12-21)
 
 
