@@ -104,6 +104,33 @@ public sealed class InteractionUsageTests : IDisposable
     }
 
     [Fact]
+    public void GetUsage_AfterEnd_DoesNotFilterSpanCallsAgain()
+    {
+        var recorder = Captured.Configure();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        RudderStackAI.Clock = clock;
+        var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+        var interaction = RudderStackAI.StartInteraction(new() { UserId = "u" });
+        // The sibling's clock runs ahead, so End keeps both calls.
+        Record("prep", now, 0);
+        Record("sibling", now + 60_000, 10);
+        interaction.End();
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        Assert.Equal(2, interaction.GetUsage().CallCount);
+        MatchesResponse(interaction.GetUsage(), recorder.Response());
+
+        void Record(string id, long start, long tokens) => interaction.RecordCall(new LlmCall
+        {
+            Provider = "openai",
+            Model = "test-usage",
+            Integration = "tracing",
+            InputTokens = tokens,
+            Span = new SpanSource { TraceId = "trace", SpanId = id, RequestModel = "test-usage", Start = start, End = start + 1, Usage = tokens > 0, Llm = true },
+        });
+    }
+
+    [Fact]
     public async Task GetUsage_DoesNotWaitForPricing_InsideHookOrOnAnotherThread()
     {
         Interaction? interaction = null;

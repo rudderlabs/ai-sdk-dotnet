@@ -22,8 +22,11 @@ public sealed partial class Interaction
                     copy.Span = span.Clone();
                     return copy;
                 });
-                var skipped = current.FindSkippedSpanCalls(records);
-                records.RemoveAll(skipped.Contains);
+                if (!current.ended) // End already removed the redundant span calls.
+                {
+                    var skipped = current.FindSkippedSpanCalls(records);
+                    records.RemoveAll(skipped.Contains);
+                }
                 records.AddRange(current.calls.Overflow.Values);
                 var properties = new JsonObject();
                 CallAccounting.WriteUsage(properties, records);
