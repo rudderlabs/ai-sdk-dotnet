@@ -72,6 +72,15 @@ public sealed class ScenarioRunner(OpRegistry ops)
         problems.AddRange(byObject
             ? ops.ObjectExpectation!.Value.Check(context, expected)
             : hasExpected ? JsonDiff.Differences(expected, actualDocument.RootElement, Flag(json, "exact_numbers")) : []);
+        // The app, not the SDK, supplies total_credits in v04_review_extra_fallback.
+        if (fixture == "conformance-v0.4.json" && c.Name != "v04_review_extra_fallback")
+        {
+            foreach (var response in events.Where(e => e.Event == "ai_response_received" && (string?)e.Properties["response_status"] != "paused"))
+            {
+                if ((string?)response.Properties["interaction_id"] is { } id && context.Interactions.TryGetValue(id, out var interaction))
+                    problems.AddRange(UsageParity.Differences(interaction.GetUsage(), response.Properties));
+            }
+        }
         if (problems.Count == 0) return events;
 
         var message = new StringBuilder($"{fixture} / {c.Name}");

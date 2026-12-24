@@ -87,6 +87,8 @@ To label each answer with a model, use `ClassifierOptions.FromChatClient(client,
 | MCP servers | `RudderStack.AI.ModelContextProtocol` | `WithRudderStack` on an `IMcpServerBuilder` |
 | Anything else | `RudderStack.AI` | `RecordCall` and `RecordToolCall` on the interaction |
 
+Use `interaction.GetUsage()` to read the current segment's [usage and cost](docs/configuration.md#read-usage-mid-turn) without emitting an event.
+
 Anthropic, Google Gen AI and Bedrock have no direct wrapper: not supported yet; use an `IChatClient` adapter. There are also no LangChain, OpenAI Agents or Claude Agent SDK integrations and no OpenTelemetry exporter. Other limits, each with its reason, are in [integrations](docs/integrations.md#platform-limits). Two matter most:
 
 - The SDK is not trim or Native AOT compatible. It uses reflection-based JSON serialization of captured values.

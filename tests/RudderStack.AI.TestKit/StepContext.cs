@@ -29,6 +29,8 @@ public sealed class StepContext
     /// <summary>Per-case state shared by the handlers (current interaction, saved snapshots, ...).</summary>
     public IDictionary<string, object?> State { get; } = new ConcurrentDictionary<string, object?>(StringComparer.Ordinal);
 
+    internal ConcurrentDictionary<string, Interaction> Interactions { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The track calls the case produced so far, in order.</summary>
     public IReadOnlyList<RecordedTrack> Events
     {
