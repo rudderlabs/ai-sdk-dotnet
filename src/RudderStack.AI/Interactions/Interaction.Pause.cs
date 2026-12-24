@@ -370,8 +370,7 @@ public sealed partial class Interaction
     // Under the lock. Idempotent: drops the calls a surrounding span makes redundant (Node #filterSpanCalls).
     private void FilterSpanCalls()
     {
-        CompleteSpanAncestry();
-        var skipped = SpanCallRules.Skipped(calls.Calls, RudderStackAI.Clock.GetUtcNow().ToUnixTimeMilliseconds());
+        var skipped = FindSkippedSpanCalls(calls.Calls);
         if (skipped.Count == 0) return;
         var before = calls.Calls.ToList();
         int RemovedBefore(int n) => before.Take(n).Count(skipped.Contains);
@@ -444,15 +443,22 @@ public sealed partial class Interaction
     }
 
     // Under the lock: resolves non-model bridges before pending calls are counted or written.
-    private void CompleteSpanAncestry()
+    private HashSet<RecordedCall> FindSkippedSpanCalls(List<RecordedCall> records)
     {
-        if (!calls.Calls.Exists(c => c.Span is not null)) return;
+        if (!records.Exists(call => call.Span is not null)) return [];
+        CompleteSpanAncestry(records);
+        return SpanCallRules.Skipped(records, RudderStackAI.Clock.GetUtcNow().ToUnixTimeMilliseconds());
+    }
+
+    private void CompleteSpanAncestry(List<RecordedCall> records)
+    {
+        if (!records.Exists(call => call.Span is not null)) return;
         var parents = new Dictionary<string, string?>(spanParents, StringComparer.Ordinal);
-        foreach (var call in calls.Calls)
+        foreach (var call in records)
         {
             if (call.Span is { } s) parents[$"{s.TraceId}:{s.SpanId}"] = s.ParentSpanId;
         }
-        foreach (var call in calls.Calls)
+        foreach (var call in records)
         {
             if (call.Span is not { } s) continue;
             var ancestors = new List<string>(s.Ancestors);
@@ -479,7 +485,7 @@ public sealed partial class Interaction
         var emitCalls = RudderStackAI.Options.EmitLlmCalls;
         lock (gate)
         {
-            CompleteSpanAncestry();
+            CompleteSpanAncestry(calls.Calls);
             s["interaction_id"] = Id;
             s["conversation_id"] = ConversationId;
             s["trigger"] = Trigger;

@@ -55,6 +55,7 @@ public static partial class CoreOps
             await RudderStackAI.RunTaskAsync(Text(step, "task_name")!, options, interaction =>
             {
                 ctx.State[LastKey] = (interaction.Id, interaction.ConversationId);
+                ctx.Interactions[interaction.Id] = interaction;
                 return ctx.RunStepsAsync(Steps(step));
             }).ConfigureAwait(false);
         }

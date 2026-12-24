@@ -434,11 +434,36 @@ internal sealed class CallAccounting
         foreach (var key in seenOrder) seen[key] = null;
     }
 
-    internal JsonArray UsageBreakdown()
+    internal static void WriteUsage(JsonObject properties, IReadOnlyList<RecordedCall> all, bool includeTokens = true)
+    {
+        properties["llm_call_count"] = all.Aggregate(0L, (total, call) => Totals.Add(total, call.CallCount));
+        if (includeTokens)
+        {
+            var input = all.Aggregate(0L, (total, call) => Totals.Add(total, call.InputTokens));
+            var output = all.Aggregate(0L, (total, call) => Totals.Add(total, call.OutputTokens));
+            properties["total_input_tokens"] = input;
+            properties["total_output_tokens"] = output;
+            if (all.Any(call => call.ReasoningTokens is not null))
+                properties["total_reasoning_tokens"] = all.Aggregate(0L, (total, call) => Totals.Add(total, call.ReasoningTokens ?? 0));
+            properties["total_tokens"] = Totals.Add(input, output);
+            properties["total_cached_input_tokens"] = all.Aggregate(0L, (total, call) => Totals.Add(total, call.CachedInputTokens));
+            properties["total_cache_write_tokens"] = all.Aggregate(0L, (total, call) => Totals.Add(total, call.CacheWriteTokens));
+        }
+        if (Totals.Priced(all) is { } cost)
+        {
+            properties["total_cost_usd"] = (double)cost.CostUsd;
+            properties["total_cost_source"] = cost.Source.Wire();
+        }
+        if (Totals.Credited(all) is { } credits) properties["total_credits"] = (double)credits;
+        var breakdown = UsageBreakdown(all);
+        if (breakdown.Count > 0) properties["usage_breakdown"] = breakdown;
+    }
+
+    private static JsonArray UsageBreakdown(IReadOnlyList<RecordedCall> all)
     {
         var groups = new Dictionary<string, List<RecordedCall>>(StringComparer.Ordinal);
         var order = new List<string>();
-        foreach (var c in AllCalls)
+        foreach (var c in all)
         {
             var key = BreakdownKey(c);
             if (!groups.TryGetValue(key, out var list))

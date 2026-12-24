@@ -68,10 +68,24 @@ var answer = await RudderStackAI.RunInteractionAsync(
 - `StartInteraction` creates one without making it current. Pair it with `interaction.RunAsync(...)` and `interaction.End()`.
 - Outside an interaction, each model call is its own answer. A tool result sent in the next request then never reaches the first call, so run the whole tool loop inside one interaction.
 - A model call after its interaction ended is reported as a separate answer with `parent_interaction_id` set, and the SDK warns once.
-- On the interaction: `SetIntent`, `SetOutcome`, `SetConfidence`, `SetTraceId`, `RecordCompaction`, `AcceptOutput`, `End(EndOptions)`, `Pause`, `Resume`, and `RecordCall`, `RecordToolCall`, `RecordToolResult` for [manual recording](integrations.md#manual-recording).
+- On the interaction: `SetIntent`, `SetOutcome`, `SetConfidence`, `SetTraceId`, `RecordCompaction`, `AcceptOutput`, `End(EndOptions)`, `Pause`, `Resume`, `GetUsage`, and `RecordCall`, `RecordToolCall`, `RecordToolResult` for [manual recording](integrations.md#manual-recording).
 - `End` racing `Pause` from another thread keeps whichever the interaction accepts first; the other is ignored. This is unusual in practice.
 
 `InteractionOptions` fields: identity (`UserId`, `AnonymousId`, `ConversationId`, `OneShot`, `InteractionId`), business context (`Feature`, `Surface`, `AccountId`, `OnBehalfOf`, `AgentVersion`, `Variant`), run context (`Trigger`, `TriggerSource`, `TriggerEventId`, `TaskName`, `ParentInteractionId`, `Intent`, `TraceId`), per-interaction overrides (`Analytics`, `CaptureContent`, `ToolBreakdown`, `Classify`, `IdentityFromCookies`, `Context`, `Cookies`, `CookieHeader`), the prompt event (`EmitPrompt`, `InputMethod`, `PromptText`, `AttachmentCount`, `AttachmentTypes`) and `Resume`. The XML docs describe each.
+
+### Read usage mid-turn
+
+```csharp
+if (interaction.GetUsage().CostUsd >= budgetUsd) StopTheAgent();
+```
+
+`GetUsage()` returns the tokens, cost and per-model `Breakdown` that `ai_response_received` would report now, without sending anything. After `End()` it returns the final numbers.
+
+- `CostUsd` is `null` when a successful call has no price ([Cost](events.md#cost)).
+- Calls still running are not counted.
+- A pause starts the numbers again from zero, as it does for the event.
+- To tell the agent's own calls from calls made inside tools, label them with `AgentName` or `CallPurpose`: each label gets its own `Breakdown` entry.
+- The event may drop breakdown entries to fit the size limit; `GetUsage()` keeps them all.
 
 ## Identity and cookies
 

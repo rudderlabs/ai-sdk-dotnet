@@ -1238,36 +1238,16 @@ public sealed partial class Interaction
             if (c.ErrorType is null && c.AnswerFirstTokenAt is { } at && at >= segmentStart && (first is null || at < first)) first = at;
         }
         if (first is { } ft) p["time_to_first_token_ms"] = (long)Math.Round((ft - segmentStart).TotalMilliseconds, MidpointRounding.AwayFromZero);
-        var all = calls.AllCalls.ToList();
-        p["llm_call_count"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CallCount));
         var toolList = tools.AllTools.Where(t => status != "paused" || !tools.Carried(t)).ToList();
         p["tool_call_count"] = toolList.Aggregate(0L, (a, t) => Totals.Add(a, t.Calls));
         // A cancelled turn with no recorded call has unknown usage: omitted rather than reported as free.
-        if (status != "cancelled" || calls.Reports > 0)
-        {
-            var input = all.Aggregate(0L, (a, c) => Totals.Add(a, c.InputTokens));
-            var output = all.Aggregate(0L, (a, c) => Totals.Add(a, c.OutputTokens));
-            p["total_input_tokens"] = input;
-            p["total_output_tokens"] = output;
-            if (all.Exists(c => c.ReasoningTokens is not null)) p["total_reasoning_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.ReasoningTokens ?? 0));
-            p["total_tokens"] = Totals.Add(input, output);
-            p["total_cached_input_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CachedInputTokens));
-            p["total_cache_write_tokens"] = all.Aggregate(0L, (a, c) => Totals.Add(a, c.CacheWriteTokens));
-        }
-        if (Totals.Priced(all) is { } cost)
-        {
-            p["total_cost_usd"] = (double)cost.CostUsd;
-            p["total_cost_source"] = cost.Source.Wire();
-        }
-        if (Totals.Credited(all) is { } credits) p["total_credits"] = (double)credits;
+        CallAccounting.WriteUsage(p, [.. calls.AllCalls], includeTokens: status != "cancelled" || calls.Reports > 0);
         if (calls.Compactions > 0) p["compaction_count"] = calls.Compactions;
         if (lastOk?.FinishReason is { } finish) p["finish_reason"] = finish;
         if (status != "success" && status != "blocked" && errorType is not null) p["error_type"] = errorType;
         if (!string.IsNullOrEmpty(intent)) p["intent"] = intent;
         if (!string.IsNullOrEmpty(outcome)) p["outcome"] = outcome;
         if (!string.IsNullOrEmpty(confidence)) p["confidence"] = confidence;
-        var breakdown = calls.UsageBreakdown();
-        if (breakdown.Count > 0) p["usage_breakdown"] = breakdown;
         if (ToolBreakdownOn && toolList.Count > 0) p["tool_breakdown"] = ToolEventRules.Breakdown(toolList);
         if (!string.IsNullOrEmpty(traceId)) p["trace_id"] = traceId;
         if (final && pauseCount > 0)
